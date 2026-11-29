@@ -84,6 +84,13 @@ void SongForgeProcessor::getStateInformation (juce::MemoryBlock& destData)
     out.writeString (style);
     out.writeString (lyrics);
     out.writeDouble (duration);
+    out.writeString (exclude);
+    out.writeString (other);
+    out.writeBool (autoDuration);
+    out.writeInt (vocalGender);
+    out.writeBool (maxMode);
+    out.writeDouble (weirdness);
+    out.writeDouble (styleInfluence);
 }
 
 void SongForgeProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -92,6 +99,18 @@ void SongForgeProcessor::setStateInformation (const void* data, int sizeInBytes)
     style    = in.readString();
     lyrics   = in.readString();
     duration = in.readDouble();
+
+    // Proyectos guardados con la version anterior no traen las opciones nuevas
+    if (! in.isExhausted())
+    {
+        exclude        = in.readString();
+        other          = in.readString();
+        autoDuration   = in.readBool();
+        vocalGender    = in.readInt();
+        maxMode        = in.readBool();
+        weirdness      = in.readDouble();
+        styleInfluence = in.readDouble();
+    }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

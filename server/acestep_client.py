@@ -1,0 +1,109 @@
+"""Cliente minimo para la API REST de ACE-Step 1.5 (solo libreria estandar).
+
+Flujo documentado por ACE-Step:
+  1. POST /release_task      -> devuelve un task_id
+  2. POST /query_result      -> se consulta hasta que status sea 1 (ok) o 2 (error)
+  3. GET  /v1/audio?path=... -> descarga del audio generado
+"""
+import json
+import os
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+ACESTEP_URL = os.environ.get("ACESTEP_URL", "http://127.0.0.1:8001")
+LANGUAGE = os.environ.get("SONGFORGE_LANG", "es")  # idioma de la voz
+THINKING = os.environ.get("SONGFORGE_THINKING", "0") == "1"  # usar el LM de ACE-Step
+POLL_SECONDS = 2
+TIMEOUT_SECONDS = 20 * 60  # la primera generacion carga modelos y puede tardar
+
+
+def _post_json(path: str, payload: dict, timeout: int = 30) -> dict:
+    request = urllib.request.Request(
+        ACESTEP_URL + path,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+AUTO_DURATION_SECONDS = 90  # duracion si eliges "Automatica" y no se usa el modelo de lenguaje
+
+
+def build_payload(req) -> dict:
+    """Traduce las opciones del plugin (estilo Suno) a parametros de ACE-Step.
+
+    - Voz hombre/mujer, "otras opciones" y "excluir estilos" se anaden al texto del estilo
+      (ACE-Step no tiene un parametro propio para ellos).
+    - Max Mode activa el modelo de lenguaje (thinking). Solo con el, "rareza" y
+      "influencia del estilo" cambian algo: se traducen a lm_temperature y lm_cfg_scale.
+    """
+    parts = [(req.style or "").strip() or "pop"]
+    if req.vocal_gender == "male":
+        parts.append("male vocals")
+    elif req.vocal_gender == "female":
+        parts.append("female vocals")
+    if req.other.strip():
+        parts.append(req.other.strip())
+    if req.exclude.strip():
+        parts.append("no " + req.exclude.strip())  # experimental: puede no hacer efecto
+
+    thinking = THINKING or req.max_mode
+    payload = {
+        "prompt": ", ".join(parts),
+        "lyrics": req.lyrics,
+        "audio_format": "wav",
+        "vocal_language": LANGUAGE,
+        "thinking": thinking,
+        "batch_size": 1,
+        "inference_steps": 8,  # valor recomendado para los modelos turbo
+    }
+
+    if not req.auto_duration:
+        payload["audio_duration"] = req.duration
+    elif not thinking:
+        payload["audio_duration"] = AUTO_DURATION_SECONDS
+    # con auto + modelo de lenguaje no se envia duracion: la decide la IA
+
+    if thinking:
+        payload["lm_temperature"] = round(0.5 + req.weirdness / 100 * 0.9, 2)
+        payload["lm_cfg_scale"] = round(1.0 + req.style_influence / 100 * 3.0, 2)
+
+    return payload
+
+
+def generate(req, out_path: Path) -> None:
+    """Genera una cancion con ACE-Step y la guarda como WAV en out_path."""
+    payload = build_payload(req)
+    try:
+        created = _post_json("/release_task", payload)
+        task_id = created["data"]["task_id"]
+
+        deadline = time.time() + TIMEOUT_SECONDS
+        while time.time() < deadline:
+            time.sleep(POLL_SECONDS)
+            reply = _post_json("/query_result", {"task_id_list": [task_id]})
+            item = reply["data"][0]
+            status = item.get("status")
+
+            if status == 1:
+                results = json.loads(item["result"])
+                audio_url = results[0]["file"]
+                with urllib.request.urlopen(ACESTEP_URL + audio_url, timeout=120) as audio:
+                    out_path.write_bytes(audio.read())
+                return
+            if status == 2:
+                raise RuntimeError("ACE-Step no pudo generar la cancion: " + str(item.get("result")))
+
+        raise RuntimeError("Tiempo agotado esperando a ACE-Step.")
+
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:300]
+        raise RuntimeError(f"ACE-Step respondio con error {exc.code}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"No hay conexion con ACE-Step en {ACESTEP_URL}. Esta encendido?"
+        ) from exc

@@ -38,8 +38,13 @@ public:
     void stop()  { playing = false; }
 
     // Datos del formulario (se guardan con el proyecto de FL Studio)
-    juce::String style, lyrics;
+    juce::String style, lyrics, exclude, other;
     double duration = 60.0;
+    bool autoDuration = false;
+    int vocalGender = 0;            // 0 = auto, 1 = hombre, 2 = mujer
+    bool maxMode = false;
+    double weirdness = 30.0;        // 0-100
+    double styleInfluence = 50.0;   // 0-100
     juce::File lastFile;
 
 private:

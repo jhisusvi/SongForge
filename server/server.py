@@ -1,10 +1,11 @@
 """Servidor local de SongForge.
 
 El plugin VST3 le envia estilo + letra + duracion y recibe la ruta de un WAV.
-Ahora mismo genera un TONO DE PRUEBA para comprobar que todo el circuito funciona.
-El siguiente paso es sustituir generate_audio() por la llamada real a ACE-Step.
+Por defecto pide la cancion a ACE-Step (API en http://127.0.0.1:8001).
+Con la variable SONGFORGE_BACKEND=test genera un tono de prueba sin IA.
 """
 import math
+import os
 import struct
 import time
 import wave
@@ -14,7 +15,10 @@ import uvicorn
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+import acestep_client
+
 HOST, PORT = "127.0.0.1", 8765  # solo accesible desde tu propio PC
+BACKEND = os.environ.get("SONGFORGE_BACKEND", "acestep")  # "acestep" o "test"
 OUT_DIR = Path.home() / "SongForge" / "output"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -25,6 +29,13 @@ class GenerateRequest(BaseModel):
     style: str = ""
     lyrics: str = ""
     duration: float = 30.0
+    auto_duration: bool = False
+    vocal_gender: str = "auto"  # auto | male | female
+    exclude: str = ""
+    other: str = ""
+    max_mode: bool = False
+    weirdness: float = 30.0  # 0-100
+    style_influence: float = 50.0  # 0-100
 
 
 def generate_test_tone(req: GenerateRequest, path: Path) -> None:
@@ -44,9 +55,10 @@ def generate_test_tone(req: GenerateRequest, path: Path) -> None:
 
 
 def generate_audio(req: GenerateRequest, path: Path) -> None:
-    # TODO (siguiente paso): llamar a ACE-Step 1.5 con req.style (caption),
-    # req.lyrics y req.duration, y guardar el resultado en `path` como WAV.
-    generate_test_tone(req, path)
+    if BACKEND == "test":
+        generate_test_tone(req, path)
+    else:
+        acestep_client.generate(req, path)
 
 
 @app.get("/health")

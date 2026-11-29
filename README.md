@@ -54,12 +54,79 @@ python server.py
 
 Déjalo abierto mientras usas el plugin. Escucha solo en `127.0.0.1:8765`.
 
-## 3. Probar
+## 3. Probar el circuito sin IA
 
-Abre `SongForge.exe`, pulsa **Generar**: debe aparecer "Listo: song_xxx.wav". Pulsa **Reproducir** (se oye un tono de 440 Hz) y arrastra la barra azul a un explorador de archivos o a FL Studio.
+Para comprobar solo el plugin, enciende el servidor en modo prueba:
+
+```powershell
+$env:SONGFORGE_BACKEND="test"
+python server.py
+```
+
+Abre `SongForge.exe`, pulsa **Generar** (aparece "Listo: song_xxx.wav") y **Reproducir** (se oye un tono de 440 Hz). Arrastra la barra azul a FL Studio.
 
 Los WAV se guardan en `C:\Users\<tu usuario>\SongForge\output`.
 
-## Siguiente paso
+## 4. Conectar la IA real (ACE-Step 1.5)
 
-Conectar ACE-Step en `generate_audio()` de `server/server.py`.
+ACE-Step se instala aparte y expone una API en `http://127.0.0.1:8001`. `server.py` la usa por defecto.
+
+1. **Instalar** (PowerShell, en una carpeta fuera de SongForge):
+
+   ```powershell
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   git clone https://github.com/ACE-Step/ACE-Step-1.5.git
+   cd ACE-Step-1.5
+   uv sync
+   ```
+
+   Cierra y abre la terminal si `uv` no se reconoce.
+
+2. **Comprobar que tu GPU funciona** con su interfaz web (los modelos se descargan solos la primera vez, son varios GB):
+
+   ```powershell
+   uv run acestep
+   ```
+
+   Abre http://localhost:7860 y genera una canción corta.
+
+3. **Encender la API de ACE-Step** (cierra antes la interfaz web con Ctrl+C):
+
+   ```powershell
+   uv run acestep-api
+   ```
+
+4. **Encender el servidor de SongForge** (otra terminal, sin `SONGFORGE_BACKEND`):
+
+   ```powershell
+   cd SongForge\server
+   .venv\Scripts\activate
+   python server.py
+   ```
+
+5. En el plugin, pulsa **Generar**. La primera vez tarda más porque carga los modelos.
+
+### Opciones del servidor (variables de entorno)
+
+| Variable | Por defecto | Para qué sirve |
+|---|---|---|
+| `SONGFORGE_BACKEND` | `acestep` | `test` genera un tono de prueba |
+| `SONGFORGE_LANG` | `es` | idioma de la voz (en, es, pt...) |
+| `SONGFORGE_THINKING` | `0` | `1` usa el modelo de lenguaje de ACE-Step (mejor calidad, más VRAM) |
+| `ACESTEP_URL` | `http://127.0.0.1:8001` | dirección de la API de ACE-Step |
+
+## Panel "Más opciones" del plugin
+
+Pulsa **Mas opciones** en la ventana del plugin. Qué hace cada una al hablar con ACE-Step:
+
+| Opción | Qué hace realmente |
+|---|---|
+| Excluir estilos | Añade "no ..." al texto del estilo. **Experimental**: ACE-Step no tiene un parámetro de exclusión y puede ignorarlo. |
+| Otras opciones | Texto libre que se añade al estilo (bpm, instrumentos, ambiente...). |
+| Voz (Hombre/Mujer) | Añade "male vocals" / "female vocals" al estilo. |
+| Duración automática | Sin Max Mode usa 90 s. Con Max Mode la decide el modelo de lenguaje. |
+| Max Mode | Activa el modelo de lenguaje de ACE-Step (mejor planificación, más lento, más VRAM). |
+| Rareza | Con Max Mode: temperatura del modelo de lenguaje. |
+| Influencia del estilo | Con Max Mode: fuerza de guía del modelo de lenguaje. |
+
+No incluidas todavía (necesitan más trabajo): influencia del audio (requiere subir un audio, ACE-Step lo llama *cover*), variedad y personalizar (equivale a entrenar un LoRA con tus canciones).
