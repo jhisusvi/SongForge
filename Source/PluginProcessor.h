@@ -1,0 +1,54 @@
+#pragma once
+#include <juce_audio_utils/juce_audio_utils.h>
+
+// Procesador de audio: guarda el audio generado y lo reproduce (vista previa).
+// La generación con IA NO ocurre aquí: se pide a un servidor local (server/server.py).
+class SongForgeProcessor : public juce::AudioProcessor
+{
+public:
+    SongForgeProcessor();
+    ~SongForgeProcessor() override = default;
+
+    void prepareToPlay (double sampleRate, int samplesPerBlock) override;
+    void releaseResources() override {}
+    bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
+    void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override { return true; }
+
+    const juce::String getName() const override { return "SongForge"; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    bool isMidiEffect() const override { return false; }
+    double getTailLengthSeconds() const override { return 0.0; }
+
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+
+    void getStateInformation (juce::MemoryBlock& destData) override;
+    void setStateInformation (const void* data, int sizeInBytes) override;
+
+    // Carga un WAV generado, lo remuestrea a la frecuencia del host y prepara la reproducción.
+    void loadAudioFile (const juce::File& file);
+    void play()  { readPos = 0; playing = true; }
+    void stop()  { playing = false; }
+
+    // Datos del formulario (se guardan con el proyecto de FL Studio)
+    juce::String style, lyrics;
+    double duration = 60.0;
+    juce::File lastFile;
+
+private:
+    juce::AudioFormatManager formats;
+    juce::AudioBuffer<float> clip;
+    juce::CriticalSection clipLock;
+    std::atomic<bool> playing { false };
+    int readPos = 0;
+    double currentSampleRate = 44100.0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SongForgeProcessor)
+};
