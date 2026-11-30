@@ -89,7 +89,7 @@ TrackStrip::TrackStrip (Engine& e, int index) : engine (e), idx (index)
                 sp->repaint();
             }
         };
-        juce::CallOutBox::launchAsync (std::move (p), colourBtn.getScreenBounds(), nullptr);
+        juce::CallOutBox::launchAsynchronously (std::move (p), colourBtn.getScreenBounds(), nullptr);
     };
 
     for (juce::Component* c : { (juce::Component*) &panLabel, (juce::Component*) &panSlider, (juce::Component*) &colourBtn,
