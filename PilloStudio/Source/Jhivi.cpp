@@ -21,11 +21,19 @@ int Jhivi::findTrack (const juce::StringArray& words, const juce::String& norm, 
     if (all)
         return -1;
 
+    // por el nombre que le hayas puesto al canal
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+    {
+        const auto nm = normalise (engine.tracks[(size_t) i].name).trim();
+        if (nm.length() >= 3 && norm.contains (nm))
+            return i;
+    }
+
     for (int i = 0; i < words.size(); ++i)
         if ((words[i] == "pista" || words[i] == "track" || words[i] == "canal") && i + 1 < words.size())
         {
             const int n = words[i + 1].getIntValue();
-            if (n >= 1 && n <= Engine::numTracks)
+            if (n >= 1 && n <= engine.getNumTracks())
                 return n - 1;
         }
 
@@ -48,7 +56,7 @@ juce::String Jhivi::handle (const juce::String& text)
     auto name = [&] (int i) { return engine.tracks[(size_t) i].name; };
     auto forTargets = [&] (auto&& fn, int fallback)
     {
-        if (all) { for (int i = 0; i < Engine::numTracks; ++i) fn (i); return juce::String ("todas las pistas"); }
+        if (all) { for (int i = 0; i < engine.getNumTracks(); ++i) fn (i); return juce::String ("todas las pistas"); }
         const int i = target >= 0 ? target : fallback;
         fn (i);
         return name (i);
@@ -71,12 +79,41 @@ juce::String Jhivi::handle (const juce::String& text)
     // --- mezcla rapida ---
     if (sub ("mezcla rapida") || sub ("mezcla basica") || sub ("mezclalo"))
     {
+        if (engine.getNumTracks() < 3)
+            return U ("Necesito al menos 3 canales para la mezcla r\xc3\xa1pida.");
         pushUndo();
         engine.tracks[0].gainDb = 0.0f;  engine.tracks[0].reverb = 0.15f;  engine.tracks[0].mute = false;
         engine.tracks[1].gainDb = -4.0f; engine.tracks[1].reverb = 0.0f;   engine.tracks[1].mute = false;
         engine.tracks[2].gainDb = -3.0f; engine.tracks[2].reverb = 0.25f;  engine.tracks[2].mute = false;
         if (onChanged) onChanged();
         return U("Mezcla r\xc3\xa1pida lista: voz al frente con un poco de reverb, instrumental 4 dB m\xc3\xa1s baja y coros con m\xc3\xa1s ambiente. Dime si quieres ajustar algo.");
+    }
+
+    // --- nuevo canal ---
+    if (sub ("nueva pista") || sub ("nuevo canal") || sub ("otra pista") || sub ("otro canal")
+        || sub ("agrega una pista") || sub ("agrega un canal") || sub ("anade una pista") || sub ("anade un canal")
+        || sub ("crea una pista") || sub ("crea un canal"))
+    {
+        if (! engine.addTrack())
+            return U ("Ya tienes el m\xc3\xa1ximo de canales (") + juce::String (Engine::maxTracks) + ").";
+        if (onChanged) onChanged();
+        return U ("Listo, a\xc3\xb1" "adi el canal \"") + engine.tracks[(size_t) engine.getNumTracks() - 1].name + "\".";
+    }
+
+    // --- solo ---
+    if (has ("solo") && (sub ("quita") || sub ("desactiva") || sub ("sin solo") || sub ("apaga")))
+    {
+        for (auto& t : engine.tracks) t.solo = false;
+        if (onChanged) onChanged();
+        return U ("Solo desactivado, se oye todo.");
+    }
+    if (has ("solo") && (target >= 0 || sub ("solo la") || sub ("solo el") || sub ("solo en") || sub ("solo a")))
+    {
+        const int i = target >= 0 ? target : 0;
+        for (auto& t : engine.tracks) t.solo = false;
+        engine.tracks[(size_t) i].solo = true;
+        if (onChanged) onChanged();
+        return "Solo en \"" + engine.tracks[(size_t) i].name + U ("\". Dime \"quita el solo\" para volver a o\xc3\xadr todo.");
     }
 
     // --- silenciar / activar ---

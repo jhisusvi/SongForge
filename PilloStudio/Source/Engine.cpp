@@ -3,9 +3,9 @@
 Engine::Engine()
 {
     formats.registerBasicFormats();
-    const char* names[numTracks] = { "Voz", "Instrumental", "Coros", "Extra" };
-    for (int i = 0; i < numTracks; ++i)
-        tracks[(size_t) i].name = names[i];
+    const char* names[4] = { "Voz", "Instrumental", "Coros", "Extra" };
+    for (int i = 0; i < maxTracks; ++i)
+        tracks[(size_t) i].name = i < 4 ? juce::String (names[i]) : "Pista " + juce::String (i + 1);
 }
 
 Engine::~Engine()
@@ -67,7 +67,7 @@ bool Engine::startRecording()
 
 bool Engine::importFile (int trackIndex, const juce::File& file)
 {
-    if (trackIndex < 0 || trackIndex >= numTracks)
+    if (trackIndex < 0 || trackIndex >= maxTracks)
         return false;
 
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
@@ -105,10 +105,19 @@ void Engine::clearTrack (int trackIndex)
     t.undoLen = -1;
 }
 
+bool Engine::addTrack()
+{
+    const int n = activeTracks.load();
+    if (n >= maxTracks)
+        return false;
+    activeTracks = n + 1;
+    return true;
+}
+
 Engine::Snapshot Engine::takeSnapshot() const
 {
     Snapshot s {};
-    for (int i = 0; i < numTracks; ++i)
+    for (int i = 0; i < maxTracks; ++i)
     {
         s.gain[i]   = tracks[(size_t) i].gainDb.load();
         s.mute[i]   = tracks[(size_t) i].mute.load();
@@ -120,7 +129,7 @@ Engine::Snapshot Engine::takeSnapshot() const
 
 void Engine::restoreSnapshot (const Snapshot& s)
 {
-    for (int i = 0; i < numTracks; ++i)
+    for (int i = 0; i < maxTracks; ++i)
     {
         tracks[(size_t) i].gainDb = s.gain[i];
         tracks[(size_t) i].mute   = s.mute[i];
@@ -139,8 +148,15 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
         float* l = scratch.getWritePointer (0);
         float* r = scratch.getWritePointer (1);
 
+        bool anySolo = false;
+        for (auto& t : tracks)
+            anySolo = anySolo || t.solo.load();
+
         for (auto& t : tracks)
         {
+            if (anySolo && ! t.solo.load())
+                continue;
+
             const juce::ScopedTryLock sl (t.lock);
             if (! sl.isLocked())
                 continue;
@@ -401,7 +417,7 @@ bool Engine::saveProject (const juce::File& file)
     root->setProperty ("inputGainDb", (double) inputGainDb.load());
 
     juce::Array<juce::var> arr;
-    for (int i = 0; i < numTracks; ++i)
+    for (int i = 0; i < activeTracks.load(); ++i)
     {
         auto& t = tracks[(size_t) i];
         auto* o = new juce::DynamicObject();
@@ -436,19 +452,28 @@ bool Engine::loadProject (const juce::File& file)
 
     if (auto* arr = v.getProperty ("tracks", {}).getArray())
     {
-        for (int i = 0; i < juce::jmin (numTracks, arr->size()); ++i)
+        const int count = juce::jlimit (1, maxTracks, arr->size());
+        for (int i = 0; i < maxTracks; ++i)
         {
-            const auto& o = arr->getReference (i);
             auto& t = tracks[(size_t) i];
+            t.armed = false;
+            t.solo = false;
+            if (i >= count)
+            {
+                clearTrack (i);
+                continue;
+            }
+            const auto& o = arr->getReference (i);
+            t.name   = o.getProperty ("name", t.name).toString();
             t.gainDb = (float) (double) o.getProperty ("gainDb", 0.0);
             t.mute   = (bool) o.getProperty ("mute", false);
             t.reverb = (float) (double) o.getProperty ("reverb", 0.0);
-            t.armed  = false;
             clearTrack (i);
             const auto rel = o.getProperty ("audio", {}).toString();
             if (rel.isNotEmpty())
                 importFile (i, file.getParentDirectory().getChildFile (rel));
         }
+        activeTracks = count;
     }
     return true;
 }

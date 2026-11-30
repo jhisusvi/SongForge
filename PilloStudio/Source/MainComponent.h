@@ -34,7 +34,7 @@ private:
     double viewSeconds = 30.0;
 
     juce::Label nameLabel, volLabel, revLabel;
-    juce::ToggleButton armBtn { "R" }, muteBtn { "M" };
+    juce::ToggleButton armBtn { "R" }, muteBtn { "M" }, soloBtn { "S" };
     juce::TextButton importBtn { "+" };
     juce::Slider volSlider, revSlider;
 
@@ -49,6 +49,53 @@ private:
     void rebuildPeaks (int width);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackStrip)
+};
+
+// Contenedor de las pistas (dentro de un Viewport). Dibuja el cursor de reproduccion por encima.
+class TrackArea : public juce::Component
+{
+public:
+    std::function<void (juce::Graphics&)> paintOver;
+    void paintOverChildren (juce::Graphics& g) override { if (paintOver) paintOver (g); }
+};
+
+// Jhivi flotante: se arrastra a cualquier sitio; doble clic abre o cierra el dialogo.
+class JhiviBubble : public juce::Component
+{
+public:
+    JhiviBubble();
+    juce::Image avatar;
+    std::function<void()> onDoubleClick;
+    std::function<void (bool finished)> onMoved;
+
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+
+private:
+    juce::ComponentDragger dragger;
+    juce::ComponentBoundsConstrainer constrainer;
+};
+
+// Ventana de dialogo con Jhivi
+class ChatPanel : public juce::Component
+{
+public:
+    ChatPanel();
+    std::function<void (const juce::String&)> onSend;
+    std::function<void()> onClose;
+    void addLine (const juce::String& who, const juce::String& text);
+    void focusInput() { input.grabKeyboardFocus(); }
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+
+private:
+    juce::Label title;
+    juce::TextButton closeBtn { "X" }, sendBtn { "Enviar" };
+    juce::TextEditor log, input;
 };
 
 class MainComponent : public juce::Component, private juce::Timer
@@ -69,9 +116,15 @@ private:
     void saveProject();
     void openProject();
     void showAudioSettings();
-    void sendChat();
-    void addChat (const juce::String& who, const juce::String& text);
+    void sendChat (const juce::String& text);
     void syncAll();
+    void syncStripCount();
+    void addStrip (int index);
+    void layoutTracks();
+    void paintPlayhead (juce::Graphics&);
+    void positionChat();
+    void toggleChat();
+    void saveBubblePosition();
     void setStatus (const juce::String& s) { statusLabel.setText (s, juce::dontSendNotification); }
     double viewSeconds() const;
     bool selectionRange (juce::int64& a, juce::int64& b) const;
@@ -89,12 +142,14 @@ private:
     juce::Label timeLabel, bpmCaption, bpmLabel, statusLabel, inLabel;
     juce::Slider inGainSlider;
 
-    juce::Label jhiviTitle;
-    juce::TextEditor chatLog, chatInput;
-    juce::TextButton sendBtn { "Enviar" };
+    juce::Viewport viewport;
+    TrackArea content;
+    juce::TextButton addTrackBtn { "+ Agregar canal" };
+    JhiviBubble bubble;
+    ChatPanel chat;
 
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> tracksArea, meterArea;
+    juce::Rectangle<int> meterArea;
 
     int selTrack = -1, lastEdited = -1;
     double selA = 0.0, selB = 0.0;

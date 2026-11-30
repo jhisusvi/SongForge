@@ -11,6 +11,7 @@ struct Track
     std::atomic<float> gainDb { 0.0f };
     std::atomic<bool>  mute   { false };
     std::atomic<float> reverb { 0.0f };     // 0..1
+    std::atomic<bool>  solo   { false };
     std::atomic<bool>  armed  { false };    // lista para grabar
     juce::Reverb verb;
     float lastWet = -1.0f;
@@ -23,7 +24,7 @@ struct Track
 class Engine : public juce::AudioIODeviceCallback
 {
 public:
-    static constexpr int numTracks = 4;
+    static constexpr int maxTracks = 16;
     static constexpr double maxRecordSeconds = 240.0;
 
     Engine();
@@ -57,14 +58,17 @@ public:
     bool exportMix (const juce::File& file);
     void clearTrack (int trackIndex);
 
-    std::array<Track, numTracks> tracks;
+    std::array<Track, maxTracks> tracks;
+    std::atomic<int> activeTracks { 4 };
+    int getNumTracks() const { return activeTracks.load(); }
+    bool addTrack();                        // false si ya hay el maximo
     std::atomic<double> bpm { 120.0 };
     std::atomic<float>  inputGainDb { 0.0f };
     std::atomic<float>  inputPeak   { 0.0f };    // 0..1, ya con la ganancia aplicada
     std::atomic<bool>   metronome   { false };
 
     // IA / UI: instantanea de los controles para poder deshacer
-    struct Snapshot { float gain[numTracks]; bool mute[numTracks]; float reverb[numTracks]; double bpm; };
+    struct Snapshot { float gain[maxTracks]; bool mute[maxTracks]; float reverb[maxTracks]; double bpm; };
     Snapshot takeSnapshot() const;
     void restoreSnapshot (const Snapshot&);
 
