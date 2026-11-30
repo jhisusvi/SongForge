@@ -1,0 +1,25 @@
+#pragma once
+#include "Engine.h"
+#include <vector>
+
+// Jhivi (fase 1): entiende ordenes en espanol y mueve los controles del DAW.
+// Mas adelante este "cerebro" se sustituye por un modelo de lenguaje local;
+// las acciones sobre el DAW (volumen, reverb, grabar...) seguiran siendo las mismas.
+class Jhivi
+{
+public:
+    explicit Jhivi (Engine& e) : engine (e) {}
+
+    // Ejecuta la orden y devuelve la respuesta de Jhivi.
+    juce::String handle (const juce::String& text);
+
+    std::function<void()> onChanged;        // la interfaz se actualiza (sliders, botones)
+    std::function<void()> onStartRecord;    // pide a la interfaz iniciar la grabacion
+
+private:
+    int findTrack (const juce::StringArray& words, const juce::String& norm, bool& all) const;
+    void pushUndo() { undoStack.push_back (engine.takeSnapshot()); if (undoStack.size() > 30) undoStack.erase (undoStack.begin()); }
+
+    Engine& engine;
+    std::vector<Engine::Snapshot> undoStack;
+};

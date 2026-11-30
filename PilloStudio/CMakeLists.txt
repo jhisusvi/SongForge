@@ -1,0 +1,35 @@
+cmake_minimum_required(VERSION 3.22)
+project(PilloStudio VERSION 0.1.0)
+
+include(FetchContent)
+FetchContent_Declare(JUCE
+    GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
+    GIT_TAG 8.0.4
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(JUCE)
+
+juce_add_gui_app(PilloStudio
+    PRODUCT_NAME "Pillo Studio"
+    COMPANY_NAME "Jhisus"
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/pillo.png")
+
+juce_add_binary_data(PilloAssets SOURCES
+    Resources/jhivi.png
+    Resources/pillo.png)
+
+target_sources(PilloStudio PRIVATE
+    Source/Main.cpp
+    Source/Engine.cpp
+    Source/Jhivi.cpp
+    Source/MainComponent.cpp)
+
+target_compile_definitions(PilloStudio PRIVATE
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0)
+
+target_link_libraries(PilloStudio PRIVATE
+    PilloAssets
+    juce::juce_audio_utils
+    juce::juce_gui_extra
+    juce::juce_recommended_config_flags
+    juce::juce_recommended_warning_flags)
