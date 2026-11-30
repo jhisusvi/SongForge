@@ -7,6 +7,98 @@ SongForgeProcessor::SongForgeProcessor()
     formats.registerBasicFormats();
 }
 
+namespace
+{
+    bool serverAlive (int timeoutMs)
+    {
+        auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress)
+                        .withConnectionTimeoutMs (timeoutMs);
+        if (auto s = juce::URL ("http://127.0.0.1:8765/health").createInputStream (opts))
+            return s->readEntireStreamAsString().contains ("ok");
+        return false;
+    }
+
+    void postEmpty (const char* path, int timeoutMs)
+    {
+        auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
+                        .withConnectionTimeoutMs (timeoutMs);
+        auto s = juce::URL (juce::String ("http://127.0.0.1:8765") + path).withPOSTData ("{}").createInputStream (opts);
+        if (s != nullptr)
+            s->readEntireStreamAsString();
+    }
+
+    juce::String readConfig (const juce::String& key)
+    {
+        auto cfg = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                       .getChildFile ("SongForge").getChildFile ("config.ini");
+        for (auto& line : juce::StringArray::fromLines (cfg.loadFileAsString()))
+            if (line.startsWith (key + "="))
+                return line.fromFirstOccurrenceOf ("=", false, false).trim();
+        return {};
+    }
+}
+
+SongForgeProcessor::~SongForgeProcessor()
+{
+    // Avisamos al servidor: cuando no queda ningun plugin abierto, se apaga solo (junto a ACE-Step).
+    if (server->helloSent.exchange (false))
+        postEmpty ("/bye", 1500);
+}
+
+void SongForgeProcessor::ensureServer()
+{
+    int expected = 0;
+    if (! server->phase.compare_exchange_strong (expected, 1))
+    {
+        if (server->phase.load() != 3)   // ya iniciando o listo
+            return;
+        server->phase = 1;               // fallo anterior: reintentar
+    }
+
+    auto st = server;
+    auto setMsg = [st] (const juce::String& m) { const juce::ScopedLock sl (st->lock); st->message = m; };
+    setMsg ("Iniciando el servidor de IA...");
+
+    juce::Thread::launch ([st, setMsg]
+    {
+        if (! serverAlive (1000))
+        {
+            const auto dir = readConfig ("server_dir");
+            const auto bat = juce::File (dir).getChildFile ("Arrancar_Servidor.bat");
+
+            if (dir.isEmpty() || ! bat.existsAsFile())
+            {
+                setMsg ("Falta configurar: ejecuta Instalar_Autoarranque.bat (o enciende el servidor a mano).");
+                st->phase = 3;
+                return;
+            }
+
+            juce::ChildProcess process;
+            // Sin ventana. Las comillas dobles extra son necesarias para rutas con espacios.
+            process.start ("cmd.exe /c \"\"" + bat.getFullPathName() + "\"\"", 0);
+
+            bool up = false;
+            for (int i = 0; i < 90 && ! up; ++i)
+            {
+                juce::Thread::sleep (1000);
+                up = serverAlive (1000);
+            }
+
+            if (! up)
+            {
+                setMsg ("El servidor no arranco. Revisa ~/SongForge/server.log");
+                st->phase = 3;
+                return;
+            }
+        }
+
+        postEmpty ("/hello", 2000);
+        st->helloSent = true;
+        setMsg ("Servidor listo. ACE-Step puede tardar un poco mas en encenderse.");
+        st->phase = 2;
+    });
+}
+
 void SongForgeProcessor::prepareToPlay (double sampleRate, int)
 {
     currentSampleRate = sampleRate;

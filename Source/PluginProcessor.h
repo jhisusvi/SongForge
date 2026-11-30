@@ -7,7 +7,7 @@ class SongForgeProcessor : public juce::AudioProcessor
 {
 public:
     SongForgeProcessor();
-    ~SongForgeProcessor() override = default;
+    ~SongForgeProcessor() override;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -47,7 +47,26 @@ public:
     double styleInfluence = 50.0;   // 0-100
     juce::File lastFile;
 
+    // Arranque automatico del servidor local (SongForge + ACE-Step), sin ventanas.
+    // 0 = sin iniciar, 1 = iniciando, 2 = listo, 3 = fallo
+    void ensureServer();
+    int getServerPhase() const        { return server->phase.load(); }
+    juce::String getServerMessage() const
+    {
+        const juce::ScopedLock sl (server->lock);
+        return server->message;
+    }
+
 private:
+    struct ServerState
+    {
+        std::atomic<int> phase { 0 };
+        std::atomic<bool> helloSent { false };
+        juce::CriticalSection lock;
+        juce::String message;
+    };
+    std::shared_ptr<ServerState> server = std::make_shared<ServerState>();
+
     juce::AudioFormatManager formats;
     juce::AudioBuffer<float> clip;
     juce::CriticalSection clipLock;

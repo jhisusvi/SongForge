@@ -7,7 +7,10 @@ Con la variable SONGFORGE_BACKEND=test genera un tono de prueba sin IA.
 import math
 import os
 import struct
+import subprocess
+import threading
 import time
+import urllib.request
 import wave
 from pathlib import Path
 
@@ -23,6 +26,88 @@ OUT_DIR = Path.home() / "SongForge" / "output"
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="SongForge local server")
+
+CONFIG_FILE = Path.home() / "SongForge" / "config.ini"
+LOG_FILE = Path.home() / "SongForge" / "acestep.log"
+ACESTEP_URL = os.environ.get("ACESTEP_URL", "http://127.0.0.1:8001")
+_acestep_proc = None  # solo si lo arrancamos nosotros
+_clients = 0  # plugins que han avisado con /hello
+_lock = threading.Lock()
+
+
+def read_config() -> dict:
+    """config.ini: lineas clave=valor (lo crea Instalar_Autoarranque.bat)."""
+    cfg = {}
+    try:
+        for line in CONFIG_FILE.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.split("=", 1)
+                cfg[k.strip()] = v.strip()
+    except OSError:
+        pass
+    return cfg
+
+
+def acestep_alive() -> bool:
+    try:
+        with urllib.request.urlopen(ACESTEP_URL + "/health", timeout=2):
+            return True
+    except Exception:
+        return False
+
+
+def start_acestep() -> None:
+    """Enciende ACE-Step (sin ventana) si no esta ya en marcha."""
+    global _acestep_proc
+    if BACKEND == "test" or acestep_alive():
+        return
+    folder = read_config().get("acestep_dir", "")
+    bat = Path(folder) / "start_api_server.bat"
+    if not bat.is_file():
+        print(f"[SongForge] No encuentro {bat}. Ejecuta Instalar_Autoarranque.bat.")
+        return
+    log = open(LOG_FILE, "ab")
+    _acestep_proc = subprocess.Popen(
+        ["cmd.exe", "/c", str(bat)],
+        cwd=folder,
+        stdin=subprocess.DEVNULL,
+        stdout=log,
+        stderr=log,
+        creationflags=0x08000000,  # CREATE_NO_WINDOW
+    )
+    print("[SongForge] Arrancando ACE-Step...")
+
+
+def wait_for_acestep(seconds: int = 240) -> None:
+    end = time.time() + seconds
+    while time.time() < end:
+        if acestep_alive():
+            return
+        time.sleep(2)
+    raise RuntimeError("ACE-Step no responde. Revisa ~/SongForge/acestep.log")
+
+
+def stop_everything() -> None:
+    """Cierra ACE-Step (y sus procesos hijos) y despues este servidor."""
+    if _acestep_proc is not None:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(_acestep_proc.pid)],
+            capture_output=True,
+            creationflags=0x08000000,
+        )
+    os._exit(0)
+
+
+def _delayed_stop_if_idle() -> None:
+    time.sleep(10)  # margen por si otro plugin se abre justo ahora
+    with _lock:
+        if _clients <= 0:
+            stop_everything()
+
+
+@app.on_event("startup")
+def _startup() -> None:
+    threading.Thread(target=start_acestep, daemon=True).start()
 
 
 class GenerateRequest(BaseModel):
@@ -58,12 +143,32 @@ def generate_audio(req: GenerateRequest, path: Path) -> None:
     if BACKEND == "test":
         generate_test_tone(req, path)
     else:
+        wait_for_acestep()
         acestep_client.generate(req, path)
 
 
 @app.get("/health")
 def health():
     return {"ok": True}
+
+
+@app.post("/hello")
+def hello():
+    global _clients
+    with _lock:
+        _clients += 1
+    return {"clients": _clients}
+
+
+@app.post("/bye")
+def bye():
+    global _clients
+    with _lock:
+        _clients = max(0, _clients - 1)
+        idle = _clients == 0
+    if idle:
+        threading.Thread(target=_delayed_stop_if_idle, daemon=True).start()
+    return {"clients": _clients}
 
 
 @app.post("/generate")

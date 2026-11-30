@@ -29,7 +29,7 @@ public:
     }
 };
 
-class SongForgeEditor : public juce::AudioProcessorEditor
+class SongForgeEditor : public juce::AudioProcessorEditor, private juce::Timer
 {
 public:
     explicit SongForgeEditor (SongForgeProcessor&);
@@ -39,6 +39,9 @@ public:
     void resized() override;
 
 private:
+    void timerCallback() override;
+    bool generating = false;
+    int lastPhase = -1;
     void generate();
     juce::String buildRequestBody();
     void updateOptionsVisibility();

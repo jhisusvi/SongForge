@@ -130,3 +130,12 @@ Pulsa **Mas opciones** en la ventana del plugin. Qué hace cada una al hablar co
 | Influencia del estilo | Con Max Mode: fuerza de guía del modelo de lenguaje. |
 
 No incluidas todavía (necesitan más trabajo): influencia del audio (requiere subir un audio, ACE-Step lo llama *cover*), variedad y personalizar (equivale a entrenar un LoRA con tus canciones).
+
+## Arranque automatico (sin abrir ventanas negras)
+
+1. Doble clic en `Instalar_Autoarranque.bat` (una sola vez). Guarda la ruta de este proyecto y la de ACE-Step en `%USERPROFILE%\SongForge\config.ini`.
+2. Desde ese momento, al abrir el plugin en FL Studio se encienden solos el servidor de SongForge y ACE-Step, sin ventanas.
+3. Al cerrar el ultimo SongForge, el servidor y ACE-Step se apagan solos (a los ~10 s).
+
+Registros por si algo falla: `%USERPROFILE%\SongForge\server.log` y `acestep.log`.
+Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.

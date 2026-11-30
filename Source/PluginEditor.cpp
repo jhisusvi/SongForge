@@ -9,7 +9,7 @@ SongForgeEditor::SongForgeEditor (SongForgeProcessor& p)
     styleLabel.setText ("Estilo (ej: pop latino, 90 bpm, guitarra acustica)", juce::dontSendNotification);
     lyricsLabel.setText ("Letra (usa [verse], [chorus], [bridge]...)", juce::dontSendNotification);
     durLabel.setText ("Duracion (s)", juce::dontSendNotification);
-    status.setText ("Listo. Enciende el servidor local antes de generar.", juce::dontSendNotification);
+    status.setText ("Iniciando el servidor de IA...", juce::dontSendNotification);
 
     styleBox.setText (proc.style);
     lyricsBox.setMultiLine (true, true);
@@ -54,6 +54,8 @@ SongForgeEditor::SongForgeEditor (SongForgeProcessor& p)
     infSlider.setValue (proc.styleInfluence);
 
     // ---- Botones ----
+    proc.ensureServer();      // enciende solo el servidor local (sin ventanas)
+    startTimer (500);
     generateBtn.onClick = [this] { generate(); };
     playBtn.onClick     = [this] { proc.play(); };
     stopBtn.onClick     = [this] { proc.stop(); };
@@ -191,9 +193,27 @@ juce::String SongForgeEditor::buildRequestBody()
     return juce::JSON::toString (juce::var (obj));
 }
 
+void SongForgeEditor::timerCallback()
+{
+    const int phase = proc.getServerPhase();
+    if (phase == lastPhase || generating)
+        return;
+    lastPhase = phase;
+    status.setText (proc.getServerMessage(), juce::dontSendNotification);
+}
+
 void SongForgeEditor::generate()
 {
+    if (proc.getServerPhase() != 2)
+    {
+        proc.ensureServer();
+        lastPhase = -1;
+        status.setText ("El servidor aun esta iniciando. Espera unos segundos y pulsa Generar otra vez.", juce::dontSendNotification);
+        return;
+    }
+
     const juce::String body = buildRequestBody();
+    generating = true;
 
     generateBtn.setEnabled (false);
     status.setText ("Generando... (puede tardar un rato)", juce::dontSendNotification);
@@ -240,6 +260,7 @@ void SongForgeEditor::generate()
 
             if (safe != nullptr)
             {
+                safe->generating = false;
                 safe->status.setText (message, juce::dontSendNotification);
                 safe->generateBtn.setEnabled (true);
             }
