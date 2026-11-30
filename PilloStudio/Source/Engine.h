@@ -12,6 +12,8 @@ struct Track
     std::atomic<bool>  mute   { false };
     std::atomic<float> reverb { 0.0f };     // 0..1
     std::atomic<bool>  solo   { false };
+    std::atomic<float> pan    { 0.0f };     // -1 (izq) .. +1 (der)
+    std::atomic<juce::uint32> colour { 0 }; // 0 = color por defecto
     std::atomic<bool>  armed  { false };    // lista para grabar
     juce::Reverb verb;
     float lastWet = -1.0f;

@@ -6,6 +6,22 @@ namespace
 {
     juce::String U (const char* s) { return juce::String::fromUTF8 (s); }
     const int kHeaderW = 330;
+    const juce::Colour kArmRed (0xffd32f2f);
+
+    struct Picker : juce::ColourSelector, juce::ChangeListener
+    {
+        std::function<void (juce::Colour)> cb;
+        explicit Picker (juce::Colour c)
+            : juce::ColourSelector (juce::ColourSelector::showColourAtTop | juce::ColourSelector::showSliders
+                                    | juce::ColourSelector::showColourspace)
+        {
+            setCurrentColour (c);
+            addChangeListener (this);
+            setSize (280, 300);
+        }
+        ~Picker() override { removeChangeListener (this); }
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { if (cb) cb (getCurrentColour()); }
+    };
 }
 
 //==============================================================================
@@ -26,7 +42,8 @@ TrackStrip::TrackStrip (Engine& e, int index) : engine (e), idx (index)
     };
     volLabel.setText ("Vol", juce::dontSendNotification);
     revLabel.setText ("Rev", juce::dontSendNotification);
-    for (auto* l : { &volLabel, &revLabel })
+    panLabel.setText ("Pan", juce::dontSendNotification);
+    for (auto* l : { &volLabel, &revLabel, &panLabel })
         l->setColour (juce::Label::textColourId, theme::muted);
 
     armBtn.onClick = [this] { engine.tracks[(size_t) idx].armed = armBtn.getToggleState(); repaint(); };
@@ -46,7 +63,37 @@ TrackStrip::TrackStrip (Engine& e, int index) : engine (e), idx (index)
     revSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
     revSlider.onValueChange = [this] { engine.tracks[(size_t) idx].reverb = (float) revSlider.getValue(); };
 
-    for (juce::Component* c : { (juce::Component*) &nameLabel, (juce::Component*) &volLabel, (juce::Component*) &revLabel,
+    panSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    panSlider.setRange (-1.0, 1.0, 0.01);
+    panSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
+    panSlider.setDoubleClickReturnValue (true, 0.0);
+    panSlider.textFromValueFunction = [] (double v)
+    {
+        if (std::abs (v) < 0.005) return juce::String ("C");
+        return juce::String (juce::roundToInt (std::abs (v) * 100.0)) + (v < 0 ? " I" : " D");
+    };
+    panSlider.onValueChange = [this] { engine.tracks[(size_t) idx].pan = (float) panSlider.getValue(); };
+
+    colourBtn.setTooltip ("Color del canal");
+    colourBtn.onClick = [this]
+    {
+        auto cur = engine.tracks[(size_t) idx].colour.load();
+        auto p = std::make_unique<Picker> (cur == 0 ? theme::wave : juce::Colour (cur));
+        juce::Component::SafePointer<TrackStrip> sp (this);
+        p->cb = [sp] (juce::Colour col)
+        {
+            if (sp != nullptr)
+            {
+                sp->engine.tracks[(size_t) sp->idx].colour = col.getARGB();
+                sp->syncFromTrack();
+                sp->repaint();
+            }
+        };
+        juce::CallOutBox::launchAsync (std::move (p), colourBtn.getScreenBounds(), nullptr);
+    };
+
+    for (juce::Component* c : { (juce::Component*) &panLabel, (juce::Component*) &panSlider, (juce::Component*) &colourBtn,
+                                (juce::Component*) &nameLabel, (juce::Component*) &volLabel, (juce::Component*) &revLabel,
                                 (juce::Component*) &armBtn, (juce::Component*) &muteBtn, (juce::Component*) &soloBtn, (juce::Component*) &importBtn,
                                 (juce::Component*) &volSlider, (juce::Component*) &revSlider })
         addAndMakeVisible (c);
@@ -60,6 +107,12 @@ void TrackStrip::syncFromTrack()
     nameLabel.setText (t.name, juce::dontSendNotification);
     volSlider.setValue (t.gainDb.load(), juce::dontSendNotification);
     revSlider.setValue (t.reverb.load(), juce::dontSendNotification);
+    panSlider.setValue (t.pan.load(), juce::dontSendNotification);
+    {
+        const auto col = t.colour.load();
+        colourBtn.setColour (juce::TextButton::buttonColourId, col == 0 ? theme::panelDk : juce::Colour (col));
+        colourBtn.setColour (juce::TextButton::textColourOffId, col == 0 ? theme::text : juce::Colour (col).contrasting());
+    }
     muteBtn.setToggleState (t.mute.load(), juce::dontSendNotification);
     soloBtn.setToggleState (t.solo.load(), juce::dontSendNotification);
     armBtn.setToggleState (t.armed.load(), juce::dontSendNotification);
@@ -74,12 +127,13 @@ void TrackStrip::resized()
 {
     auto r = getLocalBounds().reduced (6, 4).removeFromLeft (kHeaderW - 12);
     auto top = r.removeFromTop (28);
-    nameLabel.setBounds (top.removeFromLeft (120));
     importBtn.setBounds (top.removeFromRight (30));
-    top.removeFromRight (4);
+    colourBtn.setBounds (top.removeFromRight (30));
+    top.removeFromRight (2);
     soloBtn.setBounds (top.removeFromRight (44));
     muteBtn.setBounds (top.removeFromRight (44));
     armBtn.setBounds (top.removeFromRight (44));
+    nameLabel.setBounds (top);
 
     auto v = r.removeFromTop (30);
     volLabel.setBounds (v.removeFromLeft (34));
@@ -87,6 +141,9 @@ void TrackStrip::resized()
     auto rv = r.removeFromTop (30);
     revLabel.setBounds (rv.removeFromLeft (34));
     revSlider.setBounds (rv);
+    auto pv = r.removeFromTop (30);
+    panLabel.setBounds (pv.removeFromLeft (34));
+    panSlider.setBounds (pv);
 }
 
 double TrackStrip::xToSeconds (int x) const
@@ -152,7 +209,14 @@ void TrackStrip::paint (juce::Graphics& g)
         g.fillRect (juce::Rectangle<int> (x1, w.getY(), juce::jmax (1, x2 - x1), w.getHeight()).getIntersection (w));
     }
 
-    g.setColour (t.mute.load() ? theme::muted.withAlpha (0.6f) : theme::wave);
+    const auto tc = t.colour.load();
+    const juce::Colour waveCol = tc == 0 ? theme::wave : juce::Colour (tc);
+    if (tc != 0)
+    {
+        g.setColour (waveCol);
+        g.fillRoundedRectangle (4.0f, 8.0f, 4.0f, (float) getHeight() - 16.0f, 2.0f);
+    }
+    g.setColour (t.mute.load() ? waveCol.withAlpha (0.35f) : waveCol);
     const float midY = (float) w.getCentreY();
     const float half = (float) w.getHeight() * 0.45f;
     for (int x = 0; x < peaks.size() && x < w.getWidth(); ++x)
@@ -162,8 +226,11 @@ void TrackStrip::paint (juce::Graphics& g)
             g.drawVerticalLine (w.getX() + x, midY - h, midY + h);
     }
 
-    g.setColour (t.armed.load() ? theme::strong : theme::line);
-    g.drawRoundedRectangle (w.toFloat(), 6.0f, t.armed.load() ? 2.0f : 1.0f);
+    const bool armed = t.armed.load();
+    g.setColour (armed ? kArmRed : theme::line);
+    g.drawRoundedRectangle (w.toFloat(), 6.0f, armed ? 2.5f : 1.0f);
+    if (armed)
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 8.0f, 2.0f);
     if (isSelected)
     {
         g.setColour (theme::muted);
@@ -326,6 +393,57 @@ void ChatPanel::resized()
 }
 
 //==============================================================================
+void TimeRuler::seek (const juce::MouseEvent& e)
+{
+    const double f = juce::jlimit (0.0, 1.0, (double) (e.x - left) / (double) juce::jmax (1, usable));
+    if (onSeek) onSeek (f * viewSeconds);
+}
+
+void TimeRuler::paint (juce::Graphics& g)
+{
+    g.setColour (theme::panel);
+    g.fillRect (getLocalBounds());
+    g.setColour (theme::line);
+    g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
+
+    if (viewSeconds <= 0.0 || usable <= 0)
+        return;
+
+    const double pxPerSec = (double) usable / viewSeconds;
+    double step = 60.0;
+    for (double s : { 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0 })
+        if (s * pxPerSec >= 70.0) { step = s; break; }
+
+    g.setFont (juce::FontOptions (12.0f));
+    for (double s = 0.0; s <= viewSeconds + 0.001; s += step)
+    {
+        const int x = left + (int) (s * pxPerSec);
+        g.setColour (theme::muted);
+        g.drawVerticalLine (x, (float) getHeight() - 10.0f, (float) getHeight() - 1.0f);
+        const int m = (int) (s / 60.0);
+        g.drawText (juce::String::formatted ("%d:%02d", m, (int) (s - m * 60.0)), x + 3, 0, 50, getHeight() - 8,
+                    juce::Justification::centredLeft);
+        // marcas menores
+        for (int k = 1; k < 5; ++k)
+        {
+            const int xm = x + (int) (k * step * pxPerSec / 5.0);
+            if (xm < left + usable)
+                g.drawVerticalLine (xm, (float) getHeight() - 5.0f, (float) getHeight() - 1.0f);
+        }
+    }
+
+    const int px = left + (int) (engine.getPositionSeconds() * pxPerSec);
+    if (px >= left && px <= left + usable)
+    {
+        g.setColour (theme::strong);
+        g.fillRect (px - 1, 0, 2, getHeight());
+        juce::Path tri;
+        tri.addTriangle ((float) px - 5.0f, 0.0f, (float) px + 5.0f, 0.0f, (float) px, 8.0f);
+        g.fillPath (tri);
+    }
+}
+
+//==============================================================================
 MainComponent::MainComponent()
 {
     logo   = juce::ImageFileFormat::loadFrom (BinaryData::pillo_png,  (size_t) BinaryData::pillo_pngSize);
@@ -339,6 +457,8 @@ MainComponent::MainComponent()
     viewport.setScrollBarsShown (true, false);
     content.paintOver = [this] (juce::Graphics& g) { paintPlayhead (g); };
     addAndMakeVisible (viewport);
+    addAndMakeVisible (ruler);
+    ruler.onSeek = [this] (double sec) { engine.setPositionFraction (sec); };
 
     addTrackBtn.onClick = [this]
     {
@@ -687,6 +807,8 @@ void MainComponent::timerCallback()
 
     const double view = viewSeconds();
     for (auto* s : strips) s->setViewSeconds (view);
+    ruler.viewSeconds = view;
+    ruler.repaint();
     content.repaint();
     repaint (meterArea);
 }
@@ -773,8 +895,11 @@ void MainComponent::resized()
 
     // Pistas (ocupan todo el ancho)
     area.reduce (10, 0);
+    ruler.setBounds (area.removeFromTop (24));
     viewport.setBounds (area);
     layoutTracks();
+    ruler.left = viewport.getX() + kHeaderW - ruler.getX();
+    ruler.usable = juce::jmax (1, viewport.getMaximumVisibleWidth() - kHeaderW - 4);
 
     // Jhivi flotante: siempre dentro de la ventana
     bubble.setTopLeftPosition (juce::jlimit (0, juce::jmax (0, getWidth() - bubble.getWidth()), bubble.getX()),

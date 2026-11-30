@@ -33,10 +33,10 @@ private:
     int idx;
     double viewSeconds = 30.0;
 
-    juce::Label nameLabel, volLabel, revLabel;
+    juce::Label nameLabel, volLabel, revLabel, panLabel;
     juce::ToggleButton armBtn { "R" }, muteBtn { "M" }, soloBtn { "S" };
-    juce::TextButton importBtn { "+" };
-    juce::Slider volSlider, revSlider;
+    juce::TextButton importBtn { "+" }, colourBtn { "C" };
+    juce::Slider volSlider, revSlider, panSlider;
 
     bool selActive = false, isSelected = false;
     double selA = 0.0, selB = 0.0;
@@ -52,6 +52,22 @@ private:
 };
 
 // Contenedor de las pistas (dentro de un Viewport). Dibuja el cursor de reproduccion por encima.
+// Linea de tiempo: marcas en segundos; clic o arrastre para moverse a cualquier punto.
+class TimeRuler : public juce::Component
+{
+public:
+    TimeRuler (Engine& e) : engine (e) {}
+    double viewSeconds = 30.0;
+    int left = 0, usable = 100;       // zona (en px de este componente) que corresponde a las ondas
+    std::function<void (double)> onSeek;
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent& e) override { seek (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { seek (e); }
+private:
+    void seek (const juce::MouseEvent& e);
+    Engine& engine;
+};
+
 class TrackArea : public juce::Component
 {
 public:
@@ -142,6 +158,7 @@ private:
     juce::Label timeLabel, bpmCaption, bpmLabel, statusLabel, inLabel;
     juce::Slider inGainSlider;
 
+    TimeRuler ruler { engine };
     juce::Viewport viewport;
     TrackArea content;
     juce::TextButton addTrackBtn { "+ Agregar canal" };

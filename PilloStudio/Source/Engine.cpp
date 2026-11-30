@@ -166,6 +166,9 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
                 continue;
 
             const float gain = t.mute.load() ? 0.0f : juce::Decibels::decibelsToGain (t.gainDb.load());
+            const float pn = juce::jlimit (-1.0f, 1.0f, t.pan.load());
+            const float gl = pn > 0.0f ? 1.0f - pn : 1.0f;
+            const float gr = pn < 0.0f ? 1.0f + pn : 1.0f;
             const float* c0 = t.clip.getReadPointer (0);
             const float* c1 = t.clip.getReadPointer (1);
             const juce::int64 base = start + done;
@@ -174,8 +177,8 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
             {
                 const juce::int64 idx = base + i;
                 const bool inside = idx >= 0 && idx < len;
-                l[i] = inside ? c0[idx] * gain : 0.0f;
-                r[i] = inside ? c1[idx] * gain : 0.0f;
+                l[i] = inside ? c0[idx] * gain * gl : 0.0f;
+                r[i] = inside ? c1[idx] * gain * gr : 0.0f;
             }
 
             const float wet = t.reverb.load();
@@ -425,6 +428,8 @@ bool Engine::saveProject (const juce::File& file)
         o->setProperty ("gainDb", (double) t.gainDb.load());
         o->setProperty ("mute", t.mute.load());
         o->setProperty ("reverb", (double) t.reverb.load());
+        o->setProperty ("pan", (double) t.pan.load());
+        o->setProperty ("colour", (juce::int64) t.colour.load());
         juce::String rel;
         if (t.length.load() > 0)
         {
@@ -468,6 +473,8 @@ bool Engine::loadProject (const juce::File& file)
             t.gainDb = (float) (double) o.getProperty ("gainDb", 0.0);
             t.mute   = (bool) o.getProperty ("mute", false);
             t.reverb = (float) (double) o.getProperty ("reverb", 0.0);
+            t.pan    = (float) (double) o.getProperty ("pan", 0.0);
+            t.colour = (juce::uint32) (juce::int64) o.getProperty ("colour", (juce::int64) 0);
             clearTrack (i);
             const auto rel = o.getProperty ("audio", {}).toString();
             if (rel.isNotEmpty())
