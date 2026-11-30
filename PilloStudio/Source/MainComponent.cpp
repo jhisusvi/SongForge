@@ -1,16 +1,10 @@
 #include "MainComponent.h"
+#include "Theme.h"
 #include <BinaryData.h>
 
 namespace
 {
     juce::String U (const char* s) { return juce::String::fromUTF8 (s); }
-
-    const juce::Colour kBg      (0xff15171c);
-    const juce::Colour kPanel   (0xff1f222a);
-    const juce::Colour kAccent  (0xfff2a33a);
-    const juce::Colour kText    (0xffe8eaee);
-    const juce::Colour kMuted   (0xff8b909c);
-    const juce::Colour kRecRed  (0xffe5484d);
     const int kHeaderW = 330;
 }
 
@@ -21,17 +15,13 @@ TrackStrip::TrackStrip (Engine& e, int index) : engine (e), idx (index)
 
     nameLabel.setText (t.name, juce::dontSendNotification);
     nameLabel.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
-    nameLabel.setColour (juce::Label::textColourId, kText);
     volLabel.setText ("Vol", juce::dontSendNotification);
     revLabel.setText ("Rev", juce::dontSendNotification);
     for (auto* l : { &volLabel, &revLabel })
-        l->setColour (juce::Label::textColourId, kMuted);
+        l->setColour (juce::Label::textColourId, theme::muted);
 
-    armBtn.setColour (juce::ToggleButton::tickColourId, kRecRed);
-    armBtn.setTooltip ("Armar para grabar");
-    armBtn.onClick = [this] { engine.tracks[(size_t) idx].armed = armBtn.getToggleState(); };
+    armBtn.onClick = [this] { engine.tracks[(size_t) idx].armed = armBtn.getToggleState(); repaint(); };
     muteBtn.onClick = [this] { engine.tracks[(size_t) idx].mute = muteBtn.getToggleState(); };
-    importBtn.setTooltip ("Importar audio a esta pista");
     importBtn.onClick = [this] { if (onImport) onImport (idx); };
 
     volSlider.setSliderStyle (juce::Slider::LinearHorizontal);
@@ -86,6 +76,13 @@ void TrackStrip::resized()
     revSlider.setBounds (rv);
 }
 
+double TrackStrip::xToSeconds (int x) const
+{
+    const auto w = waveBounds();
+    const double f = juce::jlimit (0.0, 1.0, (double) (x - w.getX()) / (double) juce::jmax (1, w.getWidth()));
+    return f * viewSeconds;
+}
+
 void TrackStrip::rebuildPeaks (int width)
 {
     auto& t = engine.tracks[(size_t) idx];
@@ -116,23 +113,33 @@ void TrackStrip::rebuildPeaks (int width)
     }
     cachedLen = len;
     cachedW = width;
+    cachedView = viewSeconds;
 }
 
 void TrackStrip::paint (juce::Graphics& g)
 {
-    g.setColour (kPanel);
+    g.setColour (theme::panel);
     g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 8.0f);
 
-    auto w = waveBounds();
-    g.setColour (juce::Colour (0xff101216));
+    const auto w = waveBounds();
+    g.setColour (theme::waveBg);
     g.fillRoundedRectangle (w.toFloat(), 6.0f);
 
-    const int len = engine.tracks[(size_t) idx].length.load();
-    if (len != cachedLen || w.getWidth() != cachedW)
+    const auto& t = engine.tracks[(size_t) idx];
+    const int len = t.length.load();
+    if (len != cachedLen || w.getWidth() != cachedW || viewSeconds != cachedView)
         rebuildPeaks (w.getWidth());
 
-    const auto& t = engine.tracks[(size_t) idx];
-    g.setColour (t.mute.load() ? kMuted : kAccent);
+    // seleccion
+    if (selActive && viewSeconds > 0.0)
+    {
+        const int x1 = w.getX() + (int) (w.getWidth() * (selA / viewSeconds));
+        const int x2 = w.getX() + (int) (w.getWidth() * (selB / viewSeconds));
+        g.setColour (juce::Colour (0x30000000));
+        g.fillRect (juce::Rectangle<int> (x1, w.getY(), juce::jmax (1, x2 - x1), w.getHeight()).getIntersection (w));
+    }
+
+    g.setColour (t.mute.load() ? theme::muted.withAlpha (0.6f) : theme::wave);
     const float midY = (float) w.getCentreY();
     const float half = (float) w.getHeight() * 0.45f;
     for (int x = 0; x < peaks.size() && x < w.getWidth(); ++x)
@@ -141,18 +148,74 @@ void TrackStrip::paint (juce::Graphics& g)
         if (h > 0.5f)
             g.drawVerticalLine (w.getX() + x, midY - h, midY + h);
     }
-    if (t.armed.load())
+
+    g.setColour (t.armed.load() ? theme::strong : theme::line);
+    g.drawRoundedRectangle (w.toFloat(), 6.0f, t.armed.load() ? 2.0f : 1.0f);
+    if (isSelected)
     {
-        g.setColour (kRecRed);
-        g.drawRoundedRectangle (w.toFloat(), 6.0f, 1.5f);
+        g.setColour (theme::muted);
+        g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 8.0f, 1.5f);
+    }
+
+    if (shifting && dragging)
+    {
+        const double secs = viewSeconds * (double) shiftPx / (double) juce::jmax (1, w.getWidth());
+        g.setColour (theme::strong);
+        g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        g.drawText (U ("mover ") + juce::String (secs, 2) + " s", w.reduced (8, 4), juce::Justification::topRight);
     }
 }
 
 void TrackStrip::mouseDown (const juce::MouseEvent& e)
 {
-    auto w = waveBounds();
-    if (w.contains (e.getPosition()) && onSeek)
-        onSeek (viewSeconds * (double) (e.x - w.getX()) / (double) w.getWidth());
+    dragging = waveBounds().contains (e.getPosition());
+    if (! dragging)
+        return;
+    dragStartX = e.x;
+    shifting = e.mods.isShiftDown();
+    selecting = false;
+    shiftPx = 0;
+}
+
+void TrackStrip::mouseDrag (const juce::MouseEvent& e)
+{
+    if (! dragging)
+        return;
+    if (shifting)
+    {
+        shiftPx = e.x - dragStartX;
+        repaint();
+        return;
+    }
+    if (std::abs (e.x - dragStartX) > 4)
+    {
+        selecting = true;
+        const double a = xToSeconds (dragStartX), b = xToSeconds (e.x);
+        if (onSelect)
+            onSelect (idx, juce::jmin (a, b), juce::jmax (a, b));
+    }
+}
+
+void TrackStrip::mouseUp (const juce::MouseEvent& e)
+{
+    if (! dragging)
+        return;
+    dragging = false;
+
+    if (shifting)
+    {
+        const double secs = viewSeconds * (double) (e.x - dragStartX) / (double) juce::jmax (1, waveBounds().getWidth());
+        shiftPx = 0;
+        if (std::abs (e.x - dragStartX) > 2 && onShift)
+            onShift (idx, secs);
+        repaint();
+        return;
+    }
+    if (! selecting)
+    {
+        if (onSeek) onSeek (xToSeconds (e.x));
+        if (onSelect) onSelect (idx, -1.0, -1.0);
+    }
 }
 
 //==============================================================================
@@ -168,30 +231,72 @@ MainComponent::MainComponent()
         auto* s = strips.add (new TrackStrip (engine, i));
         s->onSeek   = [this] (double sec) { engine.setPositionFraction (sec); };
         s->onImport = [this] (int t) { importInto (t); };
+        s->onSelect = [this] (int t, double a, double b)
+        {
+            if (b < 0.0) { selTrack = -1; }
+            else         { selTrack = t; selA = a; selB = b; }
+            for (int k = 0; k < strips.size(); ++k)
+            {
+                strips[k]->setSelection (k == selTrack, selA, selB);
+                strips[k]->setSelectedTrack (k == selTrack);
+            }
+        };
+        s->onShift = [this] (int t, double secs)
+        {
+            if (engine.shiftTrack (t, (juce::int64) (secs * engine.getSampleRate())))
+            {
+                lastEdited = t;
+                setStatus (U ("Audio movido ") + juce::String (secs, 2) + " s en " + engine.tracks[(size_t) t].name + ".");
+            }
+        };
         addAndMakeVisible (s);
     }
 
-    for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &exportBtn, &audioBtn, &sendBtn })
+    for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
+                     &exportBtn, &delBtn, &silBtn, &undoBtn, &sendBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
     playBtn.onClick   = [this] { engine.play(); };
     stopBtn.onClick   = [this] { engine.stop(); };
     recBtn.onClick    = [this] { toggleRecord(); };
+    metroBtn.setClickingTogglesState (true);
+    metroBtn.onClick  = [this] { engine.metronome = metroBtn.getToggleState(); };
     exportBtn.onClick = [this] { exportMix(); };
     audioBtn.onClick  = [this] { showAudioSettings(); };
+    saveBtn.onClick   = [this] { saveProject(); };
+    openBtn.onClick   = [this] { openProject(); };
     sendBtn.onClick   = [this] { sendChat(); };
 
+    delBtn.onClick = [this]
+    {
+        juce::int64 a, b;
+        if (! selectionRange (a, b)) { setStatus (U ("Arrastra sobre una onda para seleccionar un tramo.")); return; }
+        if (engine.deleteRange (selTrack, a, b)) { lastEdited = selTrack; setStatus (U ("Tramo borrado (puedes deshacerlo).")); }
+        selTrack = -1;
+        for (auto* s : strips) { s->setSelection (false, 0, 0); s->setSelectedTrack (false); }
+    };
+    silBtn.onClick = [this]
+    {
+        juce::int64 a, b;
+        if (! selectionRange (a, b)) { setStatus (U ("Arrastra sobre una onda para seleccionar un tramo.")); return; }
+        if (engine.silenceRange (selTrack, a, b)) { lastEdited = selTrack; setStatus (U ("Tramo silenciado (puedes deshacerlo).")); }
+    };
+    undoBtn.onClick = [this]
+    {
+        if (lastEdited >= 0 && engine.undoAudio (lastEdited)) setStatus (U ("Edici\xc3\xb3n de audio deshecha."));
+        else setStatus (U ("No hay ninguna edici\xc3\xb3n de audio que deshacer."));
+    };
+
     timeLabel.setFont (juce::Font (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 24.0f, juce::Font::bold)));
-    timeLabel.setColour (juce::Label::textColourId, kText);
     timeLabel.setText ("00:00.0", juce::dontSendNotification);
 
     bpmCaption.setText ("BPM", juce::dontSendNotification);
-    bpmCaption.setColour (juce::Label::textColourId, kMuted);
+    bpmCaption.setColour (juce::Label::textColourId, theme::muted);
     bpmLabel.setText ("120", juce::dontSendNotification);
     bpmLabel.setEditable (true);
-    bpmLabel.setColour (juce::Label::textColourId, kText);
-    bpmLabel.setColour (juce::Label::outlineColourId, kMuted);
+    bpmLabel.setColour (juce::Label::outlineColourId, theme::line);
+    bpmLabel.setJustificationType (juce::Justification::centred);
     bpmLabel.onTextChange = [this]
     {
         const int v = juce::jlimit (40, 300, bpmLabel.getText().getIntValue());
@@ -199,33 +304,41 @@ MainComponent::MainComponent()
         bpmLabel.setText (juce::String (v), juce::dontSendNotification);
     };
 
-    statusLabel.setColour (juce::Label::textColourId, kMuted);
-    statusLabel.setText (err.isEmpty() ? "Listo." : "Audio: " + err, juce::dontSendNotification);
+    inLabel.setText ("Entrada", juce::dontSendNotification);
+    inLabel.setColour (juce::Label::textColourId, theme::muted);
+    inGainSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    inGainSlider.setRange (-24.0, 12.0, 0.5);
+    inGainSlider.setValue (0.0, juce::dontSendNotification);
+    inGainSlider.setTextValueSuffix (" dB");
+    inGainSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 64, 20);
+    inGainSlider.setDoubleClickReturnValue (true, 0.0);
+    inGainSlider.onValueChange = [this] { engine.inputGainDb = (float) inGainSlider.getValue(); };
+    addAndMakeVisible (inLabel);
+    addAndMakeVisible (inGainSlider);
+
+    statusLabel.setColour (juce::Label::textColourId, theme::muted);
+    setStatus (err.isEmpty() ? juce::String ("Listo.") : "Audio: " + err);
+    for (auto* l : { &timeLabel, &bpmCaption, &bpmLabel, &statusLabel })
+        addAndMakeVisible (l);
 
     jhiviTitle.setText ("Jhivi", juce::dontSendNotification);
-    jhiviTitle.setFont (juce::Font (juce::FontOptions (22.0f, juce::Font::bold)));
-    jhiviTitle.setColour (juce::Label::textColourId, kAccent);
+    jhiviTitle.setFont (juce::Font (juce::FontOptions (24.0f, juce::Font::bold)));
+    addAndMakeVisible (jhiviTitle);
 
     for (auto* e : { &chatLog, &chatInput })
-    {
-        e->setColour (juce::TextEditor::backgroundColourId, kPanel);
-        e->setColour (juce::TextEditor::textColourId, kText);
-        e->setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
         addAndMakeVisible (e);
-    }
     chatLog.setMultiLine (true, true);
     chatLog.setReadOnly (true);
     chatLog.setScrollbarsShown (true);
-    chatInput.setTextToShowWhenEmpty ("Escribe una orden... (ej: sube la voz)", kMuted);
+    chatInput.setTextToShowWhenEmpty (U ("Escribe una orden... (ej: sube la voz)"), theme::muted);
     chatInput.onReturnKey = [this] { sendChat(); };
-    addAndMakeVisible (jhiviTitle);
 
     jhivi.onChanged     = [this] { syncAll(); };
     jhivi.onStartRecord = [this] { engine.startRecording(); syncAll(); };
 
-    addChat ("Jhivi", U("\xc2\xa1Hola! Soy Jhivi, tu asistente. Prueba: \"haz una mezcla r\xc3\xa1pida\", \"sube la voz\" o \"graba\"."));
+    addChat ("Jhivi", U ("\xc2\xa1Hola! Soy Jhivi, tu asistente. Prueba: \"haz una mezcla r\xc3\xa1pida\", \"sube la voz\" o \"graba\"."));
 
-    setSize (1180, 700);
+    setSize (1200, 740);
     startTimerHz (30);
 }
 
@@ -234,17 +347,32 @@ MainComponent::~MainComponent()
     stopTimer();
 }
 
+double MainComponent::viewSeconds() const
+{
+    return juce::jmax (30.0, std::ceil (engine.getLongestSeconds() / 10.0) * 10.0 + 10.0);
+}
+
+bool MainComponent::selectionRange (juce::int64& a, juce::int64& b) const
+{
+    if (selTrack < 0 || selB <= selA)
+        return false;
+    a = (juce::int64) (selA * engine.getSampleRate());
+    b = (juce::int64) (selB * engine.getSampleRate());
+    return true;
+}
+
 void MainComponent::syncAll()
 {
     for (auto* s : strips) s->syncFromTrack();
     bpmLabel.setText (juce::String (juce::roundToInt (engine.bpm.load())), juce::dontSendNotification);
+    metroBtn.setToggleState (engine.metronome.load(), juce::dontSendNotification);
+    inGainSlider.setValue (engine.inputGainDb.load(), juce::dontSendNotification);
     repaint();
 }
 
 void MainComponent::addChat (const juce::String& who, const juce::String& text)
 {
     chatLog.moveCaretToEnd();
-    chatLog.setColour (juce::TextEditor::textColourId, kText);
     chatLog.insertTextAtCaret (who + ": " + text + "\n\n");
     chatLog.moveCaretToEnd();
 }
@@ -255,7 +383,7 @@ void MainComponent::sendChat()
     if (text.isEmpty())
         return;
     chatInput.clear();
-    addChat (U("T\xc3\xba"), text);
+    addChat (U ("T\xc3\xba"), text);
     addChat ("Jhivi", jhivi.handle (text));
 }
 
@@ -264,7 +392,7 @@ void MainComponent::toggleRecord()
     if (engine.isRecording())
     {
         engine.stop();
-        statusLabel.setText (U("Grabaci\xc3\xb3n detenida."), juce::dontSendNotification);
+        setStatus (U ("Grabaci\xc3\xb3n detenida."));
         return;
     }
     bool any = false;
@@ -275,21 +403,19 @@ void MainComponent::toggleRecord()
         syncAll();
     }
     if (engine.startRecording())
-        statusLabel.setText ("Grabando... usa auriculares para evitar eco.", juce::dontSendNotification);
+        setStatus (U ("Grabando... usa auriculares para evitar eco."));
 }
 
 void MainComponent::importInto (int track)
 {
-    chooser = std::make_unique<juce::FileChooser> ("Elige un audio", juce::File(), "*.wav;*.mp3;*.flac;*.aiff;*.ogg");
+    chooser = std::make_unique<juce::FileChooser> (U ("Elige un audio"), juce::File(), "*.wav;*.mp3;*.flac;*.aiff;*.ogg");
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                           [this, track] (const juce::FileChooser& fc)
     {
         const auto f = fc.getResult();
         if (f == juce::File())
             return;
-        statusLabel.setText (engine.importFile (track, f) ? "Importado: " + f.getFileName()
-                                                          : "No pude leer ese archivo.",
-                             juce::dontSendNotification);
+        setStatus (engine.importFile (track, f) ? "Importado: " + f.getFileName() : U ("No pude leer ese archivo."));
     });
 }
 
@@ -305,9 +431,39 @@ void MainComponent::exportMix()
         if (f == juce::File())
             return;
         f = f.withFileExtension ("wav");
-        statusLabel.setText (engine.exportMix (f) ? "Mezcla guardada: " + f.getFileName()
-                                                  : "No hay audio que exportar.",
-                             juce::dontSendNotification);
+        setStatus (engine.exportMix (f) ? "Mezcla guardada: " + f.getFileName() : U ("No hay audio que exportar."));
+    });
+}
+
+void MainComponent::saveProject()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Guardar proyecto",
+                  juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("mi_cancion.pillo"), "*.pillo");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this] (const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == juce::File())
+            return;
+        f = f.withFileExtension ("pillo");
+        setStatus (engine.saveProject (f) ? "Proyecto guardado: " + f.getFileName() : U ("No pude guardar el proyecto."));
+    });
+}
+
+void MainComponent::openProject()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Abrir proyecto",
+                  juce::File::getSpecialLocation (juce::File::userMusicDirectory), "*.pillo");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+    {
+        const auto f = fc.getResult();
+        if (f == juce::File())
+            return;
+        const bool ok = engine.loadProject (f);
+        syncAll();
+        setStatus (ok ? "Proyecto abierto: " + f.getFileName() : U ("No pude abrir ese proyecto."));
     });
 }
 
@@ -330,33 +486,51 @@ void MainComponent::timerCallback()
     const int mins = (int) (t / 60.0);
     timeLabel.setText (juce::String::formatted ("%02d:%04.1f", mins, t - mins * 60.0), juce::dontSendNotification);
 
-    recBtn.setColour (juce::TextButton::buttonColourId, engine.isRecording() ? kRecRed : juce::Colour (0xff3a3f4b));
-    playBtn.setColour (juce::TextButton::buttonColourId, (engine.isPlaying() && ! engine.isRecording()) ? juce::Colour (0xff2e8b57) : juce::Colour (0xff3a3f4b));
+    recBtn.setToggleState (engine.isRecording(), juce::dontSendNotification);
+    playBtn.setToggleState (engine.isPlaying() && ! engine.isRecording(), juce::dontSendNotification);
+    recBtn.setClickingTogglesState (false);
+    playBtn.setClickingTogglesState (false);
 
-    const double view = juce::jmax (30.0, std::ceil (engine.getLongestSeconds() / 10.0) * 10.0 + 10.0);
+    if (engine.inputPeak.load() >= 0.99f)
+        clipHold = 45;
+    else if (clipHold > 0)
+        --clipHold;
+
+    const double view = viewSeconds();
     for (auto* s : strips) s->setViewSeconds (view);
     repaint (tracksArea);
+    repaint (meterArea);
 }
 
 void MainComponent::paint (juce::Graphics& g)
 {
-    g.fillAll (kBg);
+    g.fillAll (theme::bg);
 
     if (logo.isValid())
-        g.drawImageWithin (logo, 12, 8, 90, 78, juce::RectanglePlacement::centred);
-    g.setColour (kText);
-    g.setFont (juce::FontOptions (26.0f, juce::Font::bold));
-    g.drawText ("Pillo Studio", 110, 14, 220, 34, juce::Justification::centredLeft);
-    g.setColour (kMuted);
-    g.setFont (juce::FontOptions (13.0f));
-    g.drawText ("Fase 1", 110, 48, 220, 20, juce::Justification::centredLeft);
+        g.drawImageWithin (logo, 12, 6, 118, 116, juce::RectanglePlacement::centred);
+
+    // Medidor de entrada
+    g.setColour (theme::panelDk);
+    g.fillRoundedRectangle (meterArea.toFloat(), 4.0f);
+    const float db = juce::Decibels::gainToDecibels (engine.inputPeak.load(), -60.0f);
+    const float level = juce::jlimit (0.0f, 1.0f, juce::jmap (db, -60.0f, 0.0f, 0.0f, 1.0f));
+    g.setColour (clipHold > 0 ? theme::strong : juce::Colour (0xff6a6a6a));
+    g.fillRoundedRectangle (meterArea.toFloat().withWidth (juce::jmax (2.0f, meterArea.getWidth() * level)), 4.0f);
+    g.setColour (theme::line);
+    g.drawRoundedRectangle (meterArea.toFloat(), 4.0f, 1.0f);
+    if (clipHold > 0)
+    {
+        g.setColour (juce::Colours::white);
+        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        g.drawText ("SATURADO", meterArea, juce::Justification::centred);
+    }
 
     // Panel de Jhivi
     const auto panel = getLocalBounds().removeFromRight (340).reduced (10);
-    g.setColour (kPanel);
+    g.setColour (theme::panel);
     g.fillRoundedRectangle (panel.toFloat(), 10.0f);
     if (avatar.isValid())
-        g.drawImageWithin (avatar, panel.getX() + 10, panel.getY() + 10, 92, 122, juce::RectanglePlacement::centred);
+        g.drawImageWithin (avatar, panel.getX() + 10, panel.getY() + 8, 100, 140, juce::RectanglePlacement::centred);
 }
 
 void MainComponent::paintOverChildren (juce::Graphics& g)
@@ -366,11 +540,10 @@ void MainComponent::paintOverChildren (juce::Graphics& g)
     auto* first = strips.getFirst();
     auto* last = strips.getLast();
     const auto w = first->waveBounds();
-    const double view = juce::jmax (30.0, std::ceil (engine.getLongestSeconds() / 10.0) * 10.0 + 10.0);
-    const int x = first->getX() + w.getX() + (int) (w.getWidth() * (engine.getPositionSeconds() / view));
+    const int x = first->getX() + w.getX() + (int) (w.getWidth() * (engine.getPositionSeconds() / viewSeconds()));
     if (x >= first->getX() + w.getX() && x <= first->getX() + w.getRight())
     {
-        g.setColour (juce::Colours::white.withAlpha (0.9f));
+        g.setColour (theme::strong);
         g.drawVerticalLine (x, (float) first->getY() + 4.0f, (float) last->getBottom() - 4.0f);
     }
 }
@@ -381,8 +554,8 @@ void MainComponent::resized()
     auto right = area.removeFromRight (340).reduced (10);
 
     // Panel Jhivi
-    auto head = right.removeFromTop (140);
-    head.removeFromLeft (112);
+    auto head = right.removeFromTop (150);
+    head.removeFromLeft (120);
     jhiviTitle.setBounds (head.removeFromTop (40));
     auto bottom = right.removeFromBottom (36);
     sendBtn.setBounds (bottom.removeFromRight (70));
@@ -391,11 +564,12 @@ void MainComponent::resized()
     right.removeFromBottom (6);
     chatLog.setBounds (right.reduced (0, 4));
 
-    // Barra superior
-    area.removeFromTop (8);
-    auto top = area.removeFromTop (86);
-    top.removeFromLeft (340);
-    auto row = top.removeFromTop (40);
+    // Cabecera
+    area.removeFromTop (6);
+    auto top = area.removeFromTop (124);
+    top.removeFromLeft (140);
+
+    auto row = top.removeFromTop (38);
     rewindBtn.setBounds (row.removeFromLeft (44).reduced (2));
     playBtn.setBounds   (row.removeFromLeft (70).reduced (2));
     stopBtn.setBounds   (row.removeFromLeft (70).reduced (2));
@@ -404,10 +578,26 @@ void MainComponent::resized()
     timeLabel.setBounds (row.removeFromLeft (130));
     bpmCaption.setBounds (row.removeFromLeft (36));
     bpmLabel.setBounds (row.removeFromLeft (52).reduced (0, 6));
-    auto row2 = top.removeFromTop (34);
-    audioBtn.setBounds (row2.removeFromLeft (90).reduced (2));
-    exportBtn.setBounds (row2.removeFromLeft (140).reduced (2));
-    statusLabel.setBounds (row2.removeFromLeft (360));
+    row.removeFromLeft (10);
+    metroBtn.setBounds (row.removeFromLeft (100).reduced (2));
+
+    auto row2 = top.removeFromTop (36);
+    audioBtn.setBounds  (row2.removeFromLeft (80).reduced (2));
+    saveBtn.setBounds   (row2.removeFromLeft (76).reduced (2));
+    openBtn.setBounds   (row2.removeFromLeft (70).reduced (2));
+    exportBtn.setBounds (row2.removeFromLeft (130).reduced (2));
+    row2.removeFromLeft (10);
+    delBtn.setBounds    (row2.removeFromLeft (106).reduced (2));
+    silBtn.setBounds    (row2.removeFromLeft (124).reduced (2));
+    undoBtn.setBounds   (row2.removeFromLeft (118).reduced (2));
+
+    auto row3 = top.removeFromTop (34);
+    inLabel.setBounds (row3.removeFromLeft (62));
+    inGainSlider.setBounds (row3.removeFromLeft (230));
+    row3.removeFromLeft (8);
+    meterArea = row3.removeFromLeft (200).reduced (0, 8);
+    row3.removeFromLeft (10);
+    statusLabel.setBounds (row3);
 
     // Pistas
     area.reduce (10, 0);

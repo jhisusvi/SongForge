@@ -139,6 +139,15 @@ juce::String Jhivi::handle (const juce::String& text)
         return "Tempo a " + juce::String (value) + " BPM.";
     }
 
+    // --- metronomo ---
+    if (sub ("metron"))
+    {
+        const bool off = sub ("apaga") || sub ("quita") || sub ("desactiva") || sub ("sin metron") || sub ("para el");
+        engine.metronome = ! off;
+        if (onChanged) onChanged();
+        return engine.metronome.load() ? U("Metr\xc3\xb3nomo activado.") : U("Metr\xc3\xb3nomo apagado.");
+    }
+
     // --- reverb ---
     if (sub ("reverb") || sub ("ambiente") || sub ("eco"))
     {

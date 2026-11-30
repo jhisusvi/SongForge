@@ -102,6 +102,7 @@ void Engine::clearTrack (int trackIndex)
     const juce::ScopedLock sl (t.lock);
     t.length = 0;
     t.clip.setSize (2, 0);
+    t.undoLen = -1;
 }
 
 Engine::Snapshot Engine::takeSnapshot() const
@@ -188,6 +189,27 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
     }
 }
 
+void Engine::addClick (float* outL, float* outR, int n, juce::int64 start)
+{
+    const juce::int64 beatLen = (juce::int64) (sampleRate * 60.0 / juce::jmax (30.0, bpm.load()));
+    const int clickLen = (int) (0.04 * sampleRate);
+    if (beatLen <= clickLen)
+        return;
+    for (int i = 0; i < n; ++i)
+    {
+        const juce::int64 idx = start + i;
+        const int phase = (int) (idx % beatLen);
+        if (phase >= clickLen)
+            continue;
+        const double t = (double) phase / sampleRate;
+        const bool accent = ((idx / beatLen) % 4) == 0;
+        const float s = (float) (std::sin (juce::MathConstants<double>::twoPi * (accent ? 1600.0 : 1000.0) * t)
+                                 * std::exp (-t * 110.0) * 0.35);
+        outL[i] += s;
+        outR[i] += s;
+    }
+}
+
 void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn,
                                                float* const* out, int numOut, int numSamples,
                                                const juce::AudioIODeviceCallbackContext&)
@@ -195,6 +217,14 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
     for (int ch = 0; ch < numOut; ++ch)
         if (out[ch] != nullptr)
             juce::FloatVectorOperations::clear (out[ch], numSamples);
+
+    // Medidor de entrada: siempre activo, para ver el nivel antes de grabar
+    const float inGain = juce::Decibels::decibelsToGain (inputGainDb.load());
+    float blockPeak = 0.0f;
+    if (numIn > 0 && in[0] != nullptr)
+        for (int i = 0; i < numSamples; ++i)
+            blockPeak = juce::jmax (blockPeak, std::abs (in[0][i]) * inGain);
+    inputPeak = juce::jmax (blockPeak, inputPeak.load() * 0.92f);
 
     if (! playing.load() || numOut < 2 || out[0] == nullptr || out[1] == nullptr)
         return;
@@ -222,17 +252,205 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
                 const juce::int64 idx = p + i;
                 if (idx >= size)
                     break;
-                c0[idx] = c1[idx] = in[0][i];
+                c0[idx] = c1[idx] = juce::jlimit (-1.0f, 1.0f, in[0][i] * inGain);
                 last = juce::jmax (last, (int) idx + 1);
             }
             t.length = last;
         }
     }
 
-    if (numOut > 1 && out[1] != nullptr)
-        mixBlock (out[0], out[1], numSamples, p);
+    mixBlock (out[0], out[1], numSamples, p);
+    if (metronome.load())
+        addClick (out[0], out[1], numSamples, p);
 
     pos = p + numSamples;
+}
+
+//==============================================================================
+// Edicion de audio
+void Engine::pushUndo (Track& t)
+{
+    const int len = t.length.load();
+    t.undoClip.setSize (2, juce::jmax (1, len));
+    for (int ch = 0; ch < 2 && len > 0; ++ch)
+        t.undoClip.copyFrom (ch, 0, t.clip, ch, 0, len);
+    t.undoLen = len;
+}
+
+bool Engine::deleteRange (int ti, juce::int64 from, juce::int64 to)
+{
+    auto& t = tracks[(size_t) ti];
+    const juce::ScopedLock sl (t.lock);
+    const int len = t.length.load();
+    const int a = (int) juce::jlimit<juce::int64> (0, len, from);
+    const int b = (int) juce::jlimit<juce::int64> (a, len, to);
+    if (b <= a || t.clip.getNumChannels() < 2)
+        return false;
+    pushUndo (t);
+    const int tailN = len - b;
+    if (tailN > 0)
+    {
+        juce::AudioBuffer<float> tail (2, tailN);
+        for (int ch = 0; ch < 2; ++ch)
+            tail.copyFrom (ch, 0, t.clip, ch, b, tailN);
+        for (int ch = 0; ch < 2; ++ch)
+            t.clip.copyFrom (ch, a, tail, ch, 0, tailN);
+    }
+    t.clip.clear (len - (b - a), b - a);
+    t.length = len - (b - a);
+    return true;
+}
+
+bool Engine::silenceRange (int ti, juce::int64 from, juce::int64 to)
+{
+    auto& t = tracks[(size_t) ti];
+    const juce::ScopedLock sl (t.lock);
+    const int len = t.length.load();
+    const int a = (int) juce::jlimit<juce::int64> (0, len, from);
+    const int b = (int) juce::jlimit<juce::int64> (a, len, to);
+    if (b <= a || t.clip.getNumChannels() < 2)
+        return false;
+    pushUndo (t);
+    t.clip.clear (a, b - a);
+    return true;
+}
+
+bool Engine::shiftTrack (int ti, juce::int64 delta)
+{
+    auto& t = tracks[(size_t) ti];
+    const juce::ScopedLock sl (t.lock);
+    const int len = t.length.load();
+    if (delta == 0 || len <= 0 || t.clip.getNumChannels() < 2)
+        return false;
+    pushUndo (t);
+
+    if (delta > 0)
+    {
+        const int newLen = len + (int) delta;
+        juce::AudioBuffer<float> tmp (2, len);
+        for (int ch = 0; ch < 2; ++ch)
+            tmp.copyFrom (ch, 0, t.clip, ch, 0, len);
+        if (t.clip.getNumSamples() < newLen)
+            t.clip.setSize (2, newLen, true, true, false);
+        t.clip.clear (0, (int) delta);
+        for (int ch = 0; ch < 2; ++ch)
+            t.clip.copyFrom (ch, (int) delta, tmp, ch, 0, len);
+        t.length = newLen;
+    }
+    else
+    {
+        const int drop = (int) juce::jmin<juce::int64> (-delta, len);
+        const int tailN = len - drop;
+        if (tailN > 0)
+        {
+            juce::AudioBuffer<float> tmp (2, tailN);
+            for (int ch = 0; ch < 2; ++ch)
+                tmp.copyFrom (ch, 0, t.clip, ch, drop, tailN);
+            for (int ch = 0; ch < 2; ++ch)
+                t.clip.copyFrom (ch, 0, tmp, ch, 0, tailN);
+        }
+        t.clip.clear (tailN, drop);
+        t.length = tailN;
+    }
+    return true;
+}
+
+bool Engine::undoAudio (int ti)
+{
+    auto& t = tracks[(size_t) ti];
+    const juce::ScopedLock sl (t.lock);
+    if (t.undoLen < 0)
+        return false;
+    const int len = t.undoLen;
+    if (t.clip.getNumChannels() != 2 || t.clip.getNumSamples() < len)
+        t.clip.setSize (2, juce::jmax (1, len), true, true, false);
+    for (int ch = 0; ch < 2 && len > 0; ++ch)
+        t.clip.copyFrom (ch, 0, t.undoClip, ch, 0, len);
+    t.length = len;
+    t.undoLen = -1;
+    return true;
+}
+
+//==============================================================================
+// Proyectos
+bool Engine::saveTrackWav (int ti, const juce::File& file)
+{
+    auto& t = tracks[(size_t) ti];
+    const juce::ScopedLock sl (t.lock);
+    const int len = t.length.load();
+    if (len <= 0 || t.clip.getNumChannels() < 2)
+        return false;
+    file.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> w (
+        wav.createWriterFor (new juce::FileOutputStream (file), sampleRate, 2, 24, {}, 0));
+    if (w == nullptr)
+        return false;
+    return w->writeFromAudioSampleBuffer (t.clip, 0, len);
+}
+
+bool Engine::saveProject (const juce::File& file)
+{
+    const auto folderName = file.getFileNameWithoutExtension() + "_audio";
+    const auto dir = file.getParentDirectory().getChildFile (folderName);
+    dir.createDirectory();
+
+    auto* root = new juce::DynamicObject();
+    root->setProperty ("version", 1);
+    root->setProperty ("bpm", bpm.load());
+    root->setProperty ("inputGainDb", (double) inputGainDb.load());
+
+    juce::Array<juce::var> arr;
+    for (int i = 0; i < numTracks; ++i)
+    {
+        auto& t = tracks[(size_t) i];
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("name", t.name);
+        o->setProperty ("gainDb", (double) t.gainDb.load());
+        o->setProperty ("mute", t.mute.load());
+        o->setProperty ("reverb", (double) t.reverb.load());
+        juce::String rel;
+        if (t.length.load() > 0)
+        {
+            rel = folderName + "/track" + juce::String (i + 1) + ".wav";
+            if (! saveTrackWav (i, file.getParentDirectory().getChildFile (rel)))
+                return false;
+        }
+        o->setProperty ("audio", rel);
+        arr.add (juce::var (o));
+    }
+    root->setProperty ("tracks", arr);
+    return file.replaceWithText (juce::JSON::toString (juce::var (root)));
+}
+
+bool Engine::loadProject (const juce::File& file)
+{
+    const auto v = juce::JSON::parse (file);
+    if (! v.isObject())
+        return false;
+
+    stop();
+    rewind();
+    bpm = (double) v.getProperty ("bpm", 120.0);
+    inputGainDb = (float) (double) v.getProperty ("inputGainDb", 0.0);
+
+    if (auto* arr = v.getProperty ("tracks", {}).getArray())
+    {
+        for (int i = 0; i < juce::jmin (numTracks, arr->size()); ++i)
+        {
+            const auto& o = arr->getReference (i);
+            auto& t = tracks[(size_t) i];
+            t.gainDb = (float) (double) o.getProperty ("gainDb", 0.0);
+            t.mute   = (bool) o.getProperty ("mute", false);
+            t.reverb = (float) (double) o.getProperty ("reverb", 0.0);
+            t.armed  = false;
+            clearTrack (i);
+            const auto rel = o.getProperty ("audio", {}).toString();
+            if (rel.isNotEmpty())
+                importFile (i, file.getParentDirectory().getChildFile (rel));
+        }
+    }
+    return true;
 }
 
 bool Engine::exportMix (const juce::File& file)

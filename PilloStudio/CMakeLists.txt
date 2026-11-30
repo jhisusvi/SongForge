@@ -11,7 +11,7 @@ FetchContent_MakeAvailable(JUCE)
 juce_add_gui_app(PilloStudio
     PRODUCT_NAME "Pillo Studio"
     COMPANY_NAME "Jhisus"
-    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/pillo.png")
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Resources/pillo_icon.png")
 
 juce_add_binary_data(PilloAssets SOURCES
     Resources/jhivi.png

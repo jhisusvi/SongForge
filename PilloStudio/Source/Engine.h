@@ -14,6 +14,8 @@ struct Track
     std::atomic<bool>  armed  { false };    // lista para grabar
     juce::Reverb verb;
     float lastWet = -1.0f;
+    juce::AudioBuffer<float> undoClip;      // copia previa a la ultima edicion (deshacer audio)
+    int undoLen = -1;
     juce::CriticalSection lock;             // protege 'clip' al reemplazarlo
 };
 
@@ -42,11 +44,24 @@ public:
     double getLongestSeconds() const;
 
     bool importFile (int trackIndex, const juce::File& file);
+
+    // Edicion de audio (muestras). Todas guardan un paso para "deshacer audio".
+    bool deleteRange (int trackIndex, juce::int64 from, juce::int64 to);    // borra y cierra el hueco
+    bool silenceRange (int trackIndex, juce::int64 from, juce::int64 to);   // deja el hueco en silencio
+    bool shiftTrack (int trackIndex, juce::int64 deltaSamples);             // mueve todo el audio
+    bool undoAudio (int trackIndex);
+
+    // Proyectos: un archivo .pillo (JSON) + carpeta "<nombre>_audio" con un WAV por pista
+    bool saveProject (const juce::File& file);
+    bool loadProject (const juce::File& file);
     bool exportMix (const juce::File& file);
     void clearTrack (int trackIndex);
 
     std::array<Track, numTracks> tracks;
     std::atomic<double> bpm { 120.0 };
+    std::atomic<float>  inputGainDb { 0.0f };
+    std::atomic<float>  inputPeak   { 0.0f };    // 0..1, ya con la ganancia aplicada
+    std::atomic<bool>   metronome   { false };
 
     // IA / UI: instantanea de los controles para poder deshacer
     struct Snapshot { float gain[numTracks]; bool mute[numTracks]; float reverb[numTracks]; double bpm; };
@@ -62,6 +77,9 @@ public:
 
 private:
     void mixBlock (float* outL, float* outR, int n, juce::int64 start);
+    void addClick (float* outL, float* outR, int n, juce::int64 start);
+    static void pushUndo (Track& t);        // con t.lock tomado
+    bool saveTrackWav (int trackIndex, const juce::File& file);
 
     juce::AudioDeviceManager dm;
     juce::AudioFormatManager formats;
