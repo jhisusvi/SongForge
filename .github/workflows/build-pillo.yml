@@ -1,0 +1,23 @@
+name: Build Pillo Studio
+
+on:
+  push:
+    paths:
+      - 'PilloStudio/**'
+      - '.github/workflows/build-pillo.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S PilloStudio -B build-pillo -A x64
+      - name: Build
+        run: cmake --build build-pillo --config Release
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: PilloStudio-windows
+          path: build-pillo/PilloStudio_artefacts/Release/
