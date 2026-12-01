@@ -429,6 +429,7 @@ private:
     void closeWindowsFor (juce::AudioPluginInstance* p);
     void scanPlugins();
     bool startGeneration (const SongRequest& req, bool fromChat);
+    bool startSeparation (int track, bool fromChat);
     void openSongPanel();
     void addInstrumentTrack();
     void openRoll (int track);

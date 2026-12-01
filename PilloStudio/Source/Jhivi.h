@@ -21,6 +21,9 @@ public:
     // mezcla y/o master automaticos; target = LUFS (ej. -14)
     std::function<juce::String (bool mix, bool master, double target)> onAutoMix;    // pide a la interfaz iniciar la grabacion
 
+    // separa el canal indicado (indice) en voz/bateria/bajo/otros
+    std::function<juce::String (int track)> onSeparate;
+
 private:
     int findTrack (const juce::StringArray& words, const juce::String& norm, bool& all) const;
     Engine& engine;

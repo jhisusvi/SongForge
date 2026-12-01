@@ -3,6 +3,7 @@
 #include <atomic>
 #include <memory>
 #include <functional>
+#include <map>
 
 // Peticion de cancion para el servidor local de SongForge
 struct SongRequest
@@ -25,10 +26,16 @@ public:
                    std::function<void (juce::String)> onStatus,
                    std::function<void (juce::File, juce::String)> onDone);   // onDone: archivo, error ("" = bien)
 
+    // Separa un audio en voz/bateria/bajo/otros (Demucs). onDone: archivos (vocals, drums, bass, other) y error
+    void separate (const juce::File& wav,
+                   std::function<void (juce::String)> onStatus,
+                   std::function<void (std::map<juce::String, juce::File>, juce::String)> onDone);
+
 private:
     struct State
     {
         std::atomic<bool> busy { false }, helloSent { false };
     };
     std::shared_ptr<State> state;
+    static juce::String ensureServer (State& st, const std::function<void (const juce::String&)>& say);
 };

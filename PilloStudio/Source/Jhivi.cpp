@@ -76,6 +76,18 @@ juce::String Jhivi::handle (const juce::String& text)
         return U("Hecho, deshice el \xc3\xbaltimo cambio.");
     }
 
+    // --- separar pistas (stems) ---
+    if (onSeparate && (sub ("separa") || sub ("stems") || sub ("extrae la voz") || sub ("saca la voz") || sub ("aisla")))
+    {
+        int t = target;
+        if (t < 0)
+            for (int i = engine.getNumTracks() - 1; i >= 0; --i)
+                if (engine.tracks[(size_t) i].length.load() > 0 && ! engine.tracks[(size_t) i].isInstrument.load()) { t = i; break; }
+        if (t < 0)
+            return U ("No hay ning\xc3\xban canal con audio para separar.");
+        return onSeparate (t);
+    }
+
     // --- mezcla / master automaticos ---
     if (onAutoMix && (sub ("mezcla automatica") || sub ("automezcla") || sub ("auto mezcla") || sub ("mezcla y master")
                       || sub ("mezcla profesional") || sub ("masteriza") || sub ("master automatico") || sub ("mastering")))

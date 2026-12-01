@@ -2049,6 +2049,13 @@ MainComponent::MainComponent()
                + juce::String::fromUTF8 ("\" (" ) + juce::String ((int) secs)
                + juce::String::fromUTF8 (" s). Tarda unos minutos, m\xc3\xa1s la primera vez porque enciendo el servidor de IA. Cuando termine la pongo en un canal nuevo y te aviso.");
     };
+    jhivi.onSeparate = [this] (int t)
+    {
+        if (! startSeparation (t, true))
+            return juce::String::fromUTF8 ("No puedo separar ahora: ya hay una tarea de IA en curso o el canal no tiene audio.");
+        return juce::String::fromUTF8 ("Voy. Separo \"") + engine.tracks[(size_t) t].name
+               + juce::String::fromUTF8 ("\" en voz, bater\xc3\xad" "a, bajo y otros. Tarda uno o dos minutos; te aviso al terminar.");
+    };
     jhivi.onAutoMix = [this] (bool mix, bool master, double target)
     {
         if (! startAutoMix (mix, master, target, true))
@@ -2287,6 +2294,68 @@ bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
     return true;
 }
 
+bool MainComponent::startSeparation (int track, bool fromChat)
+{
+    if (track < 0 || track >= engine.getNumTracks()) return false;
+    auto& src = engine.tracks[(size_t) track];
+    if (src.isInstrument.load() || src.length.load() <= 0) return false;
+    if (songClient.isBusy()) return false;
+
+    const auto dir = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
+                         .getChildFile ("SongForge").getChildFile ("output");
+    dir.createDirectory();
+    const auto wav = dir.getChildFile ("pillo_sep_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
+    if (! engine.saveTrackWav (track, wav))
+    {
+        setStatus (U ("No pude preparar el audio para separarlo."));
+        return false;
+    }
+    setStatus ("Separando: " + src.name);
+    juce::Component::SafePointer<MainComponent> sp (this);
+    const auto baseName = src.name;
+
+    songClient.separate (wav,
+        [sp] (juce::String msg) { if (sp != nullptr) sp->setStatus (msg); },
+        [sp, fromChat, baseName, wav] (std::map<juce::String, juce::File> files, juce::String err)
+        {
+            if (sp == nullptr) return;
+            wav.deleteFile();
+            auto say = [sp, fromChat] (const juce::String& m)
+            {
+                sp->setStatus (m);
+                if (fromChat) sp->chat.addLine ("Jhivi", m);
+            };
+            if (err.isNotEmpty())
+            {
+                say ("No pude separar las pistas: " + err);
+                return;
+            }
+            struct Item { const char* key; const char* label; };
+            static const Item items[] = { { "vocals", "voz" }, { "drums", "bater\xc3\xad" "a" }, { "bass", "bajo" }, { "other", "otros" } };
+            auto& eng = sp->engine;
+            const auto shortName = baseName.substring (0, 14);
+            int added = 0;
+            for (auto& it : items)
+            {
+                auto f = files.find (it.key);
+                if (f == files.end()) continue;
+                if (! eng.addTrack()) break;
+                const int t = eng.getNumTracks() - 1;
+                eng.clearTrack (t);
+                auto& tr = eng.tracks[(size_t) t];
+                tr.name = shortName + " - " + juce::String::fromUTF8 (it.label);
+                tr.armed = false; tr.solo = false; tr.mute = false;
+                if (eng.importFile (t, f->second)) ++added;
+            }
+            sp->syncStripCount();
+            sp->syncAll();
+            say (added > 0 ? juce::String (added) + juce::String::fromUTF8 (" pistas nuevas creadas a partir de \"") + baseName
+                                 + juce::String::fromUTF8 ("\" (voz, bater\xc3\xad" "a, bajo, otros). Silencia el original para o\xc3\xadrlas por separado.")
+                           : juce::String::fromUTF8 ("Se separ\xc3\xb3 el audio pero no quedaron canales libres."));
+        });
+    return true;
+}
+
 void MainComponent::openRoll (int track)
 {
     if (rollWin != nullptr && rollWin->track == track)
@@ -2436,6 +2505,8 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         }
     }
     menu.addSeparator();
+    if (! engine.tracks[(size_t) track].isInstrument.load())
+        menu.addItem (9010, U ("Separar en pistas (voz, bater\xc3\xad" "a, bajo, otros)"));
     menu.addItem (1, U ("Buscar plugins VST3..."));
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
@@ -2443,6 +2514,12 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
     {
         if (r == 0) return;
         if (r == 1) { scanPlugins(); return; }
+        if (r == 9010)
+        {
+            if (! startSeparation (track, false))
+                setStatus (U ("No puedo separar: el canal no tiene audio o hay otra tarea de IA en curso."));
+            return;
+        }
         if (r == 9001) { openInstrumentWindow (track); return; }
         if (r == 9002) { openRoll (track); return; }
         if (r == 9003)

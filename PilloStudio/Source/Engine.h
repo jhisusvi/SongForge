@@ -73,6 +73,7 @@ public:
     double getLongestSeconds() const;
 
     bool importFile (int trackIndex, const juce::File& file);
+    bool saveTrackWav (int trackIndex, const juce::File& file);   // audio del canal a WAV 24 bits
 
     // Edicion de audio (muestras). Todas guardan un paso para "deshacer audio".
     bool deleteRange (int trackIndex, juce::int64 from, juce::int64 to);    // borra y cierra el hueco
@@ -157,7 +158,6 @@ private:
     juce::CriticalSection renderLock;
     void addClick (float* outL, float* outR, int n, juce::int64 start);
     static void pushUndo (Track& t);        // con t.lock tomado
-    bool saveTrackWav (int trackIndex, const juce::File& file);
 
     juce::AudioDeviceManager dm;
     juce::AudioFormatManager formats;
