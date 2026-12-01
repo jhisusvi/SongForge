@@ -8,6 +8,15 @@ namespace
     const int kHeaderW = 330;
     const juce::Colour kArmRed (0xffd32f2f);
 
+    // botones y deslizadores no toman el foco: asi la barra espaciadora siempre es Play/Stop
+    void noFocus (juce::Component& c)
+    {
+        if (dynamic_cast<juce::Button*> (&c) != nullptr || dynamic_cast<juce::Slider*> (&c) != nullptr)
+            c.setWantsKeyboardFocus (false);
+        for (auto* ch : c.getChildren())
+            noFocus (*ch);
+    }
+
     struct Picker : juce::ColourSelector, juce::ChangeListener
     {
         std::function<void (juce::Colour)> cb;
@@ -92,7 +101,8 @@ TrackStrip::TrackStrip (Engine& e, int index) : engine (e), idx (index)
         juce::CallOutBox::launchAsynchronously (std::move (p), colourBtn.getScreenBounds(), nullptr);
     };
 
-    for (juce::Component* c : { (juce::Component*) &panLabel, (juce::Component*) &panSlider, (juce::Component*) &colourBtn,
+    fxBtn.onClick = [this] { if (onFx) onFx (idx, &fxBtn); };
+    for (juce::Component* c : { (juce::Component*) &fxBtn, (juce::Component*) &panLabel, (juce::Component*) &panSlider, (juce::Component*) &colourBtn,
                                 (juce::Component*) &nameLabel, (juce::Component*) &volLabel, (juce::Component*) &revLabel,
                                 (juce::Component*) &armBtn, (juce::Component*) &muteBtn, (juce::Component*) &soloBtn, (juce::Component*) &importBtn,
                                 (juce::Component*) &volSlider, (juce::Component*) &revSlider })
@@ -108,6 +118,12 @@ void TrackStrip::syncFromTrack()
     volSlider.setValue (t.gainDb.load(), juce::dontSendNotification);
     revSlider.setValue (t.reverb.load(), juce::dontSendNotification);
     panSlider.setValue (t.pan.load(), juce::dontSendNotification);
+    {
+        const int n = engine.countInserts (idx);
+        fxBtn.setButtonText (n > 0 ? "FX " + juce::String (n) : juce::String ("FX"));
+        fxBtn.setColour (juce::TextButton::buttonColourId, n > 0 ? juce::Colour (0xff8a8a8a) : theme::panelDk);
+        fxBtn.setColour (juce::TextButton::textColourOffId, n > 0 ? juce::Colours::white : theme::text);
+    }
     {
         const auto col = t.colour.load();
         colourBtn.setColour (juce::TextButton::buttonColourId, col == 0 ? theme::panelDk : juce::Colour (col));
@@ -143,6 +159,8 @@ void TrackStrip::resized()
     revSlider.setBounds (rv);
     auto pv = r.removeFromTop (30);
     panLabel.setBounds (pv.removeFromLeft (34));
+    fxBtn.setBounds (pv.removeFromRight (52).reduced (0, 3));
+    pv.removeFromRight (4);
     panSlider.setBounds (pv);
 }
 
@@ -444,6 +462,24 @@ void TimeRuler::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+void PluginScanner::run()
+{
+    const auto deadMans = engine.getPluginDataDir().getChildFile ("scan_dead.txt");
+    for (auto* fmt : engine.pluginFormats.getFormats())
+    {
+        if (fmt->getName() != "VST3")
+            continue;
+        juce::PluginDirectoryScanner sc (engine.knownPlugins, *fmt, fmt->getDefaultLocationsToSearch(),
+                                         true, deadMans);
+        juce::String name;
+        while (! threadShouldExit() && sc.scanNextFile (true, name))
+            report ("Buscando plugins: " + name, false);
+    }
+    engine.saveKnownPlugins();
+    report ({}, true);
+}
+
+//==============================================================================
 MainComponent::MainComponent()
 {
     logo   = juce::ImageFileFormat::loadFrom (BinaryData::pillo_png,  (size_t) BinaryData::pillo_pngSize);
@@ -475,7 +511,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &delBtn, &silBtn, &undoBtn })
+                     &exportBtn, &pluginBtn, &delBtn, &silBtn, &undoBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -486,6 +522,7 @@ MainComponent::MainComponent()
     metroBtn.onClick  = [this] { engine.metronome = metroBtn.getToggleState(); };
     exportBtn.onClick = [this] { exportMix(); };
     audioBtn.onClick  = [this] { showAudioSettings(); };
+    pluginBtn.onClick = [this] { scanPlugins(); };
     saveBtn.onClick   = [this] { saveProject(); };
     openBtn.onClick   = [this] { openProject(); };
     recBtn.setClickingTogglesState (false);
@@ -575,12 +612,130 @@ MainComponent::MainComponent()
                                        juce::jlimit (0, getHeight() - bubble.getHeight(), parts[1].getIntValue()));
     }
 
+    noFocus (*this);
     startTimerHz (30);
 }
 
 MainComponent::~MainComponent()
 {
     stopTimer();
+    scanner.reset();
+    pluginWindows.clear();
+}
+
+void MainComponent::scanPlugins()
+{
+    if (scanner != nullptr && scanner->isThreadRunning())
+    {
+        setStatus (U ("Ya estoy buscando plugins..."));
+        return;
+    }
+    setStatus (U ("Buscando plugins VST3..."));
+    juce::Component::SafePointer<MainComponent> sp (this);
+    scanner = std::make_unique<PluginScanner> (engine, [sp] (juce::String msg, bool finished)
+    {
+        juce::MessageManager::callAsync ([sp, msg, finished]
+        {
+            if (sp == nullptr) return;
+            if (finished)
+            {
+                int n = 0;
+                for (auto& d : sp->engine.knownPlugins.getTypes())
+                    if (! d.isInstrument) ++n;
+                sp->setStatus (juce::String (n) + " efectos VST3 disponibles (los instrumentos llegaran en la fase 2b).");
+            }
+            else
+                sp->setStatus (msg);
+        });
+    });
+    scanner->startThread();
+}
+
+void MainComponent::closeWindowsFor (juce::AudioPluginInstance* p)
+{
+    for (int i = pluginWindows.size(); --i >= 0;)
+        if (pluginWindows[i]->plugin == p)
+            pluginWindows.remove (i);
+}
+
+void MainComponent::openEditor (int track, int slot)
+{
+    auto* p = engine.getInsert (track, slot);
+    if (p == nullptr)
+        return;
+    for (auto* w : pluginWindows)
+        if (w->plugin == p)
+        {
+            w->toFront (true);
+            return;
+        }
+    auto* w = new PluginWindow (*p, engine.tracks[(size_t) track].name + " - " + p->getName(),
+                                [this] (PluginWindow* closing)
+    {
+        juce::MessageManager::callAsync ([this, closing] { pluginWindows.removeObject (closing); });
+    });
+    pluginWindows.add (w);
+}
+
+void MainComponent::showFxMenu (int track, juce::Component* anchor)
+{
+    juce::PopupMenu menu;
+    auto types = engine.knownPlugins.getTypes();
+    juce::Array<juce::PluginDescription> fx;
+    for (auto& d : types)
+        if (! d.isInstrument)
+            fx.add (d);
+
+    for (int slot = 0; slot < Track::maxInserts; ++slot)
+    {
+        juce::PopupMenu sub;
+        const auto head = "Efecto " + juce::String (slot + 1);
+        if (auto* p = engine.getInsert (track, slot))
+        {
+            sub.addItem (100 * (slot + 1) + 1, U ("Abrir ventana"));
+            sub.addItem (100 * (slot + 1) + 2, "Quitar");
+            menu.addSubMenu (head + ": " + p->getName(), sub);
+        }
+        else
+        {
+            if (fx.isEmpty())
+                sub.addItem (-1, U ("(no hay plugins: pulsa Plugins VST3)"), false);
+            for (int k = 0; k < fx.size() && k < 900; ++k)
+                sub.addItem (10000 + slot * 1000 + k, fx[k].name + "  (" + fx[k].manufacturerName + ")");
+            menu.addSubMenu (head + ": vacio", sub);
+        }
+    }
+    menu.addSeparator();
+    menu.addItem (1, U ("Buscar plugins VST3..."));
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
+                        [this, track, fx] (int r)
+    {
+        if (r == 0) return;
+        if (r == 1) { scanPlugins(); return; }
+        if (r >= 10000)
+        {
+            const int slot = (r - 10000) / 1000, k = (r - 10000) % 1000;
+            if (k >= fx.size()) return;
+            setStatus ("Cargando " + fx[k].name + "...");
+            const auto err = engine.setInsert (track, slot, fx[k]);
+            if (err.isNotEmpty()) { setStatus ("No pude cargar el plugin: " + err); return; }
+            if (track < strips.size()) strips[track]->syncFromTrack();
+            setStatus (fx[k].name + " cargado en " + engine.tracks[(size_t) track].name + ".");
+            openEditor (track, slot);
+            return;
+        }
+        const int slot = r / 100 - 1, what = r % 100;
+        if (what == 1)
+            openEditor (track, slot);
+        else if (what == 2)
+        {
+            closeWindowsFor (engine.getInsert (track, slot));
+            engine.removeInsert (track, slot);
+            if (track < strips.size()) strips[track]->syncFromTrack();
+            setStatus (U ("Efecto quitado."));
+        }
+    });
 }
 
 double MainComponent::viewSeconds() const
@@ -602,6 +757,7 @@ void MainComponent::addStrip (int index)
     auto* s = strips.add (new TrackStrip (engine, index));
     s->onSeek   = [this] (double sec) { engine.setPositionFraction (sec); };
     s->onImport = [this] (int t) { importInto (t); };
+    s->onFx     = [this] (int t, juce::Component* a) { showFxMenu (t, a); };
     s->onSelect = [this] (int t, double a, double b)
     {
         if (b < 0.0) { selTrack = -1; }
@@ -621,6 +777,7 @@ void MainComponent::addStrip (int index)
         }
     };
     content.addAndMakeVisible (s);
+    noFocus (*s);
 }
 
 void MainComponent::syncStripCount()
@@ -771,6 +928,7 @@ void MainComponent::openProject()
         const auto f = fc.getResult();
         if (f == juce::File())
             return;
+        pluginWindows.clear();
         const bool ok = engine.loadProject (f);
         selTrack = -1;
         syncAll();
@@ -793,6 +951,18 @@ void MainComponent::showAudioSettings()
 
 void MainComponent::timerCallback()
 {
+    {
+        const bool down = juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey);
+        auto* peer = getPeer();
+        auto* fc = juce::Component::getCurrentlyFocusedComponent();
+        if (down && ! spaceWasDown && peer != nullptr && peer->isFocused()
+            && dynamic_cast<juce::TextEditor*> (fc) == nullptr)
+        {
+            if (engine.isPlaying() || engine.isRecording()) engine.stop();
+            else engine.play();
+        }
+        spaceWasDown = down;
+    }
     const double t = engine.getPositionSeconds();
     const int mins = (int) (t / 60.0);
     timeLabel.setText (juce::String::formatted ("%02d:%04.1f", mins, t - mins * 60.0), juce::dontSendNotification);
@@ -884,6 +1054,8 @@ void MainComponent::resized()
     delBtn.setBounds    (row2.removeFromLeft (106).reduced (2));
     silBtn.setBounds    (row2.removeFromLeft (124).reduced (2));
     undoBtn.setBounds   (row2.removeFromLeft (118).reduced (2));
+    row2.removeFromLeft (10);
+    pluginBtn.setBounds (row2.removeFromLeft (120).reduced (2));
 
     auto row3 = top.removeFromTop (34);
     inLabel.setBounds (row3.removeFromLeft (62));

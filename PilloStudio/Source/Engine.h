@@ -15,6 +15,9 @@ struct Track
     std::atomic<float> pan    { 0.0f };     // -1 (izq) .. +1 (der)
     std::atomic<juce::uint32> colour { 0 }; // 0 = color por defecto
     std::atomic<bool>  armed  { false };    // lista para grabar
+    static constexpr int maxInserts = 3;
+    std::unique_ptr<juce::AudioPluginInstance> inserts[maxInserts];   // plugins VST3 de efecto
+    juce::CriticalSection fxLock;
     juce::Reverb verb;
     float lastWet = -1.0f;
     juce::AudioBuffer<float> undoClip;      // copia previa a la ultima edicion (deshacer audio)
@@ -64,6 +67,18 @@ public:
     std::atomic<int> activeTracks { 4 };
     int getNumTracks() const { return activeTracks.load(); }
     bool addTrack();                        // false si ya hay el maximo
+
+    // Plugins VST3 (efectos en la pista)
+    juce::AudioPluginFormatManager pluginFormats;
+    juce::KnownPluginList knownPlugins;
+    juce::File getPluginDataDir() const;
+    void loadKnownPlugins();
+    void saveKnownPlugins();
+    juce::String setInsert (int track, int slot, const juce::PluginDescription& desc, const juce::MemoryBlock* state = nullptr);  // "" = bien
+    void removeInsert (int track, int slot);
+    juce::AudioPluginInstance* getInsert (int track, int slot);
+    int countInserts (int track) const;
+    void clearInserts();
     std::atomic<double> bpm { 120.0 };
     std::atomic<float>  inputGainDb { 0.0f };
     std::atomic<float>  inputPeak   { 0.0f };    // 0..1, ya con la ganancia aplicada
@@ -90,6 +105,7 @@ private:
     juce::AudioDeviceManager dm;
     juce::AudioFormatManager formats;
     juce::AudioBuffer<float> scratch { 2, 16384 };
+    juce::AudioBuffer<float> fxBuf { 8, 16384 };
     std::atomic<bool> playing { false }, recording { false };
     std::atomic<juce::int64> pos { 0 };
     double sampleRate = 48000.0;

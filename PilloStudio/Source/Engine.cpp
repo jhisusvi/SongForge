@@ -3,6 +3,7 @@
 Engine::Engine()
 {
     formats.registerBasicFormats();
+    pluginFormats.addDefaultFormats();
     const char* names[4] = { "Voz", "Instrumental", "Coros", "Extra" };
     for (int i = 0; i < maxTracks; ++i)
         tracks[(size_t) i].name = i < 4 ? juce::String (names[i]) : "Pista " + juce::String (i + 1);
@@ -12,10 +13,12 @@ Engine::~Engine()
 {
     dm.removeAudioCallback (this);
     dm.closeAudioDevice();
+    clearInserts();
 }
 
 juce::String Engine::init()
 {
+    loadKnownPlugins();
     auto err = dm.initialiseWithDefaultDevices (1, 2);   // 1 entrada (microfono), 2 salidas
     dm.addAudioCallback (this);
     return err;
@@ -30,6 +33,13 @@ void Engine::audioDeviceAboutToStart (juce::AudioIODevice* device)
         t.verb.setSampleRate (sampleRate);
         t.verb.reset();
         t.lastWet = -1.0f;
+        const juce::ScopedLock sl (t.fxLock);
+        for (auto& p : t.inserts)
+            if (p != nullptr)
+            {
+                p->setRateAndBufferSizeDetails (sampleRate, scratch.getNumSamples());
+                p->prepareToPlay (sampleRate, scratch.getNumSamples());
+            }
     }
 }
 
@@ -141,6 +151,7 @@ void Engine::restoreSnapshot (const Snapshot& s)
 // Suma todas las pistas (con volumen, mute y reverb) en outL/outR (ya puestos a cero).
 void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
 {
+    juce::ScopedNoDenormals noDenormals;
     int done = 0;
     while (done < n)
     {
@@ -177,8 +188,39 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
             {
                 const juce::int64 idx = base + i;
                 const bool inside = idx >= 0 && idx < len;
-                l[i] = inside ? c0[idx] * gain * gl : 0.0f;
-                r[i] = inside ? c1[idx] * gain * gr : 0.0f;
+                l[i] = inside ? c0[idx] : 0.0f;
+                r[i] = inside ? c1[idx] : 0.0f;
+            }
+
+            // efectos VST3 (antes del fader)
+            {
+                const juce::ScopedTryLock fl (t.fxLock);
+                if (fl.isLocked())
+                    for (auto& p : t.inserts)
+                    {
+                        if (p == nullptr || p->isSuspended())
+                            continue;
+                        const int chans = juce::jlimit (2, fxBuf.getNumChannels(),
+                                                        juce::jmax (p->getTotalNumInputChannels(), p->getTotalNumOutputChannels()));
+                        for (int ch = 0; ch < chans; ++ch)
+                        {
+                            float* d = fxBuf.getWritePointer (ch);
+                            if (ch == 0)      juce::FloatVectorOperations::copy (d, l, m);
+                            else if (ch == 1) juce::FloatVectorOperations::copy (d, r, m);
+                            else              juce::FloatVectorOperations::clear (d, m);
+                        }
+                        juce::AudioBuffer<float> view (fxBuf.getArrayOfWritePointers(), chans, m);
+                        juce::MidiBuffer midi;
+                        p->processBlock (view, midi);
+                        juce::FloatVectorOperations::copy (l, fxBuf.getReadPointer (0), m);
+                        juce::FloatVectorOperations::copy (r, fxBuf.getReadPointer (juce::jmin (1, chans - 1)), m);
+                    }
+            }
+
+            for (int i = 0; i < m; ++i)
+            {
+                l[i] *= gain * gl;
+                r[i] *= gain * gr;
             }
 
             const float wet = t.reverb.load();
@@ -429,6 +471,23 @@ bool Engine::saveProject (const juce::File& file)
         o->setProperty ("mute", t.mute.load());
         o->setProperty ("reverb", (double) t.reverb.load());
         o->setProperty ("pan", (double) t.pan.load());
+        {
+            juce::Array<juce::var> fxArr;
+            for (int s = 0; s < Track::maxInserts; ++s)
+                if (auto* p = t.inserts[s].get())
+                {
+                    auto* fo = new juce::DynamicObject();
+                    juce::PluginDescription d = p->getPluginDescription();
+                    if (auto xml = d.createXml())
+                        fo->setProperty ("desc", xml->toString());
+                    juce::MemoryBlock mb;
+                    p->getStateInformation (mb);
+                    fo->setProperty ("state", mb.toBase64Encoding());
+                    fo->setProperty ("slot", s);
+                    fxArr.add (juce::var (fo));
+                }
+            o->setProperty ("inserts", fxArr);
+        }
         o->setProperty ("colour", (juce::int64) t.colour.load());
         juce::String rel;
         if (t.length.load() > 0)
@@ -455,6 +514,7 @@ bool Engine::loadProject (const juce::File& file)
     bpm = (double) v.getProperty ("bpm", 120.0);
     inputGainDb = (float) (double) v.getProperty ("inputGainDb", 0.0);
 
+    clearInserts();
     if (auto* arr = v.getProperty ("tracks", {}).getArray())
     {
         const int count = juce::jlimit (1, maxTracks, arr->size());
@@ -475,6 +535,18 @@ bool Engine::loadProject (const juce::File& file)
             t.reverb = (float) (double) o.getProperty ("reverb", 0.0);
             t.pan    = (float) (double) o.getProperty ("pan", 0.0);
             t.colour = (juce::uint32) (juce::int64) o.getProperty ("colour", (juce::int64) 0);
+            if (auto* fxArr = o.getProperty ("inserts", {}).getArray())
+                for (auto& fv : *fxArr)
+                {
+                    juce::PluginDescription d;
+                    if (auto xml = juce::XmlDocument::parse (fv.getProperty ("desc", {}).toString()))
+                        if (d.loadFromXml (*xml))
+                        {
+                            juce::MemoryBlock mb;
+                            mb.fromBase64Encoding (fv.getProperty ("state", {}).toString());
+                            setInsert (i, juce::jlimit (0, Track::maxInserts - 1, (int) fv.getProperty ("slot", 0)), d, &mb);
+                        }
+                }
             clearTrack (i);
             const auto rel = o.getProperty ("audio", {}).toString();
             if (rel.isNotEmpty())
@@ -514,4 +586,89 @@ bool Engine::exportMix (const juce::File& file)
 
     for (auto& t : tracks) { t.verb.reset(); t.lastWet = -1.0f; }
     return true;
+}
+
+//==============================================================================
+// Plugins VST3
+juce::File Engine::getPluginDataDir() const
+{
+    auto d = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("PilloStudio");
+    d.createDirectory();
+    return d;
+}
+
+void Engine::loadKnownPlugins()
+{
+    if (auto xml = juce::XmlDocument::parse (getPluginDataDir().getChildFile ("plugins.xml")))
+        knownPlugins.recreateFromXml (*xml);
+}
+
+void Engine::saveKnownPlugins()
+{
+    if (auto xml = knownPlugins.createXml())
+        xml->writeTo (getPluginDataDir().getChildFile ("plugins.xml"));
+}
+
+juce::AudioPluginInstance* Engine::getInsert (int track, int slot)
+{
+    if (track < 0 || track >= maxTracks || slot < 0 || slot >= Track::maxInserts)
+        return nullptr;
+    return tracks[(size_t) track].inserts[slot].get();
+}
+
+int Engine::countInserts (int track) const
+{
+    int n = 0;
+    if (track >= 0 && track < maxTracks)
+        for (auto& p : tracks[(size_t) track].inserts)
+            if (p != nullptr) ++n;
+    return n;
+}
+
+juce::String Engine::setInsert (int track, int slot, const juce::PluginDescription& desc, const juce::MemoryBlock* state)
+{
+    if (track < 0 || track >= maxTracks || slot < 0 || slot >= Track::maxInserts)
+        return "Posicion no valida";
+
+    juce::String err;
+    auto inst = pluginFormats.createPluginInstance (desc, sampleRate, scratch.getNumSamples(), err);
+    if (inst == nullptr)
+        return err.isEmpty() ? juce::String ("No se pudo cargar el plugin") : err;
+
+    auto lay = inst->getBusesLayout();
+    if (inst->getBusCount (true) > 0)  lay.getChannelSet (true, 0)  = juce::AudioChannelSet::stereo();
+    if (inst->getBusCount (false) > 0) lay.getChannelSet (false, 0) = juce::AudioChannelSet::stereo();
+    inst->setBusesLayout (lay);
+    inst->setRateAndBufferSizeDetails (sampleRate, scratch.getNumSamples());
+    if (state != nullptr && state->getSize() > 0)
+        inst->setStateInformation (state->getData(), (int) state->getSize());
+    inst->prepareToPlay (sampleRate, scratch.getNumSamples());
+
+    auto& t = tracks[(size_t) track];
+    std::unique_ptr<juce::AudioPluginInstance> old;
+    {
+        const juce::ScopedLock sl (t.fxLock);
+        old = std::move (t.inserts[slot]);
+        t.inserts[slot] = std::move (inst);
+    }
+    return {};
+}
+
+void Engine::removeInsert (int track, int slot)
+{
+    if (track < 0 || track >= maxTracks || slot < 0 || slot >= Track::maxInserts)
+        return;
+    auto& t = tracks[(size_t) track];
+    std::unique_ptr<juce::AudioPluginInstance> old;
+    {
+        const juce::ScopedLock sl (t.fxLock);
+        old = std::move (t.inserts[slot]);
+    }
+}
+
+void Engine::clearInserts()
+{
+    for (int i = 0; i < maxTracks; ++i)
+        for (int s = 0; s < Track::maxInserts; ++s)
+            removeInsert (i, s);
 }

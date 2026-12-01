@@ -19,6 +19,7 @@ public:
     std::function<void (int track, double a, double b)> onSelect;   // b < 0: quitar seleccion
     std::function<void (int track, double deltaSeconds)> onShift;
     std::function<void (int)> onImport;
+    std::function<void (int track, juce::Component* anchor)> onFx;
 
     void paint (juce::Graphics&) override;
     void resized() override;
@@ -35,7 +36,7 @@ private:
 
     juce::Label nameLabel, volLabel, revLabel, panLabel;
     juce::ToggleButton armBtn { "R" }, muteBtn { "M" }, soloBtn { "S" };
-    juce::TextButton importBtn { "+" }, colourBtn { "C" };
+    juce::TextButton importBtn { "+" }, colourBtn { "C" }, fxBtn { "FX" };
     juce::Slider volSlider, revSlider, panSlider;
 
     bool selActive = false, isSelected = false;
@@ -53,6 +54,42 @@ private:
 
 // Contenedor de las pistas (dentro de un Viewport). Dibuja el cursor de reproduccion por encima.
 // Linea de tiempo: marcas en segundos; clic o arrastre para moverse a cualquier punto.
+// Ventana con la interfaz de un plugin VST3
+class PluginWindow : public juce::DocumentWindow
+{
+public:
+    PluginWindow (juce::AudioPluginInstance& p, const juce::String& title, std::function<void (PluginWindow*)> onCloseFn)
+        : juce::DocumentWindow (title, juce::Colour (0xffe8e8e8), juce::DocumentWindow::closeButton),
+          plugin (&p), onClose (std::move (onCloseFn))
+    {
+        juce::AudioProcessorEditor* ed = p.hasEditor() ? p.createEditorIfNeeded() : nullptr;
+        if (ed == nullptr)
+            ed = new juce::GenericAudioProcessorEditor (p);
+        setUsingNativeTitleBar (true);
+        setContentOwned (ed, true);
+        setResizable (ed->isResizable(), false);
+        centreWithSize (getWidth(), getHeight());
+        setVisible (true);
+    }
+    ~PluginWindow() override { clearContentComponent(); }
+    void closeButtonPressed() override { if (onClose) onClose (this); }
+    juce::AudioPluginInstance* plugin;
+private:
+    std::function<void (PluginWindow*)> onClose;
+};
+
+// Busca plugins VST3 en segundo plano
+class PluginScanner : public juce::Thread
+{
+public:
+    PluginScanner (Engine& e, std::function<void (juce::String, bool)> cb) : juce::Thread ("scan"), engine (e), report (std::move (cb)) {}
+    ~PluginScanner() override { stopThread (15000); }
+    void run() override;
+private:
+    Engine& engine;
+    std::function<void (juce::String, bool)> report;
+};
+
 class TimeRuler : public juce::Component
 {
 public:
@@ -141,6 +178,11 @@ private:
     void positionChat();
     void toggleChat();
     void saveBubblePosition();
+    void showFxMenu (int track, juce::Component* anchor);
+    void openEditor (int track, int slot);
+    void closeWindowsFor (juce::AudioPluginInstance* p);
+    void scanPlugins();
+    bool spaceWasDown = false;
     void setStatus (const juce::String& s) { statusLabel.setText (s, juce::dontSendNotification); }
     double viewSeconds() const;
     bool selectionRange (juce::int64& a, juce::int64& b) const;
@@ -154,6 +196,7 @@ private:
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
     juce::TextButton metroBtn { "Metronomo" };
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
+    juce::TextButton pluginBtn { "Plugins VST3" };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
     juce::Label timeLabel, bpmCaption, bpmLabel, statusLabel, inLabel;
     juce::Slider inGainSlider;
@@ -164,6 +207,8 @@ private:
     juce::TextButton addTrackBtn { "+ Agregar canal" };
     JhiviBubble bubble;
     ChatPanel chat;
+    juce::OwnedArray<PluginWindow> pluginWindows;   // se destruyen antes que el motor
+    std::unique_ptr<PluginScanner> scanner;
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> meterArea;
