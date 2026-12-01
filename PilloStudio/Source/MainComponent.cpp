@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "AudioToMidi.h"
 #include "Theme.h"
 #include "Loudness.h"
 #include <BinaryData.h>
@@ -2049,6 +2050,13 @@ MainComponent::MainComponent()
                + juce::String::fromUTF8 ("\" (" ) + juce::String ((int) secs)
                + juce::String::fromUTF8 (" s). Tarda unos minutos, m\xc3\xa1s la primera vez porque enciendo el servidor de IA. Cuando termine la pongo en un canal nuevo y te aviso.");
     };
+    jhivi.onToMidi = [this] (int t)
+    {
+        if (! startAudioToMidi (t, true))
+            return juce::String::fromUTF8 ("Ese canal no tiene audio (o es un instrumento), as\xc3\xad que no puedo sacarle las notas.");
+        return juce::String::fromUTF8 ("Voy. Saco las notas de \"") + engine.tracks[(size_t) t].name
+               + juce::String::fromUTF8 ("\" y las abro en el piano roll.");
+    };
     jhivi.onSeparate = [this] (int t)
     {
         if (! startSeparation (t, true))
@@ -2294,6 +2302,66 @@ bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
     return true;
 }
 
+bool MainComponent::startAudioToMidi (int track, bool fromChat)
+{
+    if (track < 0 || track >= engine.getNumTracks()) return false;
+    auto& src = engine.tracks[(size_t) track];
+    if (src.isInstrument.load() || src.length.load() <= 0) return false;
+
+    juce::AudioBuffer<float> copy;
+    int len = 0;
+    {
+        const juce::ScopedLock sl (src.lock);
+        len = src.length.load();
+        copy.makeCopyOf (src.clip);
+    }
+    const double sr = engine.getSampleRate(), bpm = engine.bpm.load();
+    const auto baseName = src.name;
+    setStatus (U ("Sacando las notas de ") + baseName + "...");
+    juce::Component::SafePointer<MainComponent> sp (this);
+
+    juce::Thread::launch ([sp, copy = std::move (copy), len, sr, bpm, baseName, fromChat]
+    {
+        auto notes = audio2midi::analyse (copy, len, sr, bpm, {});
+        juce::MessageManager::callAsync ([sp, notes = std::move (notes), baseName, fromChat]() mutable
+        {
+            if (sp == nullptr) return;
+            auto say = [sp, fromChat] (const juce::String& m)
+            {
+                sp->setStatus (m);
+                if (fromChat) sp->chat.addLine ("Jhivi", m);
+            };
+            if (notes.empty())
+            {
+                say (juce::String::fromUTF8 ("No encontr\xc3\xa9 notas claras en \"") + baseName
+                     + juce::String::fromUTF8 ("\". Funciona mejor con una sola voz o instrumento (voz, bajo, melod\xc3\xad" "a). Prueba antes con 'Separar en pistas'."));
+                return;
+            }
+            auto& eng = sp->engine;
+            if (! eng.addTrack())
+            {
+                say (U ("No quedan canales libres para el MIDI."));
+                return;
+            }
+            const int t = eng.getNumTracks() - 1;
+            eng.clearTrack (t);
+            auto& tr = eng.tracks[(size_t) t];
+            tr.name = baseName.substring (0, 18) + " - MIDI";
+            tr.armed = false; tr.solo = false; tr.mute = false;
+            tr.isInstrument = true;
+            const int count = (int) notes.size();
+            eng.setNotes (t, std::move (notes));
+            sp->syncStripCount();
+            sp->syncAll();
+            sp->openRoll (t);
+            say (juce::String (count) + juce::String::fromUTF8 (" notas en el canal \"") + tr.name
+                 + juce::String::fromUTF8 ("\". Selecci\xc3\xb3nalas en el piano roll, copia (Ctrl+C) y pega (Ctrl+V) en otro instrumento. "
+                                           "Para o\xc3\xadrlas: FX de ese canal > Cargar instrumento."));
+        });
+    });
+    return true;
+}
+
 bool MainComponent::startSeparation (int track, bool fromChat)
 {
     if (track < 0 || track >= engine.getNumTracks()) return false;
@@ -2471,10 +2539,9 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
 {
     juce::PopupMenu menu;
     auto types = engine.knownPlugins.getTypes();
-    juce::Array<juce::PluginDescription> fx;
+    juce::Array<juce::PluginDescription> fx, insts;
     for (auto& d : types)
-        if (! d.isInstrument)
-            fx.add (d);
+        (d.isInstrument ? insts : fx).add (d);
 
     if (auto* inst = engine.getInstrument (track))
     {
@@ -2483,6 +2550,18 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         im.addItem (9002, "Abrir piano roll");
         im.addItem (9003, "Quitar instrumento");
         menu.addSubMenu ("Instrumento: " + inst->getName(), im);
+        menu.addSeparator();
+    }
+    else if (engine.tracks[(size_t) track].isInstrument.load())
+    {
+        juce::PopupMenu im;
+        im.addItem (9002, "Abrir piano roll");
+        im.addSeparator();
+        for (int k = 0; k < insts.size() && k < 900; ++k)
+            im.addItem (20000 + k, insts[k].name + "  (" + insts[k].manufacturerName + ")");
+        if (insts.isEmpty())
+            im.addItem (-1, U ("(no hay instrumentos: pulsa Plugins VST3)"), false);
+        menu.addSubMenu ("Cargar instrumento (solo MIDI)", im);
         menu.addSeparator();
     }
     for (int slot = 0; slot < Track::maxInserts; ++slot)
@@ -2506,14 +2585,34 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
     }
     menu.addSeparator();
     if (! engine.tracks[(size_t) track].isInstrument.load())
+        menu.addItem (9011, U ("Audio a MIDI (abrir notas en piano roll)"));
+    if (! engine.tracks[(size_t) track].isInstrument.load())
         menu.addItem (9010, U ("Separar en pistas (voz, bater\xc3\xad" "a, bajo, otros)"));
     menu.addItem (1, U ("Buscar plugins VST3..."));
 
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor),
-                        [this, track, fx] (int r)
+                        [this, track, fx, insts] (int r)
     {
         if (r == 0) return;
         if (r == 1) { scanPlugins(); return; }
+        if (r == 9011)
+        {
+            if (! startAudioToMidi (track, false))
+                setStatus (U ("No puedo: el canal no tiene audio."));
+            return;
+        }
+        if (r >= 20000)
+        {
+            const int k = r - 20000;
+            if (k >= insts.size()) return;
+            setStatus ("Cargando " + insts[k].name + "...");
+            const auto err = engine.setInstrument (track, insts[k]);
+            if (err.isNotEmpty()) { setStatus ("No pude cargar el instrumento: " + err); return; }
+            if (track < strips.size()) strips[track]->syncFromTrack();
+            openInstrumentWindow (track);
+            setStatus (insts[k].name + U (" cargado: ahora las notas suenan con \xc3\xa9l."));
+            return;
+        }
         if (r == 9010)
         {
             if (! startSeparation (track, false))
@@ -2637,10 +2736,70 @@ void MainComponent::syncAll()
     repaint();
 }
 
+namespace
+{
+    const char* brainPrompt =
+        "Eres Jhivi, el asistente de un DAW (programa de produccion musical). Hablas espanol, breve y claro. "
+        "Convierte la peticion del usuario en acciones sobre el DAW. Responde SOLO con un JSON asi: "
+        "{\"say\": \"frase corta para el usuario\", \"actions\": [ ... ]}. Los canales se numeran desde 1 (mira el estado). "
+        "Acciones disponibles (campo \"do\"):\n"
+        "{\"do\":\"volume\",\"track\":1,\"db\":-3,\"relative\":true}  (relative=true suma/resta dB; false = valor absoluto, de -60 a 6)\n"
+        "{\"do\":\"reverb\",\"track\":1,\"amount\":0.3}  (0 a 1)\n"
+        "{\"do\":\"pan\",\"track\":1,\"pan\":-0.5}  (-1 izquierda, 0 centro, 1 derecha)\n"
+        "{\"do\":\"mute\",\"track\":1,\"on\":true}   {\"do\":\"solo\",\"track\":1,\"on\":true}\n"
+        "{\"do\":\"bpm\",\"value\":95}   {\"do\":\"metronome\",\"on\":true}\n"
+        "{\"do\":\"transport\",\"value\":\"play|stop|rewind|record\",\"track\":1}\n"
+        "{\"do\":\"new_track\"}   {\"do\":\"rename\",\"track\":1,\"name\":\"Voz\"}   {\"do\":\"undo\"}\n"
+        "{\"do\":\"generate\",\"style\":\"hiphop 80s oscuro\",\"seconds\":60}  (crea una cancion con IA)\n"
+        "{\"do\":\"separate\",\"track\":1}  (separa voz, bateria, bajo y otros)\n"
+        "{\"do\":\"to_midi\",\"track\":1}  (saca las notas de un canal de audio y las abre en el piano roll)\n"
+        "{\"do\":\"auto_mix\",\"mix\":true,\"master\":true,\"target\":-14}  (mezcla y master automaticos)\n"
+        "Reglas: usa solo canales que existan; si la peticion es una pregunta o consejo, responde en \"say\" y deja \"actions\" vacio; "
+        "no inventes acciones; para 'mas fuerte/mas bajo' usa volume relative con +-3 dB (+-6 si dice mucho). "
+        "Si no sabes a que canal se refiere, pregunta en \"say\" sin actions.";
+}
+
 void MainComponent::sendChat (const juce::String& text)
 {
     chat.addLine (U ("T\xc3\xba"), text);
-    chat.addLine ("Jhivi", jhivi.handle (text));
+    const auto reply = jhivi.handle (text);
+    if (jhivi.lastUnderstood)
+    {
+        chat.addLine ("Jhivi", reply);
+        return;
+    }
+    if (llm.isBusy())
+    {
+        chat.addLine ("Jhivi", U ("Sigo pensando en lo anterior, dame un momento."));
+        return;
+    }
+    chat.addLine ("Jhivi", U ("Pensando..."));
+    const auto system = juce::String (brainPrompt) + "\nEstado actual:\n" + jhivi.describeState();
+    juce::Component::SafePointer<MainComponent> sp (this);
+    llm.ask (system, text, [sp, reply] (juce::String json, juce::String err)
+    {
+        if (sp == nullptr) return;
+        if (err.isNotEmpty())
+        {
+            auto m = reply;
+            if (! sp->llmHintShown)
+            {
+                sp->llmHintShown = true;
+                m += juce::String::fromUTF8 ("\n(Para que entienda frases libres necesito el cerebro local: ") + err + ")";
+            }
+            sp->chat.addLine ("Jhivi", m);
+            return;
+        }
+        auto v = juce::JSON::parse (json);
+        const auto say = v["say"].toString().trim();
+        const auto done = sp->jhivi.applyActions (v["actions"]);
+        juce::String out = say;
+        if (done.isNotEmpty())
+            out += (out.isNotEmpty() ? "\n" : "") + done;
+        if (out.isEmpty())
+            out = reply;
+        sp->chat.addLine ("Jhivi", out);
+    });
 }
 
 void MainComponent::positionChat()

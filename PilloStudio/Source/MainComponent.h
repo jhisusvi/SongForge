@@ -2,6 +2,7 @@
 #include "Engine.h"
 #include "Jhivi.h"
 #include "SongClient.h"
+#include "LlmClient.h"
 
 // Una fila de pista: nombre, armar (R), silenciar (M), importar (+), volumen, reverb y forma de onda.
 // Raton sobre la onda: clic = mover el cursor, arrastrar = seleccionar tramo, Shift+arrastrar = mover el audio.
@@ -430,6 +431,7 @@ private:
     void scanPlugins();
     bool startGeneration (const SongRequest& req, bool fromChat);
     bool startSeparation (int track, bool fromChat);
+    bool startAudioToMidi (int track, bool fromChat);
     void openSongPanel();
     void addInstrumentTrack();
     void openRoll (int track);
@@ -471,6 +473,8 @@ private:
     std::unique_ptr<AutoMixer> autoMixer;
     std::unique_ptr<MixerWindow> mixerWin;
     SongClient songClient;
+    LlmClient llm;
+    bool llmHintShown = false;
     std::unique_ptr<SongWindow> songWin;
 
     std::unique_ptr<juce::FileChooser> chooser;

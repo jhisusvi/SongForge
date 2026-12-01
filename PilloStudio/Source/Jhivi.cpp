@@ -46,6 +46,7 @@ int Jhivi::findTrack (const juce::StringArray& words, const juce::String& norm, 
 
 juce::String Jhivi::handle (const juce::String& text)
 {
+    lastUnderstood = true;
     const juce::String n = normalise (text.trim());
     const auto words = juce::StringArray::fromTokens (n, U(" ,.;:!?\xc2\xbf\xc2\xa1"), "");
     auto has = [&] (const char* w) { return words.contains (juce::String (w)); };
@@ -74,6 +75,19 @@ juce::String Jhivi::handle (const juce::String& text)
         undoStack.pop_back();
         if (onChanged) onChanged();
         return U("Hecho, deshice el \xc3\xbaltimo cambio.");
+    }
+
+    // --- audio a MIDI ---
+    if (onToMidi && (sub ("a midi") || sub ("en midi") || sub ("pasa las notas") || sub ("saca las notas") || sub ("extrae las notas")
+                     || sub ("notas de la") || sub ("notas del") || sub ("piano roll de")))
+    {
+        int t = target;
+        if (t < 0)
+            for (int i = engine.getNumTracks() - 1; i >= 0; --i)
+                if (engine.tracks[(size_t) i].length.load() > 0 && ! engine.tracks[(size_t) i].isInstrument.load()) { t = i; break; }
+        if (t < 0)
+            return U ("No hay ning\xc3\xban canal con audio para pasar a MIDI.");
+        return onToMidi (t);
     }
 
     // --- separar pistas (stems) ---
@@ -304,5 +318,139 @@ juce::String Jhivi::handle (const juce::String& text)
     if (sub ("hola") || sub ("buenas"))
         return U("\xc2\xa1Hola! Soy Jhivi. Puedo mover el volumen, la reverb, silenciar pistas, grabar y reproducir. Prueba: \"haz una mezcla r\xc3\xa1pida\".");
 
+    lastUnderstood = false;
     return U("Todav\xc3\xad" "a no entiendo esa orden. Prueba con: \"sube la voz\", \"m\xc3\xa1s reverb a la voz\", \"silencia la instrumental\", \"graba\", \"stop\", \"pon 95 bpm\", \"mezcla r\xc3\xa1pida\" o \"deshacer\".");
+}
+
+//==============================================================================
+juce::String Jhivi::describeState() const
+{
+    juce::String s;
+    s << "BPM " << juce::String (engine.bpm.load(), 0) << ", metronomo " << (engine.metronome.load() ? "si" : "no") << "\n";
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+    {
+        auto& t = engine.tracks[(size_t) i];
+        const char* kind = t.isInstrument.load() ? "instrumento/MIDI" : (t.length.load() > 0 ? "audio" : "vacio");
+        s << (i + 1) << ". \"" << t.name << "\" (" << kind << ", vol " << juce::String (t.gainDb.load(), 1)
+          << " dB, reverb " << juce::String (t.reverb.load(), 2) << ", pan " << juce::String (t.pan.load(), 2)
+          << (t.mute.load() ? ", silenciado" : "") << (t.solo.load() ? ", solo" : "") << ")\n";
+    }
+    return s;
+}
+
+juce::String Jhivi::applyActions (const juce::var& actions)
+{
+    juce::String report;
+    auto line = [&report] (const juce::String& m) { if (m.isNotEmpty()) report << "- " << m << "\n"; };
+    auto* arr = actions.getArray();
+    if (arr == nullptr)
+        return {};
+
+    bool undoSaved = false;
+    auto save = [&] { if (! undoSaved) { pushUndo(); undoSaved = true; } };
+    auto trackOf = [&] (const juce::var& a, bool& ok) -> int
+    {
+        const int n = (int) a.getProperty ("track", 0) - 1;
+        ok = n >= 0 && n < engine.getNumTracks();
+        return n;
+    };
+
+    for (auto& a : *arr)
+    {
+        const auto what = a.getProperty ("do", {}).toString().toLowerCase();
+        bool ok = true;
+        const int t = trackOf (a, ok);
+        auto nm = [&] { return engine.tracks[(size_t) juce::jmax (0, t)].name; };
+
+        if (what == "volume")
+        {
+            if (! ok) { line ("Canal no valido para el volumen."); continue; }
+            save();
+            const float v = (float) (double) a.getProperty ("db", 0.0);
+            auto& tr = engine.tracks[(size_t) t];
+            tr.gainDb = juce::jlimit (-60.0f, 6.0f, (bool) a.getProperty ("relative", false) ? tr.gainDb.load() + v : v);
+            line ("Volumen de " + nm() + ": " + juce::String (tr.gainDb.load(), 1) + " dB.");
+        }
+        else if (what == "reverb")
+        {
+            if (! ok) continue;
+            save();
+            auto& tr = engine.tracks[(size_t) t];
+            tr.reverb = juce::jlimit (0.0f, 1.0f, (float) (double) a.getProperty ("amount", 0.0));
+            line ("Reverb de " + nm() + ": " + juce::String (juce::roundToInt (tr.reverb.load() * 100.0f)) + " %.");
+        }
+        else if (what == "pan")
+        {
+            if (! ok) continue;
+            save();
+            auto& tr = engine.tracks[(size_t) t];
+            tr.pan = juce::jlimit (-1.0f, 1.0f, (float) (double) a.getProperty ("pan", 0.0));
+            line ("Paneo de " + nm() + ": " + juce::String (tr.pan.load(), 2) + ".");
+        }
+        else if (what == "mute")
+        {
+            if (! ok) continue;
+            save();
+            const bool on = (bool) a.getProperty ("on", true);
+            engine.tracks[(size_t) t].mute = on;
+            line (juce::String (on ? "Silenciado: " : "Activado: ") + nm() + ".");
+        }
+        else if (what == "solo")
+        {
+            if (! ok) continue;
+            const bool on = (bool) a.getProperty ("on", true);
+            for (auto& tr : engine.tracks) tr.solo = false;
+            engine.tracks[(size_t) t].solo = on;
+            line (on ? "Solo en " + nm() + "." : "Solo quitado.");
+        }
+        else if (what == "bpm")
+        {
+            const int v = (int) a.getProperty ("value", 0);
+            if (v < 40 || v > 300) continue;
+            save();
+            engine.bpm = v;
+            line ("Tempo a " + juce::String (v) + " BPM.");
+        }
+        else if (what == "metronome")
+        {
+            engine.metronome = (bool) a.getProperty ("on", true);
+            line (engine.metronome.load() ? U ("Metr\xc3\xb3nomo activado.") : U ("Metr\xc3\xb3nomo apagado."));
+        }
+        else if (what == "transport")
+        {
+            const auto v = a.getProperty ("value", {}).toString().toLowerCase();
+            if (v == "play")        line (handle ("reproduce"));
+            else if (v == "stop")   line (handle ("stop"));
+            else if (v == "rewind") line (handle ("vuelve al principio"));
+            else if (v == "record") line (handle ("graba" + (ok ? " pista " + juce::String (t + 1) : juce::String())));
+        }
+        else if (what == "new_track")      line (handle ("nuevo canal"));
+        else if (what == "undo")           line (handle ("deshacer"));
+        else if (what == "rename")
+        {
+            const auto nn = a.getProperty ("name", {}).toString().trim();
+            if (ok && nn.isNotEmpty()) { engine.tracks[(size_t) t].name = nn.substring (0, 24); line ("Renombrado a " + nn + "."); }
+        }
+        else if (what == "generate" && onGenerate)
+        {
+            const auto style = a.getProperty ("style", {}).toString().trim();
+            if (style.isNotEmpty())
+                line (onGenerate (style, juce::jlimit (15.0, 240.0, (double) a.getProperty ("seconds", 60.0))));
+        }
+        else if (what == "separate" && onSeparate)
+        {
+            if (ok) line (onSeparate (t));
+        }
+        else if (what == "to_midi" && onToMidi)
+        {
+            if (ok) line (onToMidi (t));
+        }
+        else if (what == "auto_mix" && onAutoMix)
+        {
+            line (onAutoMix ((bool) a.getProperty ("mix", true), (bool) a.getProperty ("master", true),
+                             juce::jlimit (-30.0, -5.0, (double) a.getProperty ("target", -14.0))));
+        }
+    }
+    if (onChanged) onChanged();
+    return report.trim();
 }

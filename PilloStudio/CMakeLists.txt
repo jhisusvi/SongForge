@@ -21,6 +21,7 @@ target_sources(PilloStudio PRIVATE
     Source/Main.cpp
     Source/Engine.cpp
     Source/Jhivi.cpp
+    Source/LlmClient.cpp
     Source/SongClient.cpp
     Source/MainComponent.cpp)
 

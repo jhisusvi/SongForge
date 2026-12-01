@@ -147,6 +147,38 @@ def generate_audio(req: GenerateRequest, path: Path) -> None:
         acestep_client.generate(req, path)
 
 
+class SeparateRequest(BaseModel):
+    path: str
+    model: str = "htdemucs"
+
+
+@app.post("/separate")
+def separate(req: SeparateRequest):
+    """Separa una cancion en voz/bateria/bajo/otros (Demucs). Lo instala Instalar_Separador.bat."""
+    py = read_config().get("demucs_python", "")
+    if not py or not Path(py).exists():
+        raise HTTPException(status_code=500, detail="El separador no esta instalado: ejecuta Instalar_Separador.bat")
+    src = Path(req.path)
+    if not src.exists():
+        raise HTTPException(status_code=400, detail="No encuentro el audio a separar")
+    out = OUT_DIR / f"stems_{int(time.time())}"
+    out.mkdir(parents=True, exist_ok=True)
+    script = Path(__file__).with_name("separate.py")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run([py, str(script), str(src), str(out), req.model],
+                          capture_output=True, text=True, creationflags=flags)
+    try:
+        with open(Path.home() / "SongForge" / "separate.log", "a", encoding="utf-8") as log:
+            log.write(proc.stdout + "\n" + proc.stderr + "\n")
+    except OSError:
+        pass
+    if proc.returncode != 0:
+        tail = (proc.stderr.strip().splitlines() or ["error desconocido"])[-1]
+        raise HTTPException(status_code=500, detail="Fallo el separador: " + tail)
+    stems = {n: str(out / f"{n}.wav") for n in ("vocals", "drums", "bass", "other") if (out / f"{n}.wav").exists()}
+    return {"stems": stems}
+
+
 @app.get("/health")
 def health():
     return {"ok": True}

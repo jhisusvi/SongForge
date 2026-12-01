@@ -668,15 +668,19 @@ bool Engine::saveProject (const juce::File& file)
         o->setProperty ("mute", t.mute.load());
         o->setProperty ("reverb", (double) t.reverb.load());
         o->setProperty ("pan", (double) t.pan.load());
-        if (t.isInstrument.load() && t.instrument != nullptr)
+        if (t.isInstrument.load())
         {
-            auto* io = new juce::DynamicObject();
-            if (auto xml = t.instrument->getPluginDescription().createXml())
-                io->setProperty ("desc", xml->toString());
-            juce::MemoryBlock mb;
-            t.instrument->getStateInformation (mb);
-            io->setProperty ("state", mb.toBase64Encoding());
-            o->setProperty ("instrument", juce::var (io));
+            o->setProperty ("midi", true);
+            if (t.instrument != nullptr)
+            {
+                auto* io = new juce::DynamicObject();
+                if (auto xml = t.instrument->getPluginDescription().createXml())
+                    io->setProperty ("desc", xml->toString());
+                juce::MemoryBlock mb;
+                t.instrument->getStateInformation (mb);
+                io->setProperty ("state", mb.toBase64Encoding());
+                o->setProperty ("instrument", juce::var (io));
+            }
             juce::Array<juce::var> na;
             for (auto& nt : getNotes (i))
             {
@@ -760,17 +764,19 @@ bool Engine::loadProject (const juce::File& file)
             t.reverb = (float) (double) o.getProperty ("reverb", 0.0);
             t.pan    = (float) (double) o.getProperty ("pan", 0.0);
             t.colour = (juce::uint32) (juce::int64) o.getProperty ("colour", (juce::int64) 0);
-            if (o.getProperty ("instrument", {}).isObject())
+            if (o.getProperty ("instrument", {}).isObject() || (bool) o.getProperty ("midi", false))
             {
+                t.isInstrument = true;
                 const auto io = o.getProperty ("instrument", {});
                 juce::PluginDescription d;
-                if (auto xml = juce::XmlDocument::parse (io.getProperty ("desc", {}).toString()))
-                    if (d.loadFromXml (*xml))
-                    {
-                        juce::MemoryBlock mb;
-                        mb.fromBase64Encoding (io.getProperty ("state", {}).toString());
-                        setInstrument (i, d, &mb);
-                    }
+                if (io.isObject())
+                    if (auto xml = juce::XmlDocument::parse (io.getProperty ("desc", {}).toString()))
+                        if (d.loadFromXml (*xml))
+                        {
+                            juce::MemoryBlock mb;
+                            mb.fromBase64Encoding (io.getProperty ("state", {}).toString());
+                            setInstrument (i, d, &mb);
+                        }
                 std::vector<Note> nv;
                 if (auto* na = o.getProperty ("notes", {}).getArray())
                     for (auto& e : *na)

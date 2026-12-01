@@ -23,6 +23,14 @@ public:
 
     // separa el canal indicado (indice) en voz/bateria/bajo/otros
     std::function<juce::String (int track)> onSeparate;
+    // convierte el audio del canal en notas (piano roll)
+    std::function<juce::String (int track)> onToMidi;
+
+    // --- cerebro con modelo de lenguaje local ---
+    bool lastUnderstood = true;                 // false si las reglas no entendieron la orden
+    juce::String describeState() const;         // estado del DAW para el modelo
+    // Ejecuta acciones en JSON (lista de objetos {"do": ...}); devuelve lo que se hizo, una linea por accion
+    juce::String applyActions (const juce::var& actions);
 
 private:
     int findTrack (const juce::StringArray& words, const juce::String& norm, bool& all) const;
