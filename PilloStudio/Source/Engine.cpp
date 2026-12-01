@@ -1,4 +1,5 @@
 #include "Engine.h"
+#include <algorithm>
 
 Engine::Engine()
 {
@@ -30,6 +31,10 @@ void Engine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     if (device != nullptr)
         sampleRate = device->getCurrentSampleRate();
+    {
+        const juce::ScopedLock rl (renderLock);
+        prepareMaster();
+    }
     for (auto& t : tracks)
     {
         t.verb.setSampleRate (sampleRate);
@@ -151,6 +156,7 @@ Engine::Snapshot Engine::takeSnapshot() const
         s.gain[i]   = tracks[(size_t) i].gainDb.load();
         s.mute[i]   = tracks[(size_t) i].mute.load();
         s.reverb[i] = tracks[(size_t) i].reverb.load();
+        s.pan[i]    = tracks[(size_t) i].pan.load();
     }
     s.bpm = bpm.load();
     return s;
@@ -163,13 +169,14 @@ void Engine::restoreSnapshot (const Snapshot& s)
         tracks[(size_t) i].gainDb = s.gain[i];
         tracks[(size_t) i].mute   = s.mute[i];
         tracks[(size_t) i].reverb = s.reverb[i];
+        tracks[(size_t) i].pan    = s.pan[i];
     }
     bpm = s.bpm;
 }
 
 // Suma todas las pistas (con volumen, mute y reverb) en outL/outR (ya puestos a cero).
 // running=false: el transporte esta parado; solo suenan los instrumentos (teclado en vivo).
-void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool running, bool blocking)
+void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool running, bool blocking, bool useMaster)
 {
     if (blocking)
         renderLock.enter();
@@ -191,9 +198,11 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
         float* l = scratch.getWritePointer (0);
         float* r = scratch.getWritePointer (1);
 
-        for (auto& t : tracks)
+        const int fs = forceSolo.load();
+        for (int ti = 0; ti < maxTracks; ++ti)
         {
-            if (anySolo && ! t.solo.load())
+            auto& t = tracks[(size_t) ti];
+            if (fs >= 0 ? ti != fs : (anySolo && ! t.solo.load()))
                 continue;
 
             const juce::int64 base = start + done;
@@ -285,6 +294,70 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
         }
         done += m;
     }
+
+    if (useMaster && masterOn.load())
+        applyMaster (outL, outR, n, doPanic);
+}
+
+void Engine::prepareMaster()
+{
+    juce::dsp::ProcessSpec spec { sampleRate, (juce::uint32) 8192, (juce::uint32) 2 };
+    masterChain.prepare (spec);
+    masterChain.get<0>().state = juce::dsp::IIR::Coefficients<float>::makeHighPass (sampleRate, 30.0f);
+    auto& comp = masterChain.get<1>();
+    comp.setThreshold (-16.0f);
+    comp.setRatio (1.8f);
+    comp.setAttack (30.0f);
+    comp.setRelease (250.0f);
+    masterChain.get<2>().setRampDurationSeconds (0.05);
+    auto& lim = masterChain.get<3>();
+    lim.setThreshold (-1.0f);
+    lim.setRelease (80.0f);
+    lastMakeup = 1000.0f;
+}
+
+void Engine::applyMaster (float* l, float* r, int n, bool doReset)
+{
+    if (doReset)
+        masterChain.reset();
+    const float mk = masterMakeupDb.load();
+    if (mk != lastMakeup)
+    {
+        masterChain.get<2>().setGainDecibels (mk);
+        lastMakeup = mk;
+    }
+    int done = 0;
+    while (done < n)
+    {
+        const int m = juce::jmin (8192, n - done);
+        float* ch[2] = { l + done, r + done };
+        juce::dsp::AudioBlock<float> blk (ch, 2, (size_t) m);
+        juce::dsp::ProcessContextReplacing<float> ctx (blk);
+        masterChain.process (ctx);
+        done += m;
+    }
+}
+
+void Engine::renderOffline (int soloTrack, bool withMaster, const std::function<bool (const float*, const float*, int)>& sink)
+{
+    stop();
+    const juce::int64 total = (juce::int64) (getLongestSeconds() * sampleRate) + (juce::int64) sampleRate;
+    forceSolo = soloTrack;
+    panic = true;
+    for (auto& t : tracks) { t.verb.reset(); t.lastWet = -1.0f; }
+
+    juce::AudioBuffer<float> block (2, 8192);
+    for (juce::int64 p = 0; p < total; p += block.getNumSamples())
+    {
+        const int n = (int) std::min<juce::int64> (block.getNumSamples(), total - p);
+        block.clear();
+        mixBlock (block.getWritePointer (0), block.getWritePointer (1), n, p, true, true, withMaster);
+        if (! sink (block.getReadPointer (0), block.getReadPointer (1), n))
+            break;
+    }
+    forceSolo = -1;
+    panic = true;
+    for (auto& t : tracks) { t.verb.reset(); t.lastWet = -1.0f; }
 }
 
 // Genera el audio de una pista de instrumento: notas del piano roll (si suena el transporte) + teclado en vivo.
@@ -434,8 +507,8 @@ bool Engine::deleteRange (int ti, juce::int64 from, juce::int64 to)
     auto& t = tracks[(size_t) ti];
     const juce::ScopedLock sl (t.lock);
     const int len = t.length.load();
-    const int a = (int) juce::jlimit<juce::int64> (0, len, from);
-    const int b = (int) juce::jlimit<juce::int64> (a, len, to);
+    const int a = (int) std::clamp<juce::int64> (from, 0, len);
+    const int b = (int) std::clamp<juce::int64> (to, a, len);
     if (b <= a || t.clip.getNumChannels() < 2)
         return false;
     pushUndo (t);
@@ -458,8 +531,8 @@ bool Engine::silenceRange (int ti, juce::int64 from, juce::int64 to)
     auto& t = tracks[(size_t) ti];
     const juce::ScopedLock sl (t.lock);
     const int len = t.length.load();
-    const int a = (int) juce::jlimit<juce::int64> (0, len, from);
-    const int b = (int) juce::jlimit<juce::int64> (a, len, to);
+    const int a = (int) std::clamp<juce::int64> (from, 0, len);
+    const int b = (int) std::clamp<juce::int64> (to, a, len);
     if (b <= a || t.clip.getNumChannels() < 2)
         return false;
     pushUndo (t);
@@ -491,7 +564,7 @@ bool Engine::shiftTrack (int ti, juce::int64 delta)
     }
     else
     {
-        const int drop = (int) juce::jmin<juce::int64> (-delta, len);
+        const int drop = (int) std::min<juce::int64> (-delta, len);
         const int tailN = len - drop;
         if (tailN > 0)
         {
@@ -551,6 +624,9 @@ bool Engine::saveProject (const juce::File& file)
     root->setProperty ("version", 1);
     root->setProperty ("bpm", bpm.load());
     root->setProperty ("inputGainDb", (double) inputGainDb.load());
+    root->setProperty ("masterOn", masterOn.load());
+    root->setProperty ("masterMakeupDb", (double) masterMakeupDb.load());
+    root->setProperty ("masterTarget", (double) masterTarget.load());
 
     juce::Array<juce::var> arr;
     for (int i = 0; i < activeTracks.load(); ++i)
@@ -622,6 +698,9 @@ bool Engine::loadProject (const juce::File& file)
     rewind();
     bpm = (double) v.getProperty ("bpm", 120.0);
     inputGainDb = (float) (double) v.getProperty ("inputGainDb", 0.0);
+    masterOn = (bool) v.getProperty ("masterOn", false);
+    masterMakeupDb = (float) (double) v.getProperty ("masterMakeupDb", 0.0);
+    masterTarget = (float) (double) v.getProperty ("masterTarget", -14.0);
 
     clearInserts();
     for (int i = 0; i < maxTracks; ++i)
@@ -715,7 +794,7 @@ bool Engine::exportMix (const juce::File& file)
     juce::AudioBuffer<float> block (2, 8192);
     for (juce::int64 p = 0; p < total; p += block.getNumSamples())
     {
-        const int n = (int) juce::jmin<juce::int64> (block.getNumSamples(), total - p);
+        const int n = (int) std::min<juce::int64> (block.getNumSamples(), total - p);
         block.clear();
         mixBlock (block.getWritePointer (0), block.getWritePointer (1), n, p);
         const float* chans[2] = { block.getReadPointer (0), block.getReadPointer (1) };

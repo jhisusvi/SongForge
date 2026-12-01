@@ -33,5 +33,6 @@ target_link_libraries(PilloStudio PRIVATE
     PilloAssets
     juce::juce_audio_utils
     juce::juce_gui_extra
+    juce::juce_dsp
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags)

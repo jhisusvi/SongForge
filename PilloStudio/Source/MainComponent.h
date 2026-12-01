@@ -81,8 +81,9 @@ private:
     std::function<void (PluginWindow*)> onClose;
 };
 
-// Piano roll: dibuja notas con el raton. Clic = nota nueva (arrastra para alargarla), arrastrar nota = mover,
-// borde derecho = cambiar duracion, clic derecho = borrar, Ctrl+Z = deshacer, Supr = borrar nota elegida.
+// Piano roll. Clic en vacio = nota nueva (arrastra para alargarla); Shift+arrastrar en vacio = seleccionar varias;
+// arrastrar nota = mover (todas las seleccionadas); borde derecho = duracion; clic derecho = borrar.
+// Carril inferior = velocidad (arrastra la barra). Ctrl+A/C/X/V/D, Supr, flechas, Ctrl+Z.
 class PianoRoll : public juce::Component, private juce::Timer, private juce::ScrollBar::Listener
 {
 public:
@@ -99,9 +100,9 @@ public:
     bool keyPressed (const juce::KeyPress&) override;
 
 private:
-    enum class Mode { none, move, resize, keyAudition, seek };
+    enum class Mode { none, move, resize, keyAudition, seek, marquee, velEdit };
 
-    static constexpr int keyW = 56, rulerH = 24, rowH = 16, barH = 14;
+    static constexpr int keyW = 56, rulerH = 24, rowH = 16, barH = 14, velH = 70;
 
     void timerCallback() override;
     void scrollBarMoved (juce::ScrollBar*, double newRangeStart) override;
@@ -109,26 +110,54 @@ private:
     void clampScroll();
     void pushUndo();
     void commit();
+    void selectNone();
+    void deleteSelected();
+    void copySelected (bool cut);
+    void paste (double atBeat);
+    void duplicateSelected();
+    void nudgeSelected (double dBeat, int dPitch);
     double totalBeats() const;
+    int gridBottom() const { return getHeight() - barH - velH; }
     double beatToX (double b) const { return keyW + b * beatW - scrollX; }
     double xToBeat (double x) const { return (x - keyW + scrollX) / beatW; }
     int pitchToY (int p) const { return rulerH + (127 - p) * rowH - (int) scrollY; }
     int yToPitch (int y) const { return juce::jlimit (0, 127, 127 - (int) std::floor ((double) (y - rulerH + scrollY) / rowH)); }
     juce::Rectangle<float> noteRect (const Note& n) const;
     int hitTest (juce::Point<int> p) const;
+    int velHit (juce::Point<int> p) const;
     static double snap (double b) { return std::floor (b * 4.0 + 0.5) / 4.0; }
+    int velFromY (int y) const;
 
     Engine& engine;
     int track;
-    std::vector<Note> notes;
+    std::vector<Note> notes, orig;
     std::vector<std::vector<Note>> undoStack;
-    int version = -1, selected = -1, auditioned = -1;
+    static inline std::vector<Note> clipboard;
+    int version = -1, auditioned = -1;
     Mode mode = Mode::none;
-    double grabOffset = 0.0, lastLen = 1.0, beatW = 48.0, scrollX = 0.0, scrollY = 0.0;
+    double lastLen = 1.0, beatW = 48.0, scrollX = 0.0, scrollY = 0.0, downBeat = 0.0;
+    int downPitch = 0, hitIndex = -1;
+    juce::Point<int> downPos;
+    juce::Rectangle<int> marquee;
     bool firstLayout = true;
     juce::ScrollBar hBar { false }, vBar { true };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoRoll)
+};
+
+// Mezcla y master automaticos (analiza cada pista offline, equilibra y calibra el master a un LUFS objetivo)
+class AutoMixer : public juce::Thread
+{
+public:
+    AutoMixer (Engine& e, bool doMix, bool doMaster, double target, std::function<void (juce::String, bool)> cb)
+        : juce::Thread ("automix"), engine (e), mix (doMix), master (doMaster), targetLufs (target), report (std::move (cb)) {}
+    ~AutoMixer() override { stopThread (60000); }
+    void run() override;
+private:
+    Engine& engine;
+    bool mix, master;
+    double targetLufs;
+    std::function<void (juce::String, bool)> report;
 };
 
 class PianoRollWindow : public juce::DocumentWindow
@@ -258,7 +287,7 @@ private:
     juce::TextEditor log, input;
 };
 
-class MainComponent : public juce::Component, private juce::Timer
+class MainComponent : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
 {
 public:
     MainComponent();
@@ -267,9 +296,18 @@ public:
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
+    bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
+    void filesDropped (const juce::StringArray& files, int x, int y) override;
 
 private:
     void timerCallback() override;
+    int midiTargetTrack() const;
+    void importMidi (const juce::File& f);
+    void exportMidi();
+    void showMidiMenu();
+    void showMixMenu();
+    bool startAutoMix (bool mix, bool master, double target, bool fromChat);
+    void importAudioAsTrack (const juce::File& f);
     void toggleRecord();
     void importInto (int track);
     void exportMix();
@@ -313,7 +351,7 @@ private:
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
     juce::TextButton metroBtn { "Metronomo" };
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
-    juce::TextButton pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
+    juce::TextButton midiBtn { "MIDI" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
     juce::Label timeLabel, bpmCaption, bpmLabel, statusLabel, inLabel;
     juce::Slider inGainSlider;
@@ -327,6 +365,7 @@ private:
     juce::OwnedArray<PluginWindow> pluginWindows;   // se destruyen antes que el motor
     std::unique_ptr<PluginScanner> scanner;
     std::unique_ptr<PianoRollWindow> rollWin;
+    std::unique_ptr<AutoMixer> autoMixer;
     SongClient songClient;
     std::unique_ptr<SongWindow> songWin;
 

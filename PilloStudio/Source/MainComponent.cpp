@@ -1,5 +1,6 @@
 #include "MainComponent.h"
 #include "Theme.h"
+#include "Loudness.h"
 #include <BinaryData.h>
 
 namespace
@@ -487,7 +488,7 @@ double PianoRoll::totalBeats() const
 void PianoRoll::updateBars()
 {
     const double viewW = juce::jmax (1, getWidth() - barH - keyW);
-    const double viewH = juce::jmax (1, getHeight() - barH - rulerH);
+    const double viewH = juce::jmax (1, gridBottom() - rulerH);
     hBar.setRangeLimits (0.0, totalBeats() * beatW);
     hBar.setCurrentRange (scrollX, viewW, juce::dontSendNotification);
     vBar.setRangeLimits (0.0, 128.0 * rowH);
@@ -497,7 +498,7 @@ void PianoRoll::updateBars()
 void PianoRoll::clampScroll()
 {
     const double viewW = juce::jmax (1, getWidth() - barH - keyW);
-    const double viewH = juce::jmax (1, getHeight() - barH - rulerH);
+    const double viewH = juce::jmax (1, gridBottom() - rulerH);
     scrollX = juce::jlimit (0.0, juce::jmax (0.0, totalBeats() * beatW - viewW), scrollX);
     scrollY = juce::jlimit (0.0, juce::jmax (0.0, 128.0 * rowH - viewH), scrollY);
 }
@@ -505,7 +506,7 @@ void PianoRoll::clampScroll()
 void PianoRoll::resized()
 {
     hBar.setBounds (keyW, getHeight() - barH, getWidth() - keyW - barH, barH);
-    vBar.setBounds (getWidth() - barH, rulerH, barH, getHeight() - rulerH - barH);
+    vBar.setBounds (getWidth() - barH, rulerH, barH, gridBottom() - rulerH);
     if (firstLayout && getHeight() > 100)
     {
         firstLayout = false;
@@ -527,7 +528,6 @@ void PianoRoll::timerCallback()
     {
         notes = engine.getNotes (track);
         version = engine.noteVersion.load();
-        selected = -1;
         updateBars();
     }
     repaint();
@@ -546,6 +546,79 @@ void PianoRoll::commit()
     version = engine.noteVersion.load();
 }
 
+void PianoRoll::selectNone()
+{
+    for (auto& n : notes) n.selected = false;
+}
+
+void PianoRoll::deleteSelected()
+{
+    bool any = false;
+    for (auto& n : notes) any = any || n.selected;
+    if (! any) return;
+    pushUndo();
+    notes.erase (std::remove_if (notes.begin(), notes.end(), [] (const Note& n) { return n.selected; }), notes.end());
+    commit();
+}
+
+void PianoRoll::copySelected (bool cut)
+{
+    std::vector<Note> sel;
+    double minStart = 1.0e9;
+    for (auto& n : notes) if (n.selected) { sel.push_back (n); minStart = juce::jmin (minStart, n.start); }
+    if (sel.empty()) return;
+    for (auto& n : sel) { n.start -= minStart; n.selected = false; }
+    clipboard = sel;
+    if (cut) deleteSelected();
+}
+
+void PianoRoll::paste (double atBeat)
+{
+    if (clipboard.empty()) return;
+    pushUndo();
+    selectNone();
+    for (auto n : clipboard)
+    {
+        n.start += atBeat;
+        n.selected = true;
+        notes.push_back (n);
+    }
+    commit();
+    updateBars();
+}
+
+void PianoRoll::duplicateSelected()
+{
+    std::vector<Note> sel;
+    double minStart = 1.0e9, maxEnd = 0.0;
+    for (auto& n : notes) if (n.selected) { sel.push_back (n); minStart = juce::jmin (minStart, n.start); maxEnd = juce::jmax (maxEnd, n.start + n.len); }
+    if (sel.empty()) return;
+    pushUndo();
+    selectNone();
+    const double shift = snap (maxEnd) - minStart;
+    for (auto n : sel)
+    {
+        n.start += shift;
+        n.selected = true;
+        notes.push_back (n);
+    }
+    commit();
+    updateBars();
+}
+
+void PianoRoll::nudgeSelected (double dBeat, int dPitch)
+{
+    bool any = false;
+    double minStart = 1.0e9; int lo = 127, hi = 0;
+    for (auto& n : notes) if (n.selected) { any = true; minStart = juce::jmin (minStart, n.start); lo = juce::jmin (lo, n.pitch); hi = juce::jmax (hi, n.pitch); }
+    if (! any) return;
+    dBeat = juce::jmax (dBeat, -minStart);
+    dPitch = juce::jlimit (-lo, 127 - hi, dPitch);
+    pushUndo();
+    for (auto& n : notes) if (n.selected) { n.start += dBeat; n.pitch += dPitch; }
+    commit();
+}
+
 juce::Rectangle<float> PianoRoll::noteRect (const Note& n) const
 {
     return { (float) beatToX (n.start), (float) pitchToY (n.pitch) + 1.0f,
@@ -560,6 +633,24 @@ int PianoRoll::hitTest (juce::Point<int> p) const
     return -1;
 }
 
+int PianoRoll::velHit (juce::Point<int> p) const
+{
+    int best = -1;
+    float bestD = 7.0f;
+    for (int i = (int) notes.size(); --i >= 0;)
+    {
+        const float d = std::abs ((float) beatToX (notes[(size_t) i].start) + 2.0f - (float) p.x);
+        if (d <= bestD) { bestD = d; best = i; }
+    }
+    return best;
+}
+
+int PianoRoll::velFromY (int y) const
+{
+    const int top = gridBottom() + 6, bottom = gridBottom() + velH - 4;
+    return juce::jlimit (1, 127, juce::roundToInt (127.0 * (double) (bottom - y) / (double) (bottom - top)));
+}
+
 static bool isBlackKey (int p)
 {
     const int k = p % 12;
@@ -569,16 +660,16 @@ static bool isBlackKey (int p)
 void PianoRoll::paint (juce::Graphics& g)
 {
     g.fillAll (theme::bg);
-    const int viewW = getWidth() - barH, viewH = getHeight() - barH;
+    const int viewW = getWidth() - barH, gb = gridBottom();
 
     {
         juce::Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (keyW, rulerH, viewW - keyW, viewH - rulerH);
+        g.reduceClipRegion (keyW, rulerH, viewW - keyW, gb - rulerH);
 
         for (int p = 127; p >= 0; --p)
         {
             const int y = pitchToY (p);
-            if (y + rowH < rulerH || y > viewH) continue;
+            if (y + rowH < rulerH || y > gb) continue;
             g.setColour (isBlackKey (p) ? juce::Colour (0xffe9e9e9) : juce::Colour (0xfffafafa));
             g.fillRect (keyW, y, viewW - keyW, rowH);
             g.setColour (p % 12 == 0 ? juce::Colour (0xffb8b8b8) : juce::Colour (0xffe2e2e2));
@@ -593,24 +684,54 @@ void PianoRoll::paint (juce::Graphics& g)
             const bool isBar = isBeat && ((int) std::floor (b + 0.001)) % 4 == 0;
             if (! isBeat && beatW < 48.0) continue;
             g.setColour (isBar ? juce::Colour (0xff9a9a9a) : isBeat ? juce::Colour (0xffcfcfcf) : juce::Colour (0xffeaeaea));
-            g.drawVerticalLine ((int) x, (float) rulerH, (float) viewH);
+            g.drawVerticalLine ((int) x, (float) rulerH, (float) gb);
         }
 
         const auto tc = engine.tracks[(size_t) track].colour.load();
         const juce::Colour nc = tc == 0 ? juce::Colour (0xff555555) : juce::Colour (tc);
-        for (int i = 0; i < (int) notes.size(); ++i)
+        for (auto& n : notes)
         {
-            const auto r = noteRect (notes[(size_t) i]);
-            g.setColour (nc);
+            const auto r = noteRect (n);
+            g.setColour (nc.withMultipliedAlpha (0.35f + 0.65f * (float) n.vel / 127.0f));
             g.fillRoundedRectangle (r, 3.0f);
-            g.setColour (i == selected ? theme::strong : nc.darker (0.5f));
-            g.drawRoundedRectangle (r, 3.0f, i == selected ? 2.0f : 1.0f);
+            g.setColour (n.selected ? theme::strong : nc.darker (0.5f));
+            g.drawRoundedRectangle (r, 3.0f, n.selected ? 2.2f : 1.0f);
+        }
+
+        if (mode == Mode::marquee)
+        {
+            g.setColour (juce::Colour (0x22000000));
+            g.fillRect (marquee);
+            g.setColour (theme::strong);
+            g.drawRect (marquee, 1);
         }
 
         const double posBeats = engine.getPositionSeconds() * engine.bpm.load() / 60.0;
-        const float px = (float) beatToX (posBeats);
         g.setColour (theme::strong);
-        g.drawVerticalLine ((int) px, (float) rulerH, (float) viewH);
+        g.drawVerticalLine ((int) beatToX (posBeats), (float) rulerH, (float) gb);
+    }
+
+    // carril de velocidad
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (0, gb, viewW, velH);
+        g.setColour (theme::panel);
+        g.fillRect (0, gb, viewW, velH);
+        g.setColour (theme::line);
+        g.drawHorizontalLine (gb, 0.0f, (float) viewW);
+        g.setColour (theme::muted);
+        g.setFont (juce::FontOptions (12.0f));
+        g.drawText ("Velocidad", 0, gb, keyW - 4, velH, juce::Justification::centredRight);
+        g.reduceClipRegion (keyW, gb, viewW - keyW, velH);
+        const int top = gb + 6, bottom = gb + velH - 4;
+        for (auto& n : notes)
+        {
+            const float x = (float) beatToX (n.start);
+            const float h = (float) (bottom - top) * (float) n.vel / 127.0f;
+            g.setColour (n.selected ? theme::strong : juce::Colour (0xff7a7a7a));
+            g.fillRect (x, (float) bottom - h, 5.0f, h);
+            g.fillEllipse (x - 1.0f, (float) bottom - h - 3.0f, 7.0f, 7.0f);
+        }
     }
 
     // regla
@@ -630,9 +751,8 @@ void PianoRoll::paint (juce::Graphics& g)
                 g.drawText (juce::String (b / 4 + 1), (int) x + 3, 0, 40, rulerH - 6, juce::Justification::centredLeft);
         }
         const double posBeats = engine.getPositionSeconds() * engine.bpm.load() / 60.0;
-        const float px = (float) beatToX (posBeats);
         g.setColour (theme::strong);
-        g.fillRect (px - 1.0f, 0.0f, 2.0f, (float) rulerH);
+        g.fillRect ((float) beatToX (posBeats) - 1.0f, 0.0f, 2.0f, (float) rulerH);
     }
     g.setColour (theme::line);
     g.drawHorizontalLine (rulerH - 1, 0.0f, (float) getWidth());
@@ -640,11 +760,11 @@ void PianoRoll::paint (juce::Graphics& g)
     // teclas
     {
         juce::Graphics::ScopedSaveState ss (g);
-        g.reduceClipRegion (0, rulerH, keyW, viewH - rulerH);
+        g.reduceClipRegion (0, rulerH, keyW, gb - rulerH);
         for (int p = 127; p >= 0; --p)
         {
             const int y = pitchToY (p);
-            if (y + rowH < rulerH || y > viewH) continue;
+            if (y + rowH < rulerH || y > gb) continue;
             g.setColour (juce::Colours::white);
             g.fillRect (0, y, keyW, rowH);
             g.setColour (theme::line);
@@ -662,13 +782,13 @@ void PianoRoll::paint (juce::Graphics& g)
             }
         }
         g.setColour (theme::line);
-        g.drawVerticalLine (keyW - 1, (float) rulerH, (float) viewH);
+        g.drawVerticalLine (keyW - 1, (float) rulerH, (float) gb);
     }
 }
 
 void PianoRoll::mouseMove (const juce::MouseEvent& e)
 {
-    const int h = hitTest (e.getPosition());
+    const int h = e.y < gridBottom() ? hitTest (e.getPosition()) : -1;
     if (h >= 0 && e.x > noteRect (notes[(size_t) h]).getRight() - 6.0f)
         setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
     else
@@ -680,11 +800,28 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
     grabKeyboardFocus();
     if (e.x >= getWidth() - barH || e.y >= getHeight() - barH)
         return;
+    downPos = e.getPosition();
 
     if (e.y < rulerH)
     {
         mode = Mode::seek;
         engine.setPositionFraction (juce::jmax (0.0, xToBeat (e.x)) * 60.0 / engine.bpm.load());
+        return;
+    }
+    if (e.y >= gridBottom())          // carril de velocidad
+    {
+        const int h = velHit (e.getPosition());
+        if (h < 0 || e.x < keyW) return;
+        if (! notes[(size_t) h].selected)
+        {
+            selectNone();
+            notes[(size_t) h].selected = true;
+        }
+        pushUndo();
+        mode = Mode::velEdit;
+        const int v = velFromY (e.y);
+        for (auto& n : notes) if (n.selected) n.vel = v;
+        commit();
         return;
     }
     if (e.x < keyW)
@@ -702,36 +839,55 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
         {
             pushUndo();
             notes.erase (notes.begin() + h);
-            selected = -1;
             commit();
         }
         return;
     }
 
+    downBeat = xToBeat (e.x);
+    downPitch = yToPitch (e.y);
+
     if (h >= 0)
     {
-        pushUndo();
-        selected = h;
-        auto& n = notes[(size_t) h];
-        if (e.x > noteRect (n).getRight() - 6.0f)
-            mode = Mode::resize;
-        else
+        const bool additive = e.mods.isCtrlDown() || e.mods.isShiftDown() || e.mods.isCommandDown();
+        if (additive)
         {
-            mode = Mode::move;
-            grabOffset = xToBeat (e.x) - n.start;
+            notes[(size_t) h].selected = ! notes[(size_t) h].selected;
+            if (! notes[(size_t) h].selected) return;
         }
-        auditioned = n.pitch;
-        engine.noteOn (track, auditioned);
+        else if (! notes[(size_t) h].selected)
+        {
+            selectNone();
+            notes[(size_t) h].selected = true;
+        }
+        pushUndo();
+        orig = notes;
+        hitIndex = h;
+        mode = (e.x > noteRect (notes[(size_t) h]).getRight() - 6.0f) ? Mode::resize : Mode::move;
+        auditioned = notes[(size_t) h].pitch;
+        engine.noteOn (track, auditioned, notes[(size_t) h].vel);
+        return;
+    }
+
+    if (e.mods.isShiftDown())
+    {
+        mode = Mode::marquee;
+        marquee = {};
+        if (! (e.mods.isCtrlDown() || e.mods.isCommandDown()))
+            selectNone();
         return;
     }
 
     pushUndo();
+    selectNone();
     Note n;
-    n.start = juce::jmax (0.0, std::floor (xToBeat (e.x) * 4.0) / 4.0);
+    n.start = juce::jmax (0.0, std::floor (downBeat * 4.0) / 4.0);
     n.len = lastLen;
-    n.pitch = yToPitch (e.y);
+    n.pitch = downPitch;
+    n.selected = true;
     notes.push_back (n);
-    selected = (int) notes.size() - 1;
+    orig = notes;
+    hitIndex = (int) notes.size() - 1;
     mode = Mode::resize;
     auditioned = n.pitch;
     engine.noteOn (track, auditioned);
@@ -752,27 +908,54 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
         if (p != auditioned) { engine.noteOff (track, auditioned); auditioned = p; engine.noteOn (track, p); }
         return;
     }
-    if (selected < 0 || selected >= (int) notes.size())
+    if (mode == Mode::velEdit)
+    {
+        const int v = velFromY (e.y);
+        for (auto& n : notes) if (n.selected) n.vel = v;
+        commit();
         return;
-    auto& n = notes[(size_t) selected];
+    }
+    if (mode == Mode::marquee)
+    {
+        marquee = juce::Rectangle<int> (downPos, e.getPosition());
+        for (auto& n : notes)
+            if (noteRect (n).toNearestInt().intersects (marquee))
+                n.selected = true;
+        return;
+    }
+    if (orig.size() != notes.size() || hitIndex < 0)
+        return;
 
     if (mode == Mode::move)
     {
-        n.start = juce::jmax (0.0, snap (xToBeat (e.x) - grabOffset));
-        const int p = yToPitch (e.y);
-        if (p != n.pitch)
+        double dBeat = snap (xToBeat (e.x) - downBeat);
+        int dPitch = yToPitch (e.y) - downPitch;
+        double minStart = 1.0e9; int lo = 127, hi = 0;
+        for (auto& n : orig) if (n.selected) { minStart = juce::jmin (minStart, n.start); lo = juce::jmin (lo, n.pitch); hi = juce::jmax (hi, n.pitch); }
+        dBeat = juce::jmax (dBeat, -minStart);
+        dPitch = juce::jlimit (-lo, 127 - hi, dPitch);
+        for (size_t i = 0; i < notes.size(); ++i)
+            if (orig[i].selected)
+            {
+                notes[i].start = orig[i].start + dBeat;
+                notes[i].pitch = orig[i].pitch + dPitch;
+            }
+        const int hp = orig[(size_t) hitIndex].pitch + dPitch;
+        if (hp != auditioned)
         {
             engine.noteOff (track, auditioned);
-            n.pitch = p;
-            auditioned = p;
-            engine.noteOn (track, p);
+            auditioned = hp;
+            engine.noteOn (track, hp);
         }
         commit();
     }
     else if (mode == Mode::resize)
     {
-        n.len = juce::jmax (0.25, snap (xToBeat (e.x)) - n.start);
-        lastLen = n.len;
+        const double dLen = snap (xToBeat (e.x) - downBeat);
+        for (size_t i = 0; i < notes.size(); ++i)
+            if (orig[i].selected)
+                notes[i].len = juce::jmax (0.25, orig[i].len + dLen);
+        lastLen = notes[(size_t) hitIndex].len;
         commit();
     }
 }
@@ -782,7 +965,10 @@ void PianoRoll::mouseUp (const juce::MouseEvent&)
     if (auditioned >= 0)
         engine.noteOff (track, auditioned);
     auditioned = -1;
+    if (mode == Mode::marquee)
+        commit();
     mode = Mode::none;
+    hitIndex = -1;
     updateBars();
 }
 
@@ -805,29 +991,394 @@ void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWhee
 
 bool PianoRoll::keyPressed (const juce::KeyPress& k)
 {
-    if (k.getKeyCode() == juce::KeyPress::deleteKey || k.getKeyCode() == juce::KeyPress::backspaceKey)
-    {
-        if (selected >= 0 && selected < (int) notes.size())
-        {
-            pushUndo();
-            notes.erase (notes.begin() + selected);
-            selected = -1;
-            commit();
-        }
-        return true;
-    }
-    if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0))
+    const bool cmd = k.getModifiers().isCommandDown();
+    const int code = k.getKeyCode();
+    if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) { deleteSelected(); return true; }
+    if (cmd && k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0))
     {
         if (! undoStack.empty())
         {
             notes = undoStack.back();
             undoStack.pop_back();
-            selected = -1;
             commit();
         }
         return true;
     }
+    if (cmd && k == juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0)) { for (auto& n : notes) n.selected = true; return true; }
+    if (cmd && k == juce::KeyPress ('c', juce::ModifierKeys::commandModifier, 0)) { copySelected (false); return true; }
+    if (cmd && k == juce::KeyPress ('x', juce::ModifierKeys::commandModifier, 0)) { copySelected (true);  return true; }
+    if (cmd && k == juce::KeyPress ('d', juce::ModifierKeys::commandModifier, 0)) { duplicateSelected(); return true; }
+    if (cmd && k == juce::KeyPress ('v', juce::ModifierKeys::commandModifier, 0))
+    {
+        paste (juce::jmax (0.0, snap (engine.getPositionSeconds() * engine.bpm.load() / 60.0)));
+        return true;
+    }
+    const bool shift = k.getModifiers().isShiftDown();
+    if (code == juce::KeyPress::upKey)    { nudgeSelected (0.0, shift ? 12 : 1);   return true; }
+    if (code == juce::KeyPress::downKey)  { nudgeSelected (0.0, shift ? -12 : -1); return true; }
+    if (code == juce::KeyPress::leftKey)  { nudgeSelected (-0.25, 0); return true; }
+    if (code == juce::KeyPress::rightKey) { nudgeSelected (0.25, 0);  return true; }
     return false;
+}
+
+//==============================================================================
+// Mezcla / master automaticos
+namespace
+{
+    enum Role { roleVocal, roleBacking, roleBass, roleDrums, roleOther, roleFx };
+
+    Role roleOf (juce::String name)
+    {
+        name = name.toLowerCase();
+        auto has = [&] (const char* s) { return name.contains (s); };
+        if (has ("fx") || has ("efecto") || has ("riser") || has ("sfx")) return roleFx;
+        if (has ("coro") || has ("backing") || has ("armon")) return roleBacking;
+        if (has ("voz") || has ("vocal") || has ("cantante") || has ("lead") || has ("voice") || has ("vox")) return roleVocal;
+        if (has ("bajo") || has ("bass") || has ("808") || has ("sub")) return roleBass;
+        if (has ("drum") || has ("bater") || has ("perc") || has ("kick") || has ("bombo") || has ("hat") || has ("snare") || has ("caja")) return roleDrums;
+        return roleOther;
+    }
+
+    double targetFor (Role r)
+    {
+        switch (r)
+        {
+            case roleVocal:   return -16.0;
+            case roleDrums:   return -19.0;
+            case roleBass:    return -20.0;
+            case roleOther:   return -21.0;
+            case roleBacking: return -22.0;
+            case roleFx:      return -27.0;
+        }
+        return -21.0;
+    }
+}
+
+void AutoMixer::run()
+{
+    auto say = [this] (const juce::String& m) { report (m, false); };
+    engine.stop();
+    const double sr = engine.getSampleRate();
+
+    struct Info { int idx; double lufs; Role role; };
+    std::vector<Info> infos;
+    const int nt = engine.getNumTracks();
+    for (int i = 0; i < nt; ++i)
+    {
+        auto& t = engine.tracks[(size_t) i];
+        const bool has = t.length.load() > 0 || (t.isInstrument.load() && ! engine.getNotes (i).empty());
+        if (! has)
+            continue;
+        say ("Analizando " + t.name + "...");
+        LoudnessMeter m;
+        m.prepare (sr);
+        engine.renderOffline (i, false, [&] (const float* l, const float* r, int n)
+        {
+            if (threadShouldExit()) return false;
+            m.process (l, r, n);
+            return true;
+        });
+        if (threadShouldExit()) return;
+        const double l = m.integrated();
+        if (l > -90.0)
+            infos.push_back ({ i, l, roleOf (t.name) });
+    }
+    if (infos.empty())
+    {
+        report ("No hay audio para mezclar.", true);
+        return;
+    }
+
+    juce::String summary;
+    if (mix)
+    {
+        say ("Equilibrando niveles...");
+        int backCount = 0;
+        for (auto& inf : infos)
+        {
+            auto& t = engine.tracks[(size_t) inf.idx];
+            const double diff = juce::jlimit (-18.0, 18.0, targetFor (inf.role) - inf.lufs);
+            t.gainDb = (float) juce::jlimit (-30.0, 6.0, (double) t.gainDb.load() + diff);
+            t.mute = false;
+            if (inf.role == roleBacking && std::abs (t.pan.load()) < 0.01f)
+                t.pan = (backCount++ % 2 == 0) ? -0.3f : 0.3f;
+            if (inf.role == roleVocal && t.reverb.load() < 0.01f)
+                t.reverb = 0.12f;
+            summary += t.name + " " + (diff >= 0 ? "+" : "") + juce::String (diff, 1) + " dB, ";
+        }
+        summary = summary.dropLastCharacters (2);
+    }
+
+    if (master)
+    {
+        engine.masterTarget = (float) targetLufs;
+        engine.masterMakeupDb = 0.0f;
+        engine.masterOn = true;
+        double makeup = 0.0, lufs = -100.0;
+        float peak = 0.0f;
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            say ("Masterizando (pasada " + juce::String (pass + 1) + ")...");
+            LoudnessMeter mm;
+            mm.prepare (sr);
+            engine.renderOffline (-1, true, [&] (const float* l, const float* r, int n)
+            {
+                if (threadShouldExit()) return false;
+                mm.process (l, r, n);
+                return true;
+            });
+            if (threadShouldExit()) return;
+            lufs = mm.integrated();
+            peak = mm.peak;
+            if (lufs < -90.0 || std::abs (targetLufs - lufs) < 0.4)
+                break;
+            makeup = juce::jlimit (-12.0, 18.0, makeup + (targetLufs - lufs));
+            engine.masterMakeupDb = (float) makeup;
+        }
+        summary += juce::String (summary.isEmpty() ? "" : ". ") + "Master: " + juce::String (lufs, 1) + " LUFS (objetivo "
+                   + juce::String ((int) targetLufs) + "), pico " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dBFS";
+    }
+    report (summary, true);
+}
+
+//==============================================================================
+// MIDI
+int MainComponent::midiTargetTrack() const
+{
+    if (rollWin != nullptr)
+        return rollWin->track;
+    int first = -1;
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+        if (engine.tracks[(size_t) i].isInstrument.load())
+        {
+            if (engine.tracks[(size_t) i].armed.load()) return i;
+            if (first < 0) first = i;
+        }
+    return first;
+}
+
+void MainComponent::importMidi (const juce::File& f)
+{
+    const int target = midiTargetTrack();
+    if (target < 0)
+    {
+        setStatus (U ("Primero agrega un instrumento (+ Agregar instrumento) para poner las notas del MIDI."));
+        return;
+    }
+    juce::FileInputStream in (f);
+    juce::MidiFile mf;
+    if (! in.openedOk() || ! mf.readFrom (in))
+    {
+        setStatus (U ("No pude leer ese archivo MIDI."));
+        return;
+    }
+    const int tpq = mf.getTimeFormat();
+    if (tpq <= 0)
+    {
+        setStatus (U ("Ese MIDI usa tiempo SMPTE y no lo soporto."));
+        return;
+    }
+    auto nv = engine.getNotes (target);
+    int added = 0;
+    double tempoBpm = 0.0;
+    for (int t = 0; t < mf.getNumTracks(); ++t)
+    {
+        juce::MidiMessageSequence seq (*mf.getTrack (t));
+        seq.updateMatchedPairs();
+        for (int i = 0; i < seq.getNumEvents(); ++i)
+        {
+            auto* ev = seq.getEventPointer (i);
+            const auto& m = ev->message;
+            if (m.isNoteOn() && ev->noteOffObject != nullptr)
+            {
+                Note n;
+                n.start = m.getTimeStamp() / (double) tpq;
+                n.len = juce::jmax (0.0625, (ev->noteOffObject->message.getTimeStamp() - m.getTimeStamp()) / (double) tpq);
+                n.pitch = m.getNoteNumber();
+                n.vel = juce::jmax (1, (int) m.getVelocity());
+                nv.push_back (n);
+                ++added;
+            }
+            else if (m.isTempoMetaEvent() && tempoBpm == 0.0)
+                tempoBpm = 60.0 / m.getTempoSecondsPerQuarterNote();
+        }
+    }
+    engine.setNotes (target, std::move (nv));
+    if (tempoBpm >= 30.0 && tempoBpm <= 300.0)
+    {
+        engine.bpm = (double) juce::roundToInt (tempoBpm);
+        engine.panic = true;
+    }
+    syncAll();
+    setStatus (juce::String (added) + " notas importadas en " + engine.tracks[(size_t) target].name
+               + (tempoBpm > 0.0 ? " (BPM del MIDI: " + juce::String (juce::roundToInt (tempoBpm)) + ")." : "."));
+}
+
+void MainComponent::exportMidi()
+{
+    const int target = midiTargetTrack();
+    if (target < 0 || engine.getNotes (target).empty())
+    {
+        setStatus (U ("No hay notas que exportar (usa un instrumento con notas)."));
+        return;
+    }
+    chooser = std::make_unique<juce::FileChooser> ("Guardar MIDI",
+                  juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile (engine.tracks[(size_t) target].name + ".mid"), "*.mid");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this, target] (const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == juce::File()) return;
+        f = f.withFileExtension ("mid");
+        const int tpq = 960;
+        juce::MidiMessageSequence seq;
+        seq.addEvent (juce::MidiMessage::tempoMetaEvent ((int) (60000000.0 / juce::jmax (30.0, engine.bpm.load()))));
+        for (auto& n : engine.getNotes (target))
+        {
+            auto on = juce::MidiMessage::noteOn (1, n.pitch, (juce::uint8) juce::jlimit (1, 127, n.vel));
+            on.setTimeStamp (n.start * tpq);
+            auto off = juce::MidiMessage::noteOff (1, n.pitch);
+            off.setTimeStamp ((n.start + n.len) * tpq);
+            seq.addEvent (on);
+            seq.addEvent (off);
+        }
+        seq.updateMatchedPairs();
+        juce::MidiFile mf;
+        mf.setTicksPerQuarterNote (tpq);
+        mf.addTrack (seq);
+        f.deleteFile();
+        juce::FileOutputStream out (f);
+        setStatus (out.openedOk() && mf.writeTo (out) ? "MIDI guardado: " + f.getFileName() : U ("No pude guardar el MIDI."));
+    });
+}
+
+void MainComponent::showMidiMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Importar MIDI...");
+    m.addItem (2, "Exportar MIDI...");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&midiBtn), [this] (int r)
+    {
+        if (r == 1)
+        {
+            chooser = std::make_unique<juce::FileChooser> ("Elige un MIDI", juce::File(), "*.mid;*.midi");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+            {
+                const auto f = fc.getResult();
+                if (f != juce::File()) importMidi (f);
+            });
+        }
+        else if (r == 2)
+            exportMidi();
+    });
+}
+
+void MainComponent::importAudioAsTrack (const juce::File& f)
+{
+    if (! engine.addTrack())
+    {
+        setStatus (U ("Ya tienes el m\xc3\xa1ximo de canales."));
+        return;
+    }
+    const int t = engine.getNumTracks() - 1;
+    engine.clearTrack (t);
+    auto& tr = engine.tracks[(size_t) t];
+    tr.name = f.getFileNameWithoutExtension().substring (0, 14);
+    tr.armed = false; tr.solo = false; tr.mute = false;
+    const bool ok = engine.importFile (t, f);
+    syncStripCount();
+    if (t < strips.size()) strips[t]->syncFromTrack();
+    setStatus (ok ? "Importado: " + f.getFileName() : U ("No pude leer ") + f.getFileName());
+}
+
+void MainComponent::filesDropped (const juce::StringArray& files, int, int)
+{
+    for (auto& path : files)
+    {
+        const juce::File f (path);
+        const auto ext = f.getFileExtension().toLowerCase();
+        if (ext == ".mid" || ext == ".midi")
+            importMidi (f);
+        else if (ext == ".wav" || ext == ".mp3" || ext == ".flac" || ext == ".aiff" || ext == ".aif" || ext == ".ogg")
+            importAudioAsTrack (f);
+        else if (ext == ".pillo")
+        {
+            pluginWindows.clear();
+            rollWin.reset();
+            const bool ok = engine.loadProject (f);
+            selTrack = -1;
+            syncAll();
+            setStatus (ok ? "Proyecto abierto: " + f.getFileName() : U ("No pude abrir ese proyecto."));
+        }
+    }
+}
+
+bool MainComponent::startAutoMix (bool mix, bool master, double target, bool fromChat)
+{
+    if (autoMixer != nullptr && autoMixer->isThreadRunning())
+    {
+        setStatus (U ("Ya estoy mezclando, espera un momento."));
+        return false;
+    }
+    jhivi.pushUndo();
+    juce::Component::SafePointer<MainComponent> sp (this);
+    autoMixer = std::make_unique<AutoMixer> (engine, mix, master, target, [sp, fromChat] (juce::String msg, bool finished)
+    {
+        juce::MessageManager::callAsync ([sp, msg, finished, fromChat]
+        {
+            if (sp == nullptr) return;
+            if (finished)
+            {
+                sp->syncAll();
+                const auto text = U ("Listo. ") + msg;
+                sp->setStatus (text);
+                if (fromChat) sp->chat.addLine ("Jhivi", text + U (" (dime \"deshacer\" para volver atr\xc3\xa1s)"));
+            }
+            else
+                sp->setStatus (msg);
+        });
+    });
+    autoMixer->startThread();
+    return true;
+}
+
+void MainComponent::showMixMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, U ("Mezcla + master autom\xc3\xa1ticos (-14 LUFS)"));
+    m.addItem (2, U ("Solo mezcla autom\xc3\xa1tica"));
+    juce::PopupMenu tg;
+    tg.addItem (11, U ("-16 LUFS (suave, din\xc3\xa1mico)"));
+    tg.addItem (12, U ("-14 LUFS (streaming)"));
+    tg.addItem (13, U ("-11 LUFS (fuerte)"));
+    tg.addItem (14, U ("-9 LUFS (muy fuerte)"));
+    m.addSubMenu (U ("Solo master a..."), tg);
+    m.addSeparator();
+    m.addItem (20, "Master activado", true, engine.masterOn.load());
+    m.addItem (21, "Quitar master");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&mixBtn), [this] (int r)
+    {
+        if (r == 1) startAutoMix (true, true, -14.0, false);
+        else if (r == 2) startAutoMix (true, false, -14.0, false);
+        else if (r >= 11 && r <= 14)
+        {
+            static const double t[] = { -16.0, -14.0, -11.0, -9.0 };
+            startAutoMix (false, true, t[r - 11], false);
+        }
+        else if (r == 20)
+        {
+            engine.masterOn = ! engine.masterOn.load();
+            setStatus (engine.masterOn.load() ? "Master activado." : "Master desactivado.");
+        }
+        else if (r == 21)
+        {
+            engine.masterOn = false;
+            engine.masterMakeupDb = 0.0f;
+            setStatus ("Master quitado.");
+        }
+    });
 }
 
 //==============================================================================
@@ -997,7 +1548,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &delBtn, &silBtn, &undoBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixBtn, &delBtn, &silBtn, &undoBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -1010,6 +1561,8 @@ MainComponent::MainComponent()
     audioBtn.onClick  = [this] { showAudioSettings(); };
     pluginBtn.onClick = [this] { scanPlugins(); };
     songBtn.onClick   = [this] { openSongPanel(); };
+    midiBtn.onClick   = [this] { showMidiMenu(); };
+    mixBtn.onClick    = [this] { showMixMenu(); };
     saveBtn.onClick   = [this] { saveProject(); };
     openBtn.onClick   = [this] { openProject(); };
     recBtn.setClickingTogglesState (false);
@@ -1094,6 +1647,14 @@ MainComponent::MainComponent()
                + juce::String::fromUTF8 ("\" (" ) + juce::String ((int) secs)
                + juce::String::fromUTF8 (" s). Tarda unos minutos, m\xc3\xa1s la primera vez porque enciendo el servidor de IA. Cuando termine la pongo en un canal nuevo y te aviso.");
     };
+    jhivi.onAutoMix = [this] (bool mix, bool master, double target)
+    {
+        if (! startAutoMix (mix, master, target, true))
+            return juce::String::fromUTF8 ("Ya estoy mezclando, espera un momento.");
+        return juce::String::fromUTF8 (mix ? "Voy. Analizo cada canal, equilibro los niveles y luego masterizo" : "Voy. Masterizo")
+               + juce::String (master ? juce::String::fromUTF8 (" a ") + juce::String ((int) target) + " LUFS" : juce::String())
+               + juce::String::fromUTF8 (". Tarda un poco; te aviso al terminar.");
+    };
     jhivi.onChanged     = [this] { syncAll(); };
     jhivi.onStartRecord = [this] { engine.startRecording(); syncAll(); };
 
@@ -1121,6 +1682,7 @@ MainComponent::~MainComponent()
     scanner.reset();
     rollWin.reset();
     songWin.reset();
+    autoMixer.reset();
     pluginWindows.clear();
 }
 
@@ -1763,6 +2325,7 @@ void MainComponent::resized()
     bpmLabel.setBounds (row.removeFromLeft (52).reduced (0, 6));
     row.removeFromLeft (10);
     metroBtn.setBounds (row.removeFromLeft (100).reduced (2));
+    midiBtn.setBounds  (row.removeFromLeft (70).reduced (2));
 
     auto row2 = top.removeFromTop (36);
     audioBtn.setBounds  (row2.removeFromLeft (80).reduced (2));
@@ -1776,6 +2339,7 @@ void MainComponent::resized()
     row2.removeFromLeft (10);
     pluginBtn.setBounds (row2.removeFromLeft (120).reduced (2));
     songBtn.setBounds   (row2.removeFromLeft (140).reduced (2));
+    mixBtn.setBounds    (row2.removeFromLeft (150).reduced (2));
 
     auto row3 = top.removeFromTop (34);
     inLabel.setBounds (row3.removeFromLeft (62));

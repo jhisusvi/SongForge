@@ -12,16 +12,17 @@ public:
 
     // Ejecuta la orden y devuelve la respuesta de Jhivi.
     juce::String handle (const juce::String& text);
+    void pushUndo() { undoStack.push_back (engine.takeSnapshot()); if (undoStack.size() > 30) undoStack.erase (undoStack.begin()); }
 
     std::function<void()> onChanged;        // la interfaz se actualiza (sliders, botones)
     std::function<void()> onStartRecord;
     // pide a la interfaz generar musica con IA (estilo, segundos); devuelve lo que Jhivi contesta
-    std::function<juce::String (const juce::String& style, double seconds)> onGenerate;    // pide a la interfaz iniciar la grabacion
+    std::function<juce::String (const juce::String& style, double seconds)> onGenerate;
+    // mezcla y/o master automaticos; target = LUFS (ej. -14)
+    std::function<juce::String (bool mix, bool master, double target)> onAutoMix;    // pide a la interfaz iniciar la grabacion
 
 private:
     int findTrack (const juce::StringArray& words, const juce::String& norm, bool& all) const;
-    void pushUndo() { undoStack.push_back (engine.takeSnapshot()); if (undoStack.size() > 30) undoStack.erase (undoStack.begin()); }
-
     Engine& engine;
     std::vector<Engine::Snapshot> undoStack;
 };

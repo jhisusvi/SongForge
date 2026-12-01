@@ -76,6 +76,26 @@ juce::String Jhivi::handle (const juce::String& text)
         return U("Hecho, deshice el \xc3\xbaltimo cambio.");
     }
 
+    // --- mezcla / master automaticos ---
+    if (onAutoMix && (sub ("mezcla automatica") || sub ("automezcla") || sub ("auto mezcla") || sub ("mezcla y master")
+                      || sub ("mezcla profesional") || sub ("masteriza") || sub ("master automatico") || sub ("mastering")))
+    {
+        const bool mix = sub ("mezcl");
+        const bool master = ! (sub ("sin master") || sub ("solo la mezcla") || sub ("solo mezcla"));
+        double target = -14.0;
+        for (int i = 0; i < words.size(); ++i)
+        {
+            const int v = words[i].getIntValue();
+            if (v <= -5 && v >= -30) target = v;
+            if (words[i] == "menos" && i + 1 < words.size())
+            {
+                const int m = words[i + 1].getIntValue();
+                if (m >= 5 && m <= 30) target = -m;
+            }
+        }
+        return onAutoMix (mix, master, target);
+    }
+
     // --- mezcla rapida ---
     if (sub ("mezcla rapida") || sub ("mezcla basica") || sub ("mezclalo"))
     {

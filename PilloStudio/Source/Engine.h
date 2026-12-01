@@ -1,6 +1,8 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
+#include <juce_dsp/juce_dsp.h>
 #include <array>
+#include <functional>
 
 // Una nota MIDI (tiempos en negras/beats)
 struct Note
@@ -9,6 +11,7 @@ struct Note
     double len = 1.0;
     int pitch = 60;
     int vel = 100;
+    bool selected = false;     // solo para la interfaz del piano roll
 };
 
 // Una pista: audio estereo en memoria + controles de mezcla.
@@ -110,6 +113,14 @@ public:
     void recordNoteOff (int track, int pitch);
     void closeOpenNotes();
     std::atomic<bool> panic { false };
+
+    // Master: filtro de graves, compresor suave, ganancia y limitador
+    std::atomic<bool>  masterOn { false };
+    std::atomic<float> masterMakeupDb { 0.0f };
+    std::atomic<float> masterTarget { -14.0f };      // LUFS objetivo
+    std::atomic<int>   forceSolo { -1 };             // solo para analisis offline
+    // Renderiza el proyecto sin tiempo real. soloTrack<0: todo. sink devuelve false para cancelar.
+    void renderOffline (int soloTrack, bool withMaster, const std::function<bool (const float*, const float*, int)>& sink);
     void clearInserts();
     std::atomic<double> bpm { 120.0 };
     std::atomic<float>  inputGainDb { 0.0f };
@@ -117,7 +128,7 @@ public:
     std::atomic<bool>   metronome   { false };
 
     // IA / UI: instantanea de los controles para poder deshacer
-    struct Snapshot { float gain[maxTracks]; bool mute[maxTracks]; float reverb[maxTracks]; double bpm; };
+    struct Snapshot { float gain[maxTracks]; bool mute[maxTracks]; float reverb[maxTracks]; float pan[maxTracks]; double bpm; };
     Snapshot takeSnapshot() const;
     void restoreSnapshot (const Snapshot&);
 
@@ -129,7 +140,13 @@ public:
     void audioDeviceStopped() override {}
 
 private:
-    void mixBlock (float* outL, float* outR, int n, juce::int64 start, bool running = true, bool blocking = true);
+    void mixBlock (float* outL, float* outR, int n, juce::int64 start, bool running = true, bool blocking = true, bool useMaster = true);
+    void applyMaster (float* l, float* r, int n, bool doReset);
+    void prepareMaster();
+    using MasterChain = juce::dsp::ProcessorChain<juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, juce::dsp::IIR::Coefficients<float>>,
+                                                  juce::dsp::Compressor<float>, juce::dsp::Gain<float>, juce::dsp::Limiter<float>>;
+    MasterChain masterChain;
+    float lastMakeup = 1000.0f;
     void renderInstrument (Track& t, float* l, float* r, int m, juce::int64 base, bool running, bool doPanic);
     std::unique_ptr<juce::AudioPluginInstance> createPrepared (const juce::PluginDescription&, const juce::MemoryBlock*, juce::String& err);
     juce::CriticalSection renderLock;
