@@ -120,7 +120,8 @@ TrackStrip::TrackStrip (Engine& e, int index) : engine (e), idx (index)
 void TrackStrip::syncFromTrack()
 {
     auto& t = engine.tracks[(size_t) idx];
-    nameLabel.setText (t.name, juce::dontSendNotification);
+    if (! nameLabel.isBeingEdited() && nameLabel.getText() != t.name)
+        nameLabel.setText (t.name, juce::dontSendNotification);
     volSlider.setValue (t.gainDb.load(), juce::dontSendNotification);
     revSlider.setValue (t.reverb.load(), juce::dontSendNotification);
     panSlider.setValue (t.pan.load(), juce::dontSendNotification);
@@ -1022,6 +1023,406 @@ bool PianoRoll::keyPressed (const juce::KeyPress& k)
 }
 
 //==============================================================================
+// Mixer
+namespace
+{
+    float meterFrac (float level)
+    {
+        const float db = juce::Decibels::gainToDecibels (level, -60.0f);
+        return juce::jlimit (0.0f, 1.0f, juce::jmap (db, -60.0f, 6.0f, 0.0f, 1.0f));
+    }
+
+    void drawMeters (juce::Graphics& g, juce::Rectangle<int> area, float l, float r)
+    {
+        const int bw = juce::jmax (6, (area.getWidth() - 6) / 2);
+        const juce::Rectangle<int> bars[2] = { { area.getX(), area.getY(), bw, area.getHeight() },
+                                               { area.getX() + bw + 4, area.getY(), bw, area.getHeight() } };
+        const float vals[2] = { l, r };
+        for (int k = 0; k < 2; ++k)
+        {
+            g.setColour (theme::panelDk);
+            g.fillRect (bars[k]);
+            const float f = meterFrac (vals[k]);
+            const int h = (int) (f * (float) bars[k].getHeight());
+            g.setColour (vals[k] >= 0.95f ? juce::Colour (0xffd32f2f) : juce::Colour (0xff6a6a6a));
+            g.fillRect (bars[k].getX(), bars[k].getBottom() - h, bars[k].getWidth(), h);
+            g.setColour (theme::line);
+            g.drawRect (bars[k], 1);
+        }
+        // marca de 0 dB
+        const int y0 = area.getBottom() - (int) (meterFrac (1.0f) * (float) area.getHeight());
+        g.setColour (theme::muted);
+        g.drawHorizontalLine (y0, (float) area.getX() - 3.0f, (float) area.getRight() + 3.0f);
+    }
+
+    void styleFader (juce::Slider& s, double lo, double hi)
+    {
+        s.setSliderStyle (juce::Slider::LinearVertical);
+        s.setRange (lo, hi, 0.1);
+        s.setTextValueSuffix (" dB");
+        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 18);
+        s.setDoubleClickReturnValue (true, 0.0);
+    }
+
+    void styleKnob (juce::Slider& s, double lo, double hi, double step)
+    {
+        s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+        s.setRange (lo, hi, step);
+        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 54, 16);
+    }
+}
+
+MixerStrip::MixerStrip (Engine& e, int index) : engine (e), idx (index)
+{
+    nameLabel.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
+    nameLabel.setJustificationType (juce::Justification::centred);
+    nameLabel.setEditable (false, true, false);
+    nameLabel.onTextChange = [this]
+    {
+        auto txt = nameLabel.getText().trim();
+        if (txt.isEmpty()) txt = engine.tracks[(size_t) idx].name;
+        engine.tracks[(size_t) idx].name = txt;
+        nameLabel.setText (txt, juce::dontSendNotification);
+        if (onTrackChanged) onTrackChanged (idx);
+    };
+    panLabel.setText ("Pan", juce::dontSendNotification);
+    revLabel.setText ("Rev", juce::dontSendNotification);
+    for (auto* l : { &panLabel, &revLabel })
+    {
+        l->setJustificationType (juce::Justification::centred);
+        l->setColour (juce::Label::textColourId, theme::muted);
+    }
+
+    styleKnob (panKnob, -1.0, 1.0, 0.01);
+    panKnob.setDoubleClickReturnValue (true, 0.0);
+    panKnob.textFromValueFunction = [] (double v)
+    {
+        if (std::abs (v) < 0.005) return juce::String ("C");
+        return juce::String (juce::roundToInt (std::abs (v) * 100.0)) + (v < 0 ? " I" : " D");
+    };
+    panKnob.onValueChange = [this] { engine.tracks[(size_t) idx].pan = (float) panKnob.getValue(); };
+
+    styleKnob (revKnob, 0.0, 1.0, 0.01);
+    revKnob.onValueChange = [this] { engine.tracks[(size_t) idx].reverb = (float) revKnob.getValue(); };
+
+    styleFader (fader, -60.0, 6.0);
+    fader.setSkewFactorFromMidPoint (-18.0);
+    fader.onValueChange = [this] { engine.tracks[(size_t) idx].gainDb = (float) fader.getValue(); };
+
+    for (auto* b : { &armBtn, &muteBtn, &soloBtn })
+        b->setClickingTogglesState (true);
+    armBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd32f2f));
+    muteBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff6a6a6a));
+    soloBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff222222));
+    for (auto* b : { &armBtn, &muteBtn, &soloBtn })
+        b->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    armBtn.onClick  = [this] { engine.tracks[(size_t) idx].armed = armBtn.getToggleState(); };
+    muteBtn.onClick = [this] { engine.tracks[(size_t) idx].mute = muteBtn.getToggleState(); };
+    soloBtn.onClick = [this] { engine.tracks[(size_t) idx].solo = soloBtn.getToggleState(); };
+
+    addFxBtn.setTooltip ("Agregar plugin");
+    addFxBtn.onClick = [this] { if (onAddFx) onAddFx (idx, &addFxBtn); };
+    instBtn.onClick = [this] { if (onOpenInstrument) onOpenInstrument (idx); };
+    rollBtn.onClick = [this] { if (onOpenRoll) onOpenRoll (idx); };
+
+    instLabel.setJustificationType (juce::Justification::centred);
+    instLabel.setColour (juce::Label::textColourId, theme::muted);
+
+    for (juce::Component* c : { (juce::Component*) &nameLabel, (juce::Component*) &panLabel, (juce::Component*) &revLabel,
+                                (juce::Component*) &instLabel, (juce::Component*) &panKnob, (juce::Component*) &revKnob,
+                                (juce::Component*) &fader, (juce::Component*) &armBtn, (juce::Component*) &muteBtn,
+                                (juce::Component*) &soloBtn, (juce::Component*) &addFxBtn, (juce::Component*) &instBtn,
+                                (juce::Component*) &rollBtn })
+        addAndMakeVisible (c);
+    refresh();
+}
+
+void MixerStrip::rebuildInserts()
+{
+    insertBtns.clear();
+    bypassBtns.clear();
+    removeBtns.clear();
+    insertSlots.clear();
+    for (int s = 0; s < Track::maxInserts; ++s)
+    {
+        auto* p = engine.getInsert (idx, s);
+        if (p == nullptr) continue;
+        insertSlots.add (s);
+
+        auto* nb = insertBtns.add (new juce::TextButton (p->getName()));
+        nb->onClick = [this, s] { if (onOpenInsert) onOpenInsert (idx, s); };
+        nb->setTooltip (p->getName());
+        addAndMakeVisible (nb);
+
+        auto* bb = bypassBtns.add (new juce::TextButton ("B"));
+        bb->setClickingTogglesState (true);
+        bb->setToggleState (engine.tracks[(size_t) idx].insertBypass[s].load(), juce::dontSendNotification);
+        bb->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff9a9a9a));
+        bb->setTooltip ("Bypass");
+        bb->onClick = [this, s, bb] { engine.tracks[(size_t) idx].insertBypass[s] = bb->getToggleState(); repaint(); };
+        addAndMakeVisible (bb);
+
+        auto* rb = removeBtns.add (new juce::TextButton ("x"));
+        rb->setTooltip ("Quitar plugin");
+        rb->onClick = [this, s] { if (onRemoveInsert) onRemoveInsert (idx, s); };
+        addAndMakeVisible (rb);
+    }
+    resized();
+}
+
+void MixerStrip::refresh()
+{
+    auto& t = engine.tracks[(size_t) idx];
+
+    // misma informacion que la playlist
+    if (! nameLabel.isBeingEdited() && nameLabel.getText() != t.name)
+        nameLabel.setText (t.name, juce::dontSendNotification);
+
+    if (! fader.isMouseButtonDown()) fader.setValue (t.gainDb.load(), juce::dontSendNotification);
+    if (! panKnob.isMouseButtonDown()) { panKnob.setValue (t.pan.load(), juce::dontSendNotification); panKnob.updateText(); }
+    if (! revKnob.isMouseButtonDown()) revKnob.setValue (t.reverb.load(), juce::dontSendNotification);
+    armBtn.setToggleState (t.armed.load(), juce::dontSendNotification);
+    muteBtn.setToggleState (t.mute.load(), juce::dontSendNotification);
+    soloBtn.setToggleState (t.solo.load(), juce::dontSendNotification);
+
+    const bool inst = t.isInstrument.load();
+    juce::String inName;
+    if (auto* ip = engine.getInstrument (idx)) inName = ip->getName();
+
+    // firma: si cambian los insertos, se reconstruyen los botones
+    juce::String sig = juce::String ((int) t.colour.load()) + "|" + (inst ? inName : juce::String ("a"));
+    for (int s = 0; s < Track::maxInserts; ++s)
+        if (auto* p = engine.getInsert (idx, s))
+            sig << "|" << s << p->getName() << (t.insertBypass[s].load() ? "b" : "");
+    if (sig != signature)
+    {
+        const bool insertsChanged = sig.fromFirstOccurrenceOf ("|", false, false).substring (0) != signature.fromFirstOccurrenceOf ("|", false, false);
+        signature = sig;
+        instBtn.setButtonText (inName);
+        instBtn.setVisible (inst);
+        rollBtn.setVisible (inst);
+        instLabel.setVisible (! inst);
+        instLabel.setText ("Audio", juce::dontSendNotification);
+        if (insertsChanged) rebuildInserts();
+        repaint();
+    }
+
+    // medidor con caida suave
+    dispL = juce::jmax (t.meterL.exchange (0.0f), dispL * 0.86f);
+    dispR = juce::jmax (t.meterR.exchange (0.0f), dispR * 0.86f);
+    repaint (meterArea.expanded (6, 2));
+}
+
+void MixerStrip::resized()
+{
+    auto r = getLocalBounds().reduced (6, 0);
+    r.removeFromTop (bandH);
+    nameLabel.setBounds (r.removeFromTop (nameH));
+
+    auto inst = r.removeFromTop (instH).reduced (0, 2);
+    instLabel.setBounds (inst);
+    rollBtn.setBounds (inst.removeFromRight (30));
+    inst.removeFromRight (3);
+    instBtn.setBounds (inst);
+
+    auto ins = r.removeFromTop (rowH * maxRows);
+    int y = ins.getY();
+    for (int k = 0; k < insertBtns.size(); ++k)
+    {
+        auto row = juce::Rectangle<int> (ins.getX(), y, ins.getWidth(), rowH).reduced (0, 1);
+        removeBtns[k]->setBounds (row.removeFromRight (20));
+        row.removeFromRight (2);
+        bypassBtns[k]->setBounds (row.removeFromRight (20));
+        row.removeFromRight (2);
+        insertBtns[k]->setBounds (row);
+        y += rowH;
+    }
+    addFxBtn.setVisible (insertBtns.size() < Track::maxInserts);
+    addFxBtn.setBounds (ins.getX(), y + 1, ins.getWidth(), rowH - 2);
+
+    auto knobs = r.removeFromTop (84);
+    auto kl = knobs.removeFromLeft (knobs.getWidth() / 2);
+    panLabel.setBounds (kl.removeFromTop (14));
+    panKnob.setBounds (kl);
+    revLabel.setBounds (knobs.removeFromTop (14));
+    revKnob.setBounds (knobs);
+
+    auto btns = r.removeFromTop (28).reduced (0, 2);
+    const int bw = btns.getWidth() / 3;
+    armBtn.setBounds (btns.removeFromLeft (bw).reduced (1, 0));
+    muteBtn.setBounds (btns.removeFromLeft (bw).reduced (1, 0));
+    soloBtn.setBounds (btns.reduced (1, 0));
+
+    r.removeFromBottom (4);
+    auto faderArea = r.reduced (0, 4);
+    auto meterCol = faderArea.removeFromRight (30);
+    fader.setBounds (faderArea);
+    meterArea = meterCol.withTrimmedBottom (18).withTrimmedTop (6);
+}
+
+void MixerStrip::paint (juce::Graphics& g)
+{
+    g.setColour (theme::panel);
+    g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 6.0f);
+    const auto col = engine.tracks[(size_t) idx].colour.load();
+    g.setColour (col == 0 ? juce::Colour (0xff9a9a9a) : juce::Colour (col));
+    g.fillRoundedRectangle (4.0f, 3.0f, (float) getWidth() - 8.0f, (float) bandH, 3.0f);
+    g.setColour (theme::line);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 6.0f, 1.0f);
+    // oculta rotulos de insertos si el plugin esta en bypass
+    for (int k = 0; k < insertBtns.size(); ++k)
+        if (engine.tracks[(size_t) idx].insertBypass[insertSlots[k]].load())
+        {
+            g.setColour (juce::Colour (0x66ffffff));
+            g.fillRect (insertBtns[k]->getBounds());
+        }
+    drawMeters (g, meterArea, dispL, dispR);
+}
+
+void MixerStrip::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.y > bandH + 4)
+        return;
+    auto cur = engine.tracks[(size_t) idx].colour.load();
+    auto p = std::make_unique<Picker> (cur == 0 ? theme::wave : juce::Colour (cur));
+    juce::Component::SafePointer<MixerStrip> sp (this);
+    p->cb = [sp] (juce::Colour col)
+    {
+        if (sp == nullptr) return;
+        sp->engine.tracks[(size_t) sp->idx].colour = col.getARGB();
+        if (sp->onTrackChanged) sp->onTrackChanged (sp->idx);
+        sp->repaint();
+    };
+    juce::CallOutBox::launchAsynchronously (std::move (p), localAreaToGlobal (juce::Rectangle<int> (0, 0, getWidth(), bandH + 4)), nullptr);
+}
+
+//------------------------------------------------------------------------------
+MasterStrip::MasterStrip (Engine& e) : engine (e)
+{
+    title.setText ("Master", juce::dontSendNotification);
+    title.setFont (juce::Font (juce::FontOptions (16.0f, juce::Font::bold)));
+    title.setJustificationType (juce::Justification::centred);
+    target.setJustificationType (juce::Justification::centred);
+    target.setColour (juce::Label::textColourId, theme::muted);
+
+    onBtn.setClickingTogglesState (true);
+    onBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff222222));
+    onBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    onBtn.setTooltip ("Filtro de graves + compresor suave + limitador");
+    onBtn.onClick = [this] { engine.masterOn = onBtn.getToggleState(); };
+    autoBtn.onClick = [this] { if (onAutoMix) onAutoMix(); };
+
+    styleFader (fader, -60.0, 6.0);
+    fader.setSkewFactorFromMidPoint (-18.0);
+    fader.onValueChange = [this] { engine.masterFaderDb = (float) fader.getValue(); };
+
+    for (juce::Component* c : { (juce::Component*) &title, (juce::Component*) &target, (juce::Component*) &onBtn,
+                                (juce::Component*) &autoBtn, (juce::Component*) &fader })
+        addAndMakeVisible (c);
+    refresh();
+}
+
+void MasterStrip::refresh()
+{
+    if (! fader.isMouseButtonDown()) fader.setValue (engine.masterFaderDb.load(), juce::dontSendNotification);
+    onBtn.setToggleState (engine.masterOn.load(), juce::dontSendNotification);
+    target.setText (engine.masterOn.load() ? "Objetivo " + juce::String ((int) engine.masterTarget.load()) + " LUFS" : juce::String ("Master apagado"),
+                    juce::dontSendNotification);
+    dispL = juce::jmax (engine.masterMeterL.exchange (0.0f), dispL * 0.86f);
+    dispR = juce::jmax (engine.masterMeterR.exchange (0.0f), dispR * 0.86f);
+    repaint (meterArea.expanded (6, 2));
+}
+
+void MasterStrip::resized()
+{
+    auto r = getLocalBounds().reduced (6, 0);
+    r.removeFromTop (MixerStrip::bandH);
+    title.setBounds (r.removeFromTop (MixerStrip::nameH));
+    r.removeFromTop (MixerStrip::instH);
+    auto top = r.removeFromTop (MixerStrip::rowH * MixerStrip::maxRows);
+    onBtn.setBounds (top.removeFromTop (28).reduced (0, 2));
+    autoBtn.setBounds (top.removeFromTop (28).reduced (0, 2));
+    target.setBounds (top.removeFromTop (22));
+    r.removeFromTop (84 + 28);                       // alinea el fader con los de los canales
+    r.removeFromBottom (4);
+    auto faderArea = r.reduced (0, 4);
+    auto meterCol = faderArea.removeFromRight (30);
+    fader.setBounds (faderArea);
+    meterArea = meterCol.withTrimmedBottom (18).withTrimmedTop (6);
+}
+
+void MasterStrip::paint (juce::Graphics& g)
+{
+    g.setColour (theme::panelDk);
+    g.fillRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 6.0f);
+    g.setColour (theme::strong);
+    g.fillRoundedRectangle (4.0f, 3.0f, (float) getWidth() - 8.0f, (float) MixerStrip::bandH, 3.0f);
+    g.setColour (theme::line);
+    g.drawRoundedRectangle (getLocalBounds().toFloat().reduced (2.0f), 6.0f, 1.0f);
+    drawMeters (g, meterArea, dispL, dispR);
+}
+
+//------------------------------------------------------------------------------
+MixerPanel::MixerPanel (Engine& e) : engine (e), master (e)
+{
+    viewport.setViewedComponent (&content, false);
+    viewport.setScrollBarsShown (true, true);
+    addAndMakeVisible (viewport);
+    addAndMakeVisible (master);
+    master.onAutoMix = [this] { if (onAutoMix) onAutoMix(); };
+    rebuild();
+    startTimerHz (30);
+}
+
+void MixerPanel::rebuild()
+{
+    strips.clear();
+    const int n = engine.getNumTracks();
+    for (int i = 0; i < n; ++i)
+    {
+        auto* s = strips.add (new MixerStrip (engine, i));
+        s->onTrackChanged  = [this] (int t) { if (onTrackChanged) onTrackChanged (t); };
+        s->onAddFx         = [this] (int t, juce::Component* a) { if (onAddFx) onAddFx (t, a); };
+        s->onOpenInsert    = [this] (int t, int sl) { if (onOpenInsert) onOpenInsert (t, sl); };
+        s->onRemoveInsert  = [this] (int t, int sl) { if (onRemoveInsert) onRemoveInsert (t, sl); };
+        s->onOpenInstrument = [this] (int t) { if (onOpenInstrument) onOpenInstrument (t); };
+        s->onOpenRoll      = [this] (int t) { if (onOpenRoll) onOpenRoll (t); };
+        content.addAndMakeVisible (s);
+    }
+    builtCount = n;
+    resized();
+}
+
+void MixerPanel::timerCallback()
+{
+    if (! isShowing())
+        return;
+    if (engine.getNumTracks() != builtCount)
+        rebuild();
+    for (auto* s : strips) s->refresh();
+    master.refresh();
+}
+
+void MixerPanel::resized()
+{
+    auto r = getLocalBounds().reduced (4);
+    const int masterW = 140;
+    master.setBounds (r.removeFromRight (masterW));
+    r.removeFromRight (4);
+    viewport.setBounds (r);
+
+    const int minH = MixerStrip::bandH + MixerStrip::nameH + MixerStrip::instH + MixerStrip::rowH * MixerStrip::maxRows + 84 + 28 + 200;
+    const int h = juce::jmax (minH, viewport.getMaximumVisibleHeight());
+    int x = 0;
+    for (auto* s : strips)
+    {
+        s->setBounds (x, 0, MixerStrip::stripW, h);
+        x += MixerStrip::stripW;
+    }
+    content.setSize (juce::jmax (x, viewport.getMaximumVisibleWidth()), h);
+}
+
+//==============================================================================
 // Mezcla / master automaticos
 namespace
 {
@@ -1548,7 +1949,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixBtn, &delBtn, &silBtn, &undoBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &mixBtn, &delBtn, &silBtn, &undoBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -1562,6 +1963,7 @@ MainComponent::MainComponent()
     pluginBtn.onClick = [this] { scanPlugins(); };
     songBtn.onClick   = [this] { openSongPanel(); };
     midiBtn.onClick   = [this] { showMidiMenu(); };
+    mixerBtn.onClick  = [this] { openMixer(); };
     mixBtn.onClick    = [this] { showMixMenu(); };
     saveBtn.onClick   = [this] { saveProject(); };
     openBtn.onClick   = [this] { openProject(); };
@@ -1683,6 +2085,7 @@ MainComponent::~MainComponent()
     rollWin.reset();
     songWin.reset();
     autoMixer.reset();
+    mixerWin.reset();
     pluginWindows.clear();
 }
 
@@ -1738,6 +2141,84 @@ void MainComponent::openEditor (int track, int slot)
         juce::MessageManager::callAsync ([this, closing] { pluginWindows.removeObject (closing); });
     });
     pluginWindows.add (w);
+}
+
+void MainComponent::openInstrumentWindow (int track)
+{
+    auto* ip = engine.getInstrument (track);
+    if (ip == nullptr)
+        return;
+    for (auto* w : pluginWindows)
+        if (w->plugin == ip) { w->toFront (true); return; }
+    pluginWindows.add (new PluginWindow (*ip, engine.tracks[(size_t) track].name + " - " + ip->getName(),
+                                         [this] (PluginWindow* closing)
+    {
+        juce::MessageManager::callAsync ([this, closing] { pluginWindows.removeObject (closing); });
+    }));
+}
+
+// Elige un efecto VST3 y lo pone en el primer hueco libre de la pista
+void MainComponent::pickEffect (int track, juce::Component* anchor)
+{
+    auto types = engine.knownPlugins.getTypes();
+    juce::Array<juce::PluginDescription> fx;
+    for (auto& d : types)
+        if (! d.isInstrument)
+            fx.add (d);
+
+    if (fx.isEmpty())
+    {
+        setStatus (U ("No hay plugins en la lista. Pulsa \"Plugins VST3\" para buscarlos."));
+        return;
+    }
+    int freeSlot = -1;
+    for (int s = 0; s < Track::maxInserts && freeSlot < 0; ++s)
+        if (engine.getInsert (track, s) == nullptr) freeSlot = s;
+    if (freeSlot < 0)
+    {
+        setStatus (U ("Este canal ya tiene el m\xc3\xa1ximo de plugins."));
+        return;
+    }
+
+    juce::PopupMenu menu;
+    for (int k = 0; k < fx.size() && k < 900; ++k)
+        menu.addItem (1 + k, fx[k].name + "  (" + fx[k].manufacturerName + ")");
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (anchor), [this, track, fx, freeSlot] (int r)
+    {
+        if (r <= 0 || r > fx.size()) return;
+        const auto& d = fx[r - 1];
+        setStatus ("Cargando " + d.name + "...");
+        const auto err = engine.setInsert (track, freeSlot, d);
+        if (err.isNotEmpty()) { setStatus ("No pude cargar el plugin: " + err); return; }
+        if (track < strips.size()) strips[track]->syncFromTrack();
+        setStatus (d.name + " cargado en " + engine.tracks[(size_t) track].name + ".");
+        openEditor (track, freeSlot);
+    });
+}
+
+void MainComponent::openMixer()
+{
+    if (mixerWin == nullptr)
+    {
+        mixerWin = std::make_unique<MixerWindow>();
+        mixerWin->init (engine);
+        auto* p = mixerWin->panel;
+        p->onTrackChanged   = [this] (int t) { if (t < strips.size()) strips[t]->syncFromTrack(); };
+        p->onAddFx          = [this] (int t, juce::Component* a) { pickEffect (t, a); };
+        p->onOpenInsert     = [this] (int t, int s) { openEditor (t, s); };
+        p->onRemoveInsert   = [this] (int t, int s)
+        {
+            closeWindowsFor (engine.getInsert (t, s));
+            engine.removeInsert (t, s);
+            if (t < strips.size()) strips[t]->syncFromTrack();
+            setStatus (U ("Plugin quitado."));
+        };
+        p->onOpenInstrument = [this] (int t) { openInstrumentWindow (t); };
+        p->onOpenRoll       = [this] (int t) { openRoll (t); };
+        p->onAutoMix        = [this] { startAutoMix (true, true, -14.0, false); };
+    }
+    mixerWin->setVisible (true);
+    mixerWin->toFront (true);
 }
 
 void MainComponent::openSongPanel()
@@ -1929,9 +2410,9 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
     if (auto* inst = engine.getInstrument (track))
     {
         juce::PopupMenu im;
-        im.addItem (501, U ("Abrir ventana del instrumento"));
-        im.addItem (502, "Abrir piano roll");
-        im.addItem (503, "Quitar instrumento");
+        im.addItem (9001, U ("Abrir ventana del instrumento"));
+        im.addItem (9002, "Abrir piano roll");
+        im.addItem (9003, "Quitar instrumento");
         menu.addSubMenu ("Instrumento: " + inst->getName(), im);
         menu.addSeparator();
     }
@@ -1962,22 +2443,9 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
     {
         if (r == 0) return;
         if (r == 1) { scanPlugins(); return; }
-        if (r == 501)
-        {
-            if (auto* ip = engine.getInstrument (track))
-            {
-                for (auto* w : pluginWindows)
-                    if (w->plugin == ip) { w->toFront (true); return; }
-                pluginWindows.add (new PluginWindow (*ip, engine.tracks[(size_t) track].name + " - " + ip->getName(),
-                                                     [this] (PluginWindow* closing)
-                {
-                    juce::MessageManager::callAsync ([this, closing] { pluginWindows.removeObject (closing); });
-                }));
-            }
-            return;
-        }
-        if (r == 502) { openRoll (track); return; }
-        if (r == 503)
+        if (r == 9001) { openInstrumentWindow (track); return; }
+        if (r == 9002) { openRoll (track); return; }
+        if (r == 9003)
         {
             if (rollWin != nullptr && rollWin->track == track) rollWin.reset();
             closeWindowsFor (engine.getInstrument (track));
@@ -2239,6 +2707,8 @@ void MainComponent::timerCallback()
         }
         spaceWasDown = down;
     }
+    if (++syncTick % 6 == 0)                 // el mixer puede haber cambiado nombres, colores o controles
+        for (auto* s : strips) s->syncFromTrack();
     updateKeyboard();
     if (wasRecording && ! engine.isRecording())
         engine.closeOpenNotes();
@@ -2326,6 +2796,7 @@ void MainComponent::resized()
     row.removeFromLeft (10);
     metroBtn.setBounds (row.removeFromLeft (100).reduced (2));
     midiBtn.setBounds  (row.removeFromLeft (70).reduced (2));
+    mixerBtn.setBounds (row.removeFromLeft (80).reduced (2));
 
     auto row2 = top.removeFromTop (36);
     audioBtn.setBounds  (row2.removeFromLeft (80).reduced (2));

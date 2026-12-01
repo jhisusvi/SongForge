@@ -238,9 +238,10 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
             {
                 const juce::ScopedTryLock fl (t.fxLock);
                 if (fl.isLocked())
-                    for (auto& p : t.inserts)
+                    for (int si = 0; si < Track::maxInserts; ++si)
                     {
-                        if (p == nullptr || p->isSuspended())
+                        auto& p = t.inserts[si];
+                        if (p == nullptr || p->isSuspended() || t.insertBypass[si].load())
                             continue;
                         const int chans = juce::jlimit (2, fxBuf.getNumChannels(),
                                                         juce::jmax (p->getTotalNumInputChannels(), p->getTotalNumOutputChannels()));
@@ -286,17 +287,45 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
                 t.verb.processStereo (l, r, m);
             }
 
+            float pl = 0.0f, pr = 0.0f;
             for (int i = 0; i < m; ++i)
             {
+                pl = juce::jmax (pl, std::abs (l[i]));
+                pr = juce::jmax (pr, std::abs (r[i]));
                 outL[done + i] += l[i];
                 outR[done + i] += r[i];
             }
+            if (pl > t.meterL.load()) t.meterL = pl;
+            if (pr > t.meterR.load()) t.meterR = pr;
         }
         done += m;
     }
 
-    if (useMaster && masterOn.load())
-        applyMaster (outL, outR, n, doPanic);
+    if (useMaster)
+    {
+        if (masterOn.load())
+            applyMaster (outL, outR, n, doPanic);
+
+        const float g = juce::Decibels::decibelsToGain (masterFaderDb.load(), -80.0f);
+        if (g != 1.0f || lastFaderGain != 1.0f)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float gi = lastFaderGain + (g - lastFaderGain) * (float) (i + 1) / (float) n;
+                outL[i] *= gi;
+                outR[i] *= gi;
+            }
+            lastFaderGain = g;
+        }
+        float pl = 0.0f, pr = 0.0f;
+        for (int i = 0; i < n; ++i)
+        {
+            pl = juce::jmax (pl, std::abs (outL[i]));
+            pr = juce::jmax (pr, std::abs (outR[i]));
+        }
+        if (pl > masterMeterL.load()) masterMeterL = pl;
+        if (pr > masterMeterR.load()) masterMeterR = pr;
+    }
 }
 
 void Engine::prepareMaster()
@@ -627,6 +656,7 @@ bool Engine::saveProject (const juce::File& file)
     root->setProperty ("masterOn", masterOn.load());
     root->setProperty ("masterMakeupDb", (double) masterMakeupDb.load());
     root->setProperty ("masterTarget", (double) masterTarget.load());
+    root->setProperty ("masterFaderDb", (double) masterFaderDb.load());
 
     juce::Array<juce::var> arr;
     for (int i = 0; i < activeTracks.load(); ++i)
@@ -669,6 +699,7 @@ bool Engine::saveProject (const juce::File& file)
                     p->getStateInformation (mb);
                     fo->setProperty ("state", mb.toBase64Encoding());
                     fo->setProperty ("slot", s);
+                    fo->setProperty ("bypass", t.insertBypass[s].load());
                     fxArr.add (juce::var (fo));
                 }
             o->setProperty ("inserts", fxArr);
@@ -701,6 +732,7 @@ bool Engine::loadProject (const juce::File& file)
     masterOn = (bool) v.getProperty ("masterOn", false);
     masterMakeupDb = (float) (double) v.getProperty ("masterMakeupDb", 0.0);
     masterTarget = (float) (double) v.getProperty ("masterTarget", -14.0);
+    masterFaderDb = (float) (double) v.getProperty ("masterFaderDb", 0.0);
 
     clearInserts();
     for (int i = 0; i < maxTracks; ++i)
@@ -761,7 +793,9 @@ bool Engine::loadProject (const juce::File& file)
                         {
                             juce::MemoryBlock mb;
                             mb.fromBase64Encoding (fv.getProperty ("state", {}).toString());
-                            setInsert (i, juce::jlimit (0, Track::maxInserts - 1, (int) fv.getProperty ("slot", 0)), d, &mb);
+                            const int slotIdx = juce::jlimit (0, Track::maxInserts - 1, (int) fv.getProperty ("slot", 0));
+                            setInsert (i, slotIdx, d, &mb);
+                            tracks[(size_t) i].insertBypass[slotIdx] = (bool) fv.getProperty ("bypass", false);
                         }
                 }
             clearTrack (i);
@@ -873,6 +907,7 @@ void Engine::removeInsert (int track, int slot)
         const juce::ScopedLock sl (t.fxLock);
         old = std::move (t.inserts[slot]);
     }
+    t.insertBypass[slot] = false;
 }
 
 void Engine::clearInserts()

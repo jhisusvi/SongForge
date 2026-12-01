@@ -27,9 +27,11 @@ struct Track
     std::atomic<float> pan    { 0.0f };     // -1 (izq) .. +1 (der)
     std::atomic<juce::uint32> colour { 0 }; // 0 = color por defecto
     std::atomic<bool>  armed  { false };    // lista para grabar
-    static constexpr int maxInserts = 3;
+    static constexpr int maxInserts = 8;
     std::unique_ptr<juce::AudioPluginInstance> inserts[maxInserts];   // plugins VST3 de efecto
     juce::CriticalSection fxLock;
+    std::atomic<bool> insertBypass[maxInserts];
+    std::atomic<float> meterL { 0.0f }, meterR { 0.0f };   // pico desde la ultima lectura (la interfaz lo pone a 0)
     // Pista de instrumento (plugin VST3 + notas MIDI)
     std::atomic<bool> isInstrument { false };
     std::unique_ptr<juce::AudioPluginInstance> instrument;
@@ -38,7 +40,7 @@ struct Track
     mutable juce::CriticalSection noteLock;
     juce::MidiMessageCollector live;                 // notas tocadas con el teclado
     double openStart[128];                           // notas que se estan grabando (beats), -1 = ninguna
-    Track() { for (auto& x : openStart) x = -1.0; }
+    Track() { for (auto& x : openStart) x = -1.0; for (auto& b : insertBypass) b = false; }
     juce::Reverb verb;
     float lastWet = -1.0f;
     juce::AudioBuffer<float> undoClip;      // copia previa a la ultima edicion (deshacer audio)
@@ -118,6 +120,8 @@ public:
     std::atomic<bool>  masterOn { false };
     std::atomic<float> masterMakeupDb { 0.0f };
     std::atomic<float> masterTarget { -14.0f };      // LUFS objetivo
+    std::atomic<float> masterFaderDb { 0.0f };       // fader del master (siempre activo)
+    std::atomic<float> masterMeterL { 0.0f }, masterMeterR { 0.0f };
     std::atomic<int>   forceSolo { -1 };             // solo para analisis offline
     // Renderiza el proyecto sin tiempo real. soloTrack<0: todo. sink devuelve false para cancelar.
     void renderOffline (int soloTrack, bool withMaster, const std::function<bool (const float*, const float*, int)>& sink);
@@ -147,6 +151,7 @@ private:
                                                   juce::dsp::Compressor<float>, juce::dsp::Gain<float>, juce::dsp::Limiter<float>>;
     MasterChain masterChain;
     float lastMakeup = 1000.0f;
+    float lastFaderGain = 1.0f;
     void renderInstrument (Track& t, float* l, float* r, int m, juce::int64 base, bool running, bool doPanic);
     std::unique_ptr<juce::AudioPluginInstance> createPrepared (const juce::PluginDescription&, const juce::MemoryBlock*, juce::String& err);
     juce::CriticalSection renderLock;

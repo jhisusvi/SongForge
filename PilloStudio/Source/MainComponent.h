@@ -145,6 +145,104 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoRoll)
 };
 
+// ---------------------------------------------------------------- Mixer
+// Un canal del mixer: mismo nombre y color que en la playlist, insertos de plugins (+), pan, reverb, R/M/S, fader y medidor.
+class MixerStrip : public juce::Component
+{
+public:
+    MixerStrip (Engine& e, int index);
+    void refresh();                         // lee el estado del motor (nombre, color, controles, insertos, medidor)
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+    static constexpr int stripW = 128, bandH = 10, nameH = 26, instH = 30, rowH = 24, maxRows = 9;
+
+    std::function<void (int track)> onTrackChanged;                 // nombre o color cambiado aqui
+    std::function<void (int track, juce::Component*)> onAddFx;
+    std::function<void (int track, int slot)> onOpenInsert, onRemoveInsert;
+    std::function<void (int track)> onOpenInstrument, onOpenRoll;
+
+private:
+    Engine& engine;
+    int idx;
+    juce::Label nameLabel, panLabel, revLabel, instLabel;
+    juce::Slider panKnob, revKnob, fader;
+    juce::TextButton armBtn { "R" }, muteBtn { "M" }, soloBtn { "S" }, addFxBtn { "+" }, instBtn, rollBtn { "PR" };
+    juce::OwnedArray<juce::TextButton> insertBtns, bypassBtns, removeBtns;
+    juce::Array<int> insertSlots;
+    juce::String signature;
+    float dispL = 0.0f, dispR = 0.0f;
+    juce::Rectangle<int> meterArea;
+
+    void rebuildInserts();
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MixerStrip)
+};
+
+class MasterStrip : public juce::Component
+{
+public:
+    explicit MasterStrip (Engine& e);
+    void refresh();
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    std::function<void()> onAutoMix;
+
+private:
+    Engine& engine;
+    juce::Slider fader;
+    juce::TextButton onBtn { "Master ON" }, autoBtn { "Auto mezcla" };
+    juce::Label title, target;
+    float dispL = 0.0f, dispR = 0.0f;
+    juce::Rectangle<int> meterArea;
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MasterStrip)
+};
+
+class MixerPanel : public juce::Component, private juce::Timer
+{
+public:
+    explicit MixerPanel (Engine& e);
+    ~MixerPanel() override { stopTimer(); }
+    void resized() override;
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xffdedede)); }
+
+    std::function<void (int track)> onTrackChanged;
+    std::function<void (int track, juce::Component*)> onAddFx;
+    std::function<void (int track, int slot)> onOpenInsert, onRemoveInsert;
+    std::function<void (int track)> onOpenInstrument, onOpenRoll;
+    std::function<void()> onAutoMix;
+
+private:
+    void timerCallback() override;
+    void rebuild();
+
+    Engine& engine;
+    juce::Viewport viewport;
+    juce::Component content;
+    juce::OwnedArray<MixerStrip> strips;
+    MasterStrip master;
+    int builtCount = -1;
+};
+
+class MixerWindow : public juce::DocumentWindow
+{
+public:
+    MixerWindow() : juce::DocumentWindow ("Mixer", juce::Colour (0xffe8e8e8), juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton) {}
+    void init (Engine& e)
+    {
+        panel = new MixerPanel (e);
+        setUsingNativeTitleBar (true);
+        setContentOwned (panel, true);
+        setResizable (true, false);
+        setResizeLimits (420, 560, 3000, 1600);
+        centreWithSize (1100, 700);
+        setVisible (true);
+    }
+    void closeButtonPressed() override { setVisible (false); }
+    MixerPanel* panel = nullptr;
+};
+
 // Mezcla y master automaticos (analiza cada pista offline, equilibra y calibra el master a un LUFS objetivo)
 class AutoMixer : public juce::Thread
 {
@@ -306,6 +404,9 @@ private:
     void exportMidi();
     void showMidiMenu();
     void showMixMenu();
+    void openMixer();
+    void pickEffect (int track, juce::Component* anchor);
+    void openInstrumentWindow (int track);
     bool startAutoMix (bool mix, bool master, double target, bool fromChat);
     void importAudioAsTrack (const juce::File& f);
     void toggleRecord();
@@ -334,6 +435,7 @@ private:
     void updateKeyboard();
     bool appFocused() const;
     bool spaceWasDown = false, wasRecording = false;
+    int syncTick = 0;
     bool keyHeld[16] = {};
     int keyTrack[16] = {}, keyPitch[16] = {};
     int octaveShift = 0;
@@ -351,7 +453,7 @@ private:
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
     juce::TextButton metroBtn { "Metronomo" };
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
-    juce::TextButton midiBtn { "MIDI" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
+    juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
     juce::Label timeLabel, bpmCaption, bpmLabel, statusLabel, inLabel;
     juce::Slider inGainSlider;
@@ -366,6 +468,7 @@ private:
     std::unique_ptr<PluginScanner> scanner;
     std::unique_ptr<PianoRollWindow> rollWin;
     std::unique_ptr<AutoMixer> autoMixer;
+    std::unique_ptr<MixerWindow> mixerWin;
     SongClient songClient;
     std::unique_ptr<SongWindow> songWin;
 
