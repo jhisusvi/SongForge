@@ -20,12 +20,14 @@ public:
     std::function<void (int track, double deltaSeconds)> onShift;
     std::function<void (int)> onImport;
     std::function<void (int track, juce::Component* anchor)> onFx;
+    std::function<void (int track)> onOpenRoll;
 
     void paint (juce::Graphics&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
     void mouseUp (const juce::MouseEvent&) override;
+    void mouseDoubleClick (const juce::MouseEvent&) override;
 
 private:
     double xToSeconds (int x) const;
@@ -76,6 +78,76 @@ public:
     juce::AudioPluginInstance* plugin;
 private:
     std::function<void (PluginWindow*)> onClose;
+};
+
+// Piano roll: dibuja notas con el raton. Clic = nota nueva (arrastra para alargarla), arrastrar nota = mover,
+// borde derecho = cambiar duracion, clic derecho = borrar, Ctrl+Z = deshacer, Supr = borrar nota elegida.
+class PianoRoll : public juce::Component, private juce::Timer, private juce::ScrollBar::Listener
+{
+public:
+    PianoRoll (Engine& e, int trackIndex);
+    ~PianoRoll() override;
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    bool keyPressed (const juce::KeyPress&) override;
+
+private:
+    enum class Mode { none, move, resize, keyAudition, seek };
+
+    static constexpr int keyW = 56, rulerH = 24, rowH = 16, barH = 14;
+
+    void timerCallback() override;
+    void scrollBarMoved (juce::ScrollBar*, double newRangeStart) override;
+    void updateBars();
+    void clampScroll();
+    void pushUndo();
+    void commit();
+    double totalBeats() const;
+    double beatToX (double b) const { return keyW + b * beatW - scrollX; }
+    double xToBeat (double x) const { return (x - keyW + scrollX) / beatW; }
+    int pitchToY (int p) const { return rulerH + (127 - p) * rowH - (int) scrollY; }
+    int yToPitch (int y) const { return juce::jlimit (0, 127, 127 - (int) std::floor ((double) (y - rulerH + scrollY) / rowH)); }
+    juce::Rectangle<float> noteRect (const Note& n) const;
+    int hitTest (juce::Point<int> p) const;
+    static double snap (double b) { return std::floor (b * 4.0 + 0.5) / 4.0; }
+
+    Engine& engine;
+    int track;
+    std::vector<Note> notes;
+    std::vector<std::vector<Note>> undoStack;
+    int version = -1, selected = -1, auditioned = -1;
+    Mode mode = Mode::none;
+    double grabOffset = 0.0, lastLen = 1.0, beatW = 48.0, scrollX = 0.0, scrollY = 0.0;
+    bool firstLayout = true;
+    juce::ScrollBar hBar { false }, vBar { true };
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PianoRoll)
+};
+
+class PianoRollWindow : public juce::DocumentWindow
+{
+public:
+    PianoRollWindow (Engine& e, int trackIndex, const juce::String& title, std::function<void (PianoRollWindow*)> onCloseFn)
+        : juce::DocumentWindow (title, juce::Colour (0xffe8e8e8), juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton),
+          track (trackIndex), onClose (std::move (onCloseFn))
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (new PianoRoll (e, trackIndex), true);
+        setResizable (true, false);
+        setResizeLimits (520, 320, 3000, 2000);
+        centreWithSize (1000, 560);
+        setVisible (true);
+    }
+    void closeButtonPressed() override { if (onClose) onClose (this); }
+    int track;
+private:
+    std::function<void (PianoRollWindow*)> onClose;
 };
 
 // Busca plugins VST3 en segundo plano
@@ -182,7 +254,15 @@ private:
     void openEditor (int track, int slot);
     void closeWindowsFor (juce::AudioPluginInstance* p);
     void scanPlugins();
-    bool spaceWasDown = false;
+    void addInstrumentTrack();
+    void openRoll (int track);
+    void updateKeyboard();
+    bool appFocused() const;
+    bool spaceWasDown = false, wasRecording = false;
+    bool keyHeld[16] = {};
+    int keyTrack[16] = {}, keyPitch[16] = {};
+    int octaveShift = 0;
+    bool zDown = false, xDown = false;
     void setStatus (const juce::String& s) { statusLabel.setText (s, juce::dontSendNotification); }
     double viewSeconds() const;
     bool selectionRange (juce::int64& a, juce::int64& b) const;
@@ -204,11 +284,12 @@ private:
     TimeRuler ruler { engine };
     juce::Viewport viewport;
     TrackArea content;
-    juce::TextButton addTrackBtn { "+ Agregar canal" };
+    juce::TextButton addTrackBtn { "+ Agregar canal" }, addInstBtn { "+ Agregar instrumento" };
     JhiviBubble bubble;
     ChatPanel chat;
     juce::OwnedArray<PluginWindow> pluginWindows;   // se destruyen antes que el motor
     std::unique_ptr<PluginScanner> scanner;
+    std::unique_ptr<PianoRollWindow> rollWin;
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> meterArea;

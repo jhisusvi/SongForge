@@ -14,6 +14,8 @@ Engine::~Engine()
     dm.removeAudioCallback (this);
     dm.closeAudioDevice();
     clearInserts();
+    for (int i = 0; i < maxTracks; ++i)
+        removeInstrument (i);
 }
 
 juce::String Engine::init()
@@ -33,6 +35,15 @@ void Engine::audioDeviceAboutToStart (juce::AudioIODevice* device)
         t.verb.setSampleRate (sampleRate);
         t.verb.reset();
         t.lastWet = -1.0f;
+        t.live.reset (sampleRate);
+        {
+            const juce::ScopedLock il (t.instLock);
+            if (t.instrument != nullptr)
+            {
+                t.instrument->setRateAndBufferSizeDetails (sampleRate, scratch.getNumSamples());
+                t.instrument->prepareToPlay (sampleRate, scratch.getNumSamples());
+            }
+        }
         const juce::ScopedLock sl (t.fxLock);
         for (auto& p : t.inserts)
             if (p != nullptr)
@@ -48,7 +59,15 @@ double Engine::getLongestSeconds() const
     int longest = 0;
     for (auto& t : tracks)
         longest = juce::jmax (longest, t.length.load());
-    return (double) longest / sampleRate;
+    double secs = (double) longest / sampleRate;
+    for (auto& t : tracks)
+        if (t.isInstrument.load())
+        {
+            const juce::ScopedLock sl (t.noteLock);
+            for (auto& n : t.notes)
+                secs = juce::jmax (secs, (n.start + n.len) * 60.0 / juce::jmax (30.0, bpm.load()));
+        }
+    return secs;
 }
 
 bool Engine::startRecording()
@@ -64,7 +83,7 @@ bool Engine::startRecording()
 
     for (auto& t : tracks)
     {
-        if (! t.armed.load())
+        if (! t.armed.load() || t.isInstrument.load())
             continue;
         const juce::ScopedLock sl (t.lock);
         if (t.clip.getNumChannels() != 2 || t.clip.getNumSamples() < needed)
@@ -149,9 +168,22 @@ void Engine::restoreSnapshot (const Snapshot& s)
 }
 
 // Suma todas las pistas (con volumen, mute y reverb) en outL/outR (ya puestos a cero).
-void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
+// running=false: el transporte esta parado; solo suenan los instrumentos (teclado en vivo).
+void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool running, bool blocking)
 {
+    if (blocking)
+        renderLock.enter();
+    else if (! renderLock.tryEnter())
+        return;
+    struct Releaser { juce::CriticalSection& c; ~Releaser() { c.exit(); } } releaser { renderLock };
+
     juce::ScopedNoDenormals noDenormals;
+    const bool doPanic = panic.exchange (false);
+
+    bool anySolo = false;
+    for (auto& t : tracks)
+        anySolo = anySolo || t.solo.load();
+
     int done = 0;
     while (done < n)
     {
@@ -159,37 +191,38 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
         float* l = scratch.getWritePointer (0);
         float* r = scratch.getWritePointer (1);
 
-        bool anySolo = false;
-        for (auto& t : tracks)
-            anySolo = anySolo || t.solo.load();
-
         for (auto& t : tracks)
         {
             if (anySolo && ! t.solo.load())
                 continue;
 
-            const juce::ScopedTryLock sl (t.lock);
-            if (! sl.isLocked())
-                continue;
-
-            const int len = t.length.load();
-            if (len <= 0 || t.clip.getNumChannels() < 2)
-                continue;
-
-            const float gain = t.mute.load() ? 0.0f : juce::Decibels::decibelsToGain (t.gainDb.load());
-            const float pn = juce::jlimit (-1.0f, 1.0f, t.pan.load());
-            const float gl = pn > 0.0f ? 1.0f - pn : 1.0f;
-            const float gr = pn < 0.0f ? 1.0f + pn : 1.0f;
-            const float* c0 = t.clip.getReadPointer (0);
-            const float* c1 = t.clip.getReadPointer (1);
             const juce::int64 base = start + done;
 
-            for (int i = 0; i < m; ++i)
+            if (t.isInstrument.load())
             {
-                const juce::int64 idx = base + i;
-                const bool inside = idx >= 0 && idx < len;
-                l[i] = inside ? c0[idx] : 0.0f;
-                r[i] = inside ? c1[idx] : 0.0f;
+                renderInstrument (t, l, r, m, base, running, doPanic && done == 0);
+            }
+            else
+            {
+                if (! running)
+                    continue;
+                const juce::ScopedTryLock sl (t.lock);
+                if (! sl.isLocked())
+                    continue;
+
+                const int len = t.length.load();
+                if (len <= 0 || t.clip.getNumChannels() < 2)
+                    continue;
+
+                const float* c0 = t.clip.getReadPointer (0);
+                const float* c1 = t.clip.getReadPointer (1);
+                for (int i = 0; i < m; ++i)
+                {
+                    const juce::int64 idx = base + i;
+                    const bool inside = idx >= 0 && idx < len;
+                    l[i] = inside ? c0[idx] : 0.0f;
+                    r[i] = inside ? c1[idx] : 0.0f;
+                }
             }
 
             // efectos VST3 (antes del fader)
@@ -217,6 +250,10 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
                     }
             }
 
+            const float gain = t.mute.load() ? 0.0f : juce::Decibels::decibelsToGain (t.gainDb.load());
+            const float pn = juce::jlimit (-1.0f, 1.0f, t.pan.load());
+            const float gl = pn > 0.0f ? 1.0f - pn : 1.0f;
+            const float gr = pn < 0.0f ? 1.0f + pn : 1.0f;
             for (int i = 0; i < m; ++i)
             {
                 l[i] *= gain * gl;
@@ -248,6 +285,57 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start)
         }
         done += m;
     }
+}
+
+// Genera el audio de una pista de instrumento: notas del piano roll (si suena el transporte) + teclado en vivo.
+void Engine::renderInstrument (Track& t, float* l, float* r, int m, juce::int64 base, bool running, bool doPanic)
+{
+    juce::FloatVectorOperations::clear (l, m);
+    juce::FloatVectorOperations::clear (r, m);
+
+    const juce::ScopedTryLock il (t.instLock);
+    if (! il.isLocked() || t.instrument == nullptr || t.instrument->isSuspended())
+        return;
+    auto& p = *t.instrument;
+
+    juce::MidiBuffer midi;
+    if (doPanic)
+    {
+        midi.addEvent (juce::MidiMessage::allNotesOff (1), 0);
+        midi.addEvent (juce::MidiMessage::allSoundOff (1), 0);
+    }
+    t.live.removeNextBlockOfMessages (midi, m);
+
+    if (running)
+    {
+        const juce::ScopedTryLock nl (t.noteLock);
+        if (nl.isLocked())
+        {
+            const double secPerBeat = 60.0 / juce::jmax (30.0, bpm.load());
+            for (auto& n : t.notes)      // primero los finales, para que una nota pueda repetirse
+            {
+                const juce::int64 ne = (juce::int64) ((n.start + n.len) * secPerBeat * sampleRate);
+                if (ne >= base && ne < base + m)
+                    midi.addEvent (juce::MidiMessage::noteOff (1, n.pitch), (int) (ne - base));
+            }
+            for (auto& n : t.notes)
+            {
+                const juce::int64 ns = (juce::int64) (n.start * secPerBeat * sampleRate);
+                if (ns >= base && ns < base + m)
+                    midi.addEvent (juce::MidiMessage::noteOn (1, n.pitch, (juce::uint8) juce::jlimit (1, 127, n.vel)), (int) (ns - base));
+            }
+        }
+    }
+
+    const int chans = juce::jlimit (2, fxBuf.getNumChannels(),
+                                    juce::jmax (p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()));
+    for (int ch = 0; ch < chans; ++ch)
+        juce::FloatVectorOperations::clear (fxBuf.getWritePointer (ch), m);
+    juce::AudioBuffer<float> view (fxBuf.getArrayOfWritePointers(), chans, m);
+    p.processBlock (view, midi);
+
+    juce::FloatVectorOperations::copy (l, fxBuf.getReadPointer (0), m);
+    juce::FloatVectorOperations::copy (r, fxBuf.getReadPointer (p.getTotalNumOutputChannels() > 1 ? 1 : 0), m);
 }
 
 void Engine::addClick (float* outL, float* outR, int n, juce::int64 start)
@@ -287,17 +375,18 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
             blockPeak = juce::jmax (blockPeak, std::abs (in[0][i]) * inGain);
     inputPeak = juce::jmax (blockPeak, inputPeak.load() * 0.92f);
 
-    if (! playing.load() || numOut < 2 || out[0] == nullptr || out[1] == nullptr)
+    if (numOut < 2 || out[0] == nullptr || out[1] == nullptr)
         return;
 
+    const bool running = playing.load();
     const juce::int64 p = pos.load();
 
     // Grabacion: el microfono entra en las pistas armadas, alineado con la linea de tiempo
-    if (recording.load() && numIn > 0 && in[0] != nullptr)
+    if (running && recording.load() && numIn > 0 && in[0] != nullptr)
     {
         for (auto& t : tracks)
         {
-            if (! t.armed.load())
+            if (! t.armed.load() || t.isInstrument.load())
                 continue;
             const juce::ScopedTryLock sl (t.lock);
             if (! sl.isLocked())
@@ -320,7 +409,9 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
         }
     }
 
-    mixBlock (out[0], out[1], numSamples, p);
+    mixBlock (out[0], out[1], numSamples, p, running, false);
+    if (! running)
+        return;
     if (metronome.load())
         addClick (out[0], out[1], numSamples, p);
 
@@ -471,6 +562,24 @@ bool Engine::saveProject (const juce::File& file)
         o->setProperty ("mute", t.mute.load());
         o->setProperty ("reverb", (double) t.reverb.load());
         o->setProperty ("pan", (double) t.pan.load());
+        if (t.isInstrument.load() && t.instrument != nullptr)
+        {
+            auto* io = new juce::DynamicObject();
+            if (auto xml = t.instrument->getPluginDescription().createXml())
+                io->setProperty ("desc", xml->toString());
+            juce::MemoryBlock mb;
+            t.instrument->getStateInformation (mb);
+            io->setProperty ("state", mb.toBase64Encoding());
+            o->setProperty ("instrument", juce::var (io));
+            juce::Array<juce::var> na;
+            for (auto& nt : getNotes (i))
+            {
+                juce::Array<juce::var> one;
+                one.add (nt.start); one.add (nt.len); one.add (nt.pitch); one.add (nt.vel);
+                na.add (juce::var (one));
+            }
+            o->setProperty ("notes", na);
+        }
         {
             juce::Array<juce::var> fxArr;
             for (int s = 0; s < Track::maxInserts; ++s)
@@ -515,6 +624,11 @@ bool Engine::loadProject (const juce::File& file)
     inputGainDb = (float) (double) v.getProperty ("inputGainDb", 0.0);
 
     clearInserts();
+    for (int i = 0; i < maxTracks; ++i)
+    {
+        removeInstrument (i);
+        setNotes (i, {});
+    }
     if (auto* arr = v.getProperty ("tracks", {}).getArray())
     {
         const int count = juce::jlimit (1, maxTracks, arr->size());
@@ -535,6 +649,30 @@ bool Engine::loadProject (const juce::File& file)
             t.reverb = (float) (double) o.getProperty ("reverb", 0.0);
             t.pan    = (float) (double) o.getProperty ("pan", 0.0);
             t.colour = (juce::uint32) (juce::int64) o.getProperty ("colour", (juce::int64) 0);
+            if (o.getProperty ("instrument", {}).isObject())
+            {
+                const auto io = o.getProperty ("instrument", {});
+                juce::PluginDescription d;
+                if (auto xml = juce::XmlDocument::parse (io.getProperty ("desc", {}).toString()))
+                    if (d.loadFromXml (*xml))
+                    {
+                        juce::MemoryBlock mb;
+                        mb.fromBase64Encoding (io.getProperty ("state", {}).toString());
+                        setInstrument (i, d, &mb);
+                    }
+                std::vector<Note> nv;
+                if (auto* na = o.getProperty ("notes", {}).getArray())
+                    for (auto& e : *na)
+                        if (auto* q = e.getArray())
+                            if (q->size() >= 4)
+                            {
+                                Note nt;
+                                nt.start = (double) (*q)[0]; nt.len = (double) (*q)[1];
+                                nt.pitch = (int) (*q)[2];    nt.vel = (int) (*q)[3];
+                                nv.push_back (nt);
+                            }
+                setNotes (i, std::move (nv));
+            }
             if (auto* fxArr = o.getProperty ("inserts", {}).getArray())
                 for (auto& fv : *fxArr)
                 {
@@ -572,6 +710,7 @@ bool Engine::exportMix (const juce::File& file)
         return false;
 
     for (auto& t : tracks) { t.verb.reset(); t.lastWet = -1.0f; }
+    panic = true;
 
     juce::AudioBuffer<float> block (2, 8192);
     for (juce::int64 p = 0; p < total; p += block.getNumSamples())
@@ -631,18 +770,9 @@ juce::String Engine::setInsert (int track, int slot, const juce::PluginDescripti
         return "Posicion no valida";
 
     juce::String err;
-    auto inst = pluginFormats.createPluginInstance (desc, sampleRate, scratch.getNumSamples(), err);
+    auto inst = createPrepared (desc, state, err);
     if (inst == nullptr)
         return err.isEmpty() ? juce::String ("No se pudo cargar el plugin") : err;
-
-    auto lay = inst->getBusesLayout();
-    if (inst->getBusCount (true) > 0)  lay.getChannelSet (true, 0)  = juce::AudioChannelSet::stereo();
-    if (inst->getBusCount (false) > 0) lay.getChannelSet (false, 0) = juce::AudioChannelSet::stereo();
-    inst->setBusesLayout (lay);
-    inst->setRateAndBufferSizeDetails (sampleRate, scratch.getNumSamples());
-    if (state != nullptr && state->getSize() > 0)
-        inst->setStateInformation (state->getData(), (int) state->getSize());
-    inst->prepareToPlay (sampleRate, scratch.getNumSamples());
 
     auto& t = tracks[(size_t) track];
     std::unique_ptr<juce::AudioPluginInstance> old;
@@ -671,4 +801,130 @@ void Engine::clearInserts()
     for (int i = 0; i < maxTracks; ++i)
         for (int s = 0; s < Track::maxInserts; ++s)
             removeInsert (i, s);
+}
+
+std::unique_ptr<juce::AudioPluginInstance> Engine::createPrepared (const juce::PluginDescription& desc, const juce::MemoryBlock* state, juce::String& err)
+{
+    auto inst = pluginFormats.createPluginInstance (desc, sampleRate, scratch.getNumSamples(), err);
+    if (inst == nullptr)
+        return nullptr;
+    auto lay = inst->getBusesLayout();
+    if (inst->getBusCount (true) > 0)  lay.getChannelSet (true, 0)  = juce::AudioChannelSet::stereo();
+    if (inst->getBusCount (false) > 0) lay.getChannelSet (false, 0) = juce::AudioChannelSet::stereo();
+    inst->setBusesLayout (lay);
+    inst->setRateAndBufferSizeDetails (sampleRate, scratch.getNumSamples());
+    if (state != nullptr && state->getSize() > 0)
+        inst->setStateInformation (state->getData(), (int) state->getSize());
+    inst->prepareToPlay (sampleRate, scratch.getNumSamples());
+    return inst;
+}
+
+//==============================================================================
+// Instrumentos y notas
+juce::String Engine::setInstrument (int track, const juce::PluginDescription& desc, const juce::MemoryBlock* state)
+{
+    if (track < 0 || track >= maxTracks)
+        return "Pista no valida";
+    juce::String err;
+    auto inst = createPrepared (desc, state, err);
+    if (inst == nullptr)
+        return err.isEmpty() ? juce::String ("No se pudo cargar el instrumento") : err;
+
+    auto& t = tracks[(size_t) track];
+    std::unique_ptr<juce::AudioPluginInstance> old;
+    {
+        const juce::ScopedLock sl (t.instLock);
+        old = std::move (t.instrument);
+        t.instrument = std::move (inst);
+    }
+    t.isInstrument = true;
+    panic = true;
+    return {};
+}
+
+void Engine::removeInstrument (int track)
+{
+    if (track < 0 || track >= maxTracks)
+        return;
+    auto& t = tracks[(size_t) track];
+    t.isInstrument = false;
+    std::unique_ptr<juce::AudioPluginInstance> old;
+    {
+        const juce::ScopedLock sl (t.instLock);
+        old = std::move (t.instrument);
+    }
+}
+
+juce::AudioPluginInstance* Engine::getInstrument (int track)
+{
+    return (track >= 0 && track < maxTracks) ? tracks[(size_t) track].instrument.get() : nullptr;
+}
+
+std::vector<Note> Engine::getNotes (int track) const
+{
+    if (track < 0 || track >= maxTracks)
+        return {};
+    auto& t = tracks[(size_t) track];
+    const juce::ScopedLock sl (t.noteLock);
+    return t.notes;
+}
+
+void Engine::setNotes (int track, std::vector<Note> n)
+{
+    if (track < 0 || track >= maxTracks)
+        return;
+    auto& t = tracks[(size_t) track];
+    {
+        const juce::ScopedLock sl (t.noteLock);
+        t.notes = std::move (n);
+    }
+    ++noteVersion;
+}
+
+void Engine::noteOn (int track, int pitch, int vel)
+{
+    if (track >= 0 && track < maxTracks)
+        tracks[(size_t) track].live.addMessageToQueue (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, pitch), (juce::uint8) vel));
+}
+
+void Engine::noteOff (int track, int pitch)
+{
+    if (track >= 0 && track < maxTracks)
+        tracks[(size_t) track].live.addMessageToQueue (juce::MidiMessage::noteOff (1, juce::jlimit (0, 127, pitch)));
+}
+
+void Engine::recordNoteOn (int track, int pitch)
+{
+    if (track < 0 || track >= maxTracks || pitch < 0 || pitch > 127 || ! recording.load())
+        return;
+    tracks[(size_t) track].openStart[pitch] = getPositionSeconds() * bpm.load() / 60.0;
+}
+
+void Engine::recordNoteOff (int track, int pitch)
+{
+    if (track < 0 || track >= maxTracks || pitch < 0 || pitch > 127)
+        return;
+    auto& t = tracks[(size_t) track];
+    const double s = t.openStart[pitch];
+    if (s < 0.0)
+        return;
+    t.openStart[pitch] = -1.0;
+    const double e = getPositionSeconds() * bpm.load() / 60.0;
+    Note n;
+    n.start = std::floor (s * 4.0 + 0.5) / 4.0;                       // cuantiza a 1/16
+    n.len   = juce::jmax (0.25, std::floor ((e - s) * 4.0 + 0.5) / 4.0);
+    n.pitch = pitch;
+    {
+        const juce::ScopedLock sl (t.noteLock);
+        t.notes.push_back (n);
+    }
+    ++noteVersion;
+}
+
+void Engine::closeOpenNotes()
+{
+    for (int i = 0; i < maxTracks; ++i)
+        for (int p = 0; p < 128; ++p)
+            if (tracks[(size_t) i].openStart[p] >= 0.0)
+                recordNoteOff (i, p);
 }

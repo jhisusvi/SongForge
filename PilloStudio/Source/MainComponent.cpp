@@ -58,7 +58,11 @@ TrackStrip::TrackStrip (Engine& e, int index) : engine (e), idx (index)
     armBtn.onClick = [this] { engine.tracks[(size_t) idx].armed = armBtn.getToggleState(); repaint(); };
     muteBtn.onClick = [this] { engine.tracks[(size_t) idx].mute = muteBtn.getToggleState(); };
     soloBtn.onClick = [this] { engine.tracks[(size_t) idx].solo = soloBtn.getToggleState(); };
-    importBtn.onClick = [this] { if (onImport) onImport (idx); };
+    importBtn.onClick = [this]
+    {
+        if (engine.tracks[(size_t) idx].isInstrument.load()) { if (onOpenRoll) onOpenRoll (idx); }
+        else if (onImport) onImport (idx);
+    };
 
     volSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     volSlider.setRange (-60.0, 6.0, 0.1);
@@ -82,6 +86,7 @@ TrackStrip::TrackStrip (Engine& e, int index) : engine (e), idx (index)
         return juce::String (juce::roundToInt (std::abs (v) * 100.0)) + (v < 0 ? " I" : " D");
     };
     panSlider.onValueChange = [this] { engine.tracks[(size_t) idx].pan = (float) panSlider.getValue(); };
+    panSlider.updateText();
 
     colourBtn.setTooltip ("Color del canal");
     colourBtn.onClick = [this]
@@ -118,6 +123,9 @@ void TrackStrip::syncFromTrack()
     volSlider.setValue (t.gainDb.load(), juce::dontSendNotification);
     revSlider.setValue (t.reverb.load(), juce::dontSendNotification);
     panSlider.setValue (t.pan.load(), juce::dontSendNotification);
+    panSlider.updateText();
+    importBtn.setButtonText (t.isInstrument.load() ? "PR" : "+");
+    importBtn.setTooltip (t.isInstrument.load() ? "Abrir piano roll" : "Importar audio");
     {
         const int n = engine.countInserts (idx);
         fxBtn.setButtonText (n > 0 ? "FX " + juce::String (n) : juce::String ("FX"));
@@ -244,6 +252,35 @@ void TrackStrip::paint (juce::Graphics& g)
             g.drawVerticalLine (w.getX() + x, midY - h, midY + h);
     }
 
+    if (t.isInstrument.load())
+    {
+        const auto nv = engine.getNotes (idx);
+        if (nv.empty())
+        {
+            g.setColour (theme::muted);
+            g.setFont (juce::FontOptions (14.0f));
+            g.drawText (U ("Doble clic para abrir el piano roll"), w, juce::Justification::centred);
+        }
+        else
+        {
+            int lo = 127, hi = 0;
+            for (auto& n : nv) { lo = juce::jmin (lo, n.pitch); hi = juce::jmax (hi, n.pitch); }
+            const int range = juce::jmax (12, hi - lo + 1);
+            const double secPerBeat = 60.0 / juce::jmax (30.0, engine.bpm.load());
+            const float usableH = (float) w.getHeight() - 16.0f;
+            juce::Graphics::ScopedSaveState clipState (g);
+            g.reduceClipRegion (w);
+            g.setColour (waveCol);
+            for (auto& n : nv)
+            {
+                const float x1 = (float) w.getX() + (float) w.getWidth() * (float) (n.start * secPerBeat / viewSeconds);
+                const float wd = juce::jmax (2.0f, (float) w.getWidth() * (float) (n.len * secPerBeat / viewSeconds));
+                const float y = (float) w.getBottom() - 8.0f - ((float) (n.pitch - lo) + 0.5f) / (float) range * usableH;
+                g.fillRect (x1, y - 2.0f, wd, 4.0f);
+            }
+        }
+    }
+
     const bool armed = t.armed.load();
     g.setColour (armed ? kArmRed : theme::line);
     g.drawRoundedRectangle (w.toFloat(), 6.0f, armed ? 2.5f : 1.0f);
@@ -292,6 +329,12 @@ void TrackStrip::mouseDrag (const juce::MouseEvent& e)
         if (onSelect)
             onSelect (idx, juce::jmin (a, b), juce::jmax (a, b));
     }
+}
+
+void TrackStrip::mouseDoubleClick (const juce::MouseEvent& e)
+{
+    if (engine.tracks[(size_t) idx].isInstrument.load() && waveBounds().contains (e.getPosition()) && onOpenRoll)
+        onOpenRoll (idx);
 }
 
 void TrackStrip::mouseUp (const juce::MouseEvent& e)
@@ -411,6 +454,383 @@ void ChatPanel::resized()
 }
 
 //==============================================================================
+// Piano roll
+PianoRoll::PianoRoll (Engine& e, int trackIndex) : engine (e), track (trackIndex)
+{
+    setWantsKeyboardFocus (true);
+    addAndMakeVisible (hBar);
+    addAndMakeVisible (vBar);
+    hBar.addListener (this);
+    vBar.addListener (this);
+    hBar.setAutoHide (false);
+    vBar.setAutoHide (false);
+    notes = engine.getNotes (track);
+    version = engine.noteVersion.load();
+    startTimerHz (30);
+}
+
+PianoRoll::~PianoRoll()
+{
+    if (auditioned >= 0)
+        engine.noteOff (track, auditioned);
+    hBar.removeListener (this);
+    vBar.removeListener (this);
+}
+
+double PianoRoll::totalBeats() const
+{
+    double end = 0.0;
+    for (auto& n : notes) end = juce::jmax (end, n.start + n.len);
+    return juce::jmax (32.0, std::ceil ((end + 8.0) / 4.0) * 4.0);
+}
+
+void PianoRoll::updateBars()
+{
+    const double viewW = juce::jmax (1, getWidth() - barH - keyW);
+    const double viewH = juce::jmax (1, getHeight() - barH - rulerH);
+    hBar.setRangeLimits (0.0, totalBeats() * beatW);
+    hBar.setCurrentRange (scrollX, viewW, juce::dontSendNotification);
+    vBar.setRangeLimits (0.0, 128.0 * rowH);
+    vBar.setCurrentRange (scrollY, viewH, juce::dontSendNotification);
+}
+
+void PianoRoll::clampScroll()
+{
+    const double viewW = juce::jmax (1, getWidth() - barH - keyW);
+    const double viewH = juce::jmax (1, getHeight() - barH - rulerH);
+    scrollX = juce::jlimit (0.0, juce::jmax (0.0, totalBeats() * beatW - viewW), scrollX);
+    scrollY = juce::jlimit (0.0, juce::jmax (0.0, 128.0 * rowH - viewH), scrollY);
+}
+
+void PianoRoll::resized()
+{
+    hBar.setBounds (keyW, getHeight() - barH, getWidth() - keyW - barH, barH);
+    vBar.setBounds (getWidth() - barH, rulerH, barH, getHeight() - rulerH - barH);
+    if (firstLayout && getHeight() > 100)
+    {
+        firstLayout = false;
+        scrollY = (double) ((127 - 76) * rowH);        // empieza cerca de C4
+    }
+    clampScroll();
+    updateBars();
+}
+
+void PianoRoll::scrollBarMoved (juce::ScrollBar* bar, double newStart)
+{
+    if (bar == &hBar) scrollX = newStart; else scrollY = newStart;
+    repaint();
+}
+
+void PianoRoll::timerCallback()
+{
+    if (mode == Mode::none && engine.noteVersion.load() != version)
+    {
+        notes = engine.getNotes (track);
+        version = engine.noteVersion.load();
+        selected = -1;
+        updateBars();
+    }
+    repaint();
+}
+
+void PianoRoll::pushUndo()
+{
+    undoStack.push_back (notes);
+    if (undoStack.size() > 60)
+        undoStack.erase (undoStack.begin());
+}
+
+void PianoRoll::commit()
+{
+    engine.setNotes (track, notes);
+    version = engine.noteVersion.load();
+}
+
+juce::Rectangle<float> PianoRoll::noteRect (const Note& n) const
+{
+    return { (float) beatToX (n.start), (float) pitchToY (n.pitch) + 1.0f,
+             juce::jmax (4.0f, (float) (n.len * beatW)), (float) rowH - 2.0f };
+}
+
+int PianoRoll::hitTest (juce::Point<int> p) const
+{
+    for (int i = (int) notes.size(); --i >= 0;)
+        if (noteRect (notes[(size_t) i]).contains (p.toFloat()))
+            return i;
+    return -1;
+}
+
+static bool isBlackKey (int p)
+{
+    const int k = p % 12;
+    return k == 1 || k == 3 || k == 6 || k == 8 || k == 10;
+}
+
+void PianoRoll::paint (juce::Graphics& g)
+{
+    g.fillAll (theme::bg);
+    const int viewW = getWidth() - barH, viewH = getHeight() - barH;
+
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (keyW, rulerH, viewW - keyW, viewH - rulerH);
+
+        for (int p = 127; p >= 0; --p)
+        {
+            const int y = pitchToY (p);
+            if (y + rowH < rulerH || y > viewH) continue;
+            g.setColour (isBlackKey (p) ? juce::Colour (0xffe9e9e9) : juce::Colour (0xfffafafa));
+            g.fillRect (keyW, y, viewW - keyW, rowH);
+            g.setColour (p % 12 == 0 ? juce::Colour (0xffb8b8b8) : juce::Colour (0xffe2e2e2));
+            g.drawHorizontalLine (y + rowH - 1, (float) keyW, (float) viewW);
+        }
+
+        const double b0 = std::floor (juce::jmax (0.0, xToBeat (keyW))), b1 = xToBeat (viewW);
+        for (double b = b0; b <= b1 + 1.0; b += 0.25)
+        {
+            const float x = (float) beatToX (b);
+            const bool isBeat = std::abs (b - std::floor (b)) < 0.001;
+            const bool isBar = isBeat && ((int) std::floor (b + 0.001)) % 4 == 0;
+            if (! isBeat && beatW < 48.0) continue;
+            g.setColour (isBar ? juce::Colour (0xff9a9a9a) : isBeat ? juce::Colour (0xffcfcfcf) : juce::Colour (0xffeaeaea));
+            g.drawVerticalLine ((int) x, (float) rulerH, (float) viewH);
+        }
+
+        const auto tc = engine.tracks[(size_t) track].colour.load();
+        const juce::Colour nc = tc == 0 ? juce::Colour (0xff555555) : juce::Colour (tc);
+        for (int i = 0; i < (int) notes.size(); ++i)
+        {
+            const auto r = noteRect (notes[(size_t) i]);
+            g.setColour (nc);
+            g.fillRoundedRectangle (r, 3.0f);
+            g.setColour (i == selected ? theme::strong : nc.darker (0.5f));
+            g.drawRoundedRectangle (r, 3.0f, i == selected ? 2.0f : 1.0f);
+        }
+
+        const double posBeats = engine.getPositionSeconds() * engine.bpm.load() / 60.0;
+        const float px = (float) beatToX (posBeats);
+        g.setColour (theme::strong);
+        g.drawVerticalLine ((int) px, (float) rulerH, (float) viewH);
+    }
+
+    // regla
+    g.setColour (theme::panel);
+    g.fillRect (0, 0, getWidth(), rulerH);
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (keyW, 0, viewW - keyW, rulerH);
+        g.setFont (juce::FontOptions (12.0f));
+        const double b0 = std::floor (juce::jmax (0.0, xToBeat (keyW))), b1 = xToBeat (viewW);
+        for (int b = (int) b0; b <= (int) b1 + 1; ++b)
+        {
+            const float x = (float) beatToX (b);
+            g.setColour (theme::muted);
+            g.drawVerticalLine ((int) x, (float) rulerH - (b % 4 == 0 ? 12.0f : 6.0f), (float) rulerH);
+            if (b % 4 == 0)
+                g.drawText (juce::String (b / 4 + 1), (int) x + 3, 0, 40, rulerH - 6, juce::Justification::centredLeft);
+        }
+        const double posBeats = engine.getPositionSeconds() * engine.bpm.load() / 60.0;
+        const float px = (float) beatToX (posBeats);
+        g.setColour (theme::strong);
+        g.fillRect (px - 1.0f, 0.0f, 2.0f, (float) rulerH);
+    }
+    g.setColour (theme::line);
+    g.drawHorizontalLine (rulerH - 1, 0.0f, (float) getWidth());
+
+    // teclas
+    {
+        juce::Graphics::ScopedSaveState ss (g);
+        g.reduceClipRegion (0, rulerH, keyW, viewH - rulerH);
+        for (int p = 127; p >= 0; --p)
+        {
+            const int y = pitchToY (p);
+            if (y + rowH < rulerH || y > viewH) continue;
+            g.setColour (juce::Colours::white);
+            g.fillRect (0, y, keyW, rowH);
+            g.setColour (theme::line);
+            g.drawHorizontalLine (y + rowH - 1, 0.0f, (float) keyW);
+            if (isBlackKey (p))
+            {
+                g.setColour (juce::Colour (0xff2a2a2a));
+                g.fillRect (0, y + 1, (int) (keyW * 0.62f), rowH - 2);
+            }
+            if (p % 12 == 0)
+            {
+                g.setColour (theme::muted);
+                g.setFont (juce::FontOptions (11.0f));
+                g.drawText ("C" + juce::String (p / 12 - 1), 0, y, keyW - 4, rowH, juce::Justification::centredRight);
+            }
+        }
+        g.setColour (theme::line);
+        g.drawVerticalLine (keyW - 1, (float) rulerH, (float) viewH);
+    }
+}
+
+void PianoRoll::mouseMove (const juce::MouseEvent& e)
+{
+    const int h = hitTest (e.getPosition());
+    if (h >= 0 && e.x > noteRect (notes[(size_t) h]).getRight() - 6.0f)
+        setMouseCursor (juce::MouseCursor::LeftRightResizeCursor);
+    else
+        setMouseCursor (juce::MouseCursor::NormalCursor);
+}
+
+void PianoRoll::mouseDown (const juce::MouseEvent& e)
+{
+    grabKeyboardFocus();
+    if (e.x >= getWidth() - barH || e.y >= getHeight() - barH)
+        return;
+
+    if (e.y < rulerH)
+    {
+        mode = Mode::seek;
+        engine.setPositionFraction (juce::jmax (0.0, xToBeat (e.x)) * 60.0 / engine.bpm.load());
+        return;
+    }
+    if (e.x < keyW)
+    {
+        mode = Mode::keyAudition;
+        auditioned = yToPitch (e.y);
+        engine.noteOn (track, auditioned);
+        return;
+    }
+
+    const int h = hitTest (e.getPosition());
+    if (e.mods.isPopupMenu())
+    {
+        if (h >= 0)
+        {
+            pushUndo();
+            notes.erase (notes.begin() + h);
+            selected = -1;
+            commit();
+        }
+        return;
+    }
+
+    if (h >= 0)
+    {
+        pushUndo();
+        selected = h;
+        auto& n = notes[(size_t) h];
+        if (e.x > noteRect (n).getRight() - 6.0f)
+            mode = Mode::resize;
+        else
+        {
+            mode = Mode::move;
+            grabOffset = xToBeat (e.x) - n.start;
+        }
+        auditioned = n.pitch;
+        engine.noteOn (track, auditioned);
+        return;
+    }
+
+    pushUndo();
+    Note n;
+    n.start = juce::jmax (0.0, std::floor (xToBeat (e.x) * 4.0) / 4.0);
+    n.len = lastLen;
+    n.pitch = yToPitch (e.y);
+    notes.push_back (n);
+    selected = (int) notes.size() - 1;
+    mode = Mode::resize;
+    auditioned = n.pitch;
+    engine.noteOn (track, auditioned);
+    commit();
+    updateBars();
+}
+
+void PianoRoll::mouseDrag (const juce::MouseEvent& e)
+{
+    if (mode == Mode::seek)
+    {
+        engine.setPositionFraction (juce::jmax (0.0, xToBeat (e.x)) * 60.0 / engine.bpm.load());
+        return;
+    }
+    if (mode == Mode::keyAudition)
+    {
+        const int p = yToPitch (e.y);
+        if (p != auditioned) { engine.noteOff (track, auditioned); auditioned = p; engine.noteOn (track, p); }
+        return;
+    }
+    if (selected < 0 || selected >= (int) notes.size())
+        return;
+    auto& n = notes[(size_t) selected];
+
+    if (mode == Mode::move)
+    {
+        n.start = juce::jmax (0.0, snap (xToBeat (e.x) - grabOffset));
+        const int p = yToPitch (e.y);
+        if (p != n.pitch)
+        {
+            engine.noteOff (track, auditioned);
+            n.pitch = p;
+            auditioned = p;
+            engine.noteOn (track, p);
+        }
+        commit();
+    }
+    else if (mode == Mode::resize)
+    {
+        n.len = juce::jmax (0.25, snap (xToBeat (e.x)) - n.start);
+        lastLen = n.len;
+        commit();
+    }
+}
+
+void PianoRoll::mouseUp (const juce::MouseEvent&)
+{
+    if (auditioned >= 0)
+        engine.noteOff (track, auditioned);
+    auditioned = -1;
+    mode = Mode::none;
+    updateBars();
+}
+
+void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
+{
+    if (e.mods.isCtrlDown() || e.mods.isCommandDown())
+    {
+        const double anchorBeat = xToBeat (e.x);
+        beatW = juce::jlimit (16.0, 160.0, beatW * (1.0 + w.deltaY * 0.6));
+        scrollX = anchorBeat * beatW - (e.x - keyW);
+    }
+    else if (e.mods.isShiftDown() || std::abs (w.deltaX) > std::abs (w.deltaY))
+        scrollX -= (std::abs (w.deltaX) > 0.0f ? w.deltaX : w.deltaY) * 500.0;
+    else
+        scrollY -= w.deltaY * 500.0;
+    clampScroll();
+    updateBars();
+    repaint();
+}
+
+bool PianoRoll::keyPressed (const juce::KeyPress& k)
+{
+    if (k.getKeyCode() == juce::KeyPress::deleteKey || k.getKeyCode() == juce::KeyPress::backspaceKey)
+    {
+        if (selected >= 0 && selected < (int) notes.size())
+        {
+            pushUndo();
+            notes.erase (notes.begin() + selected);
+            selected = -1;
+            commit();
+        }
+        return true;
+    }
+    if (k == juce::KeyPress ('z', juce::ModifierKeys::commandModifier, 0))
+    {
+        if (! undoStack.empty())
+        {
+            notes = undoStack.back();
+            undoStack.pop_back();
+            selected = -1;
+            commit();
+        }
+        return true;
+    }
+    return false;
+}
+
+//==============================================================================
 void TimeRuler::seek (const juce::MouseEvent& e)
 {
     const double f = juce::jlimit (0.0, 1.0, (double) (e.x - left) / (double) juce::jmax (1, usable));
@@ -508,6 +928,8 @@ MainComponent::MainComponent()
             setStatus (U ("Ya tienes el m\xc3\xa1ximo de canales."));
     };
     content.addAndMakeVisible (addTrackBtn);
+    addInstBtn.onClick = [this] { addInstrumentTrack(); };
+    content.addAndMakeVisible (addInstBtn);
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
@@ -561,6 +983,7 @@ MainComponent::MainComponent()
     {
         const int v = juce::jlimit (40, 300, bpmLabel.getText().getIntValue());
         engine.bpm = v;
+        engine.panic = true;
         bpmLabel.setText (juce::String (v), juce::dontSendNotification);
     };
 
@@ -613,13 +1036,14 @@ MainComponent::MainComponent()
     }
 
     noFocus (*this);
-    startTimerHz (30);
+    startTimerHz (60);
 }
 
 MainComponent::~MainComponent()
 {
     stopTimer();
     scanner.reset();
+    rollWin.reset();
     pluginWindows.clear();
 }
 
@@ -677,6 +1101,117 @@ void MainComponent::openEditor (int track, int slot)
     pluginWindows.add (w);
 }
 
+void MainComponent::openRoll (int track)
+{
+    if (rollWin != nullptr && rollWin->track == track)
+    {
+        rollWin->toFront (true);
+        return;
+    }
+    rollWin = std::make_unique<PianoRollWindow> (engine, track, "Piano roll - " + engine.tracks[(size_t) track].name,
+                                                 [this] (PianoRollWindow*)
+    {
+        juce::MessageManager::callAsync ([this] { rollWin.reset(); });
+    });
+}
+
+void MainComponent::addInstrumentTrack()
+{
+    auto types = engine.knownPlugins.getTypes();
+    juce::Array<juce::PluginDescription> insts;
+    for (auto& d : types)
+        if (d.isInstrument)
+            insts.add (d);
+
+    if (insts.isEmpty())
+    {
+        setStatus (U ("No hay instrumentos en la lista. Pulsa \"Plugins VST3\" para buscarlos."));
+        return;
+    }
+    juce::PopupMenu menu;
+    for (int k = 0; k < insts.size() && k < 900; ++k)
+        menu.addItem (1 + k, insts[k].name + "  (" + insts[k].manufacturerName + ")");
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addInstBtn), [this, insts] (int r)
+    {
+        if (r <= 0 || r > insts.size()) return;
+        const auto& d = insts[r - 1];
+        if (! engine.addTrack()) { setStatus (U ("Ya tienes el m\xc3\xa1ximo de canales.")); return; }
+        const int t = engine.getNumTracks() - 1;
+        engine.clearTrack (t);
+        auto& tr = engine.tracks[(size_t) t];
+        tr.name = d.name;
+        tr.armed = false; tr.solo = false; tr.mute = false;
+        setStatus ("Cargando " + d.name + "...");
+        const auto err = engine.setInstrument (t, d);
+        syncStripCount();
+        if (t < strips.size()) strips[t]->syncFromTrack();
+        if (err.isNotEmpty())
+        {
+            setStatus ("No pude cargar el instrumento: " + err);
+            return;
+        }
+        setStatus (d.name + U (" listo. Teclas A-L / W-P tocan notas, Z/X cambian de octava. Doble clic en la pista = piano roll."));
+        if (auto* ip = engine.getInstrument (t))
+            pluginWindows.add (new PluginWindow (*ip, tr.name + " - " + ip->getName(), [this] (PluginWindow* closing)
+            {
+                juce::MessageManager::callAsync ([this, closing] { pluginWindows.removeObject (closing); });
+            }));
+    });
+}
+
+bool MainComponent::appFocused() const
+{
+    auto* peer = getPeer();
+    if (peer != nullptr && peer->isFocused())
+        return true;
+    return rollWin != nullptr && rollWin->isActiveWindow();
+}
+
+// Teclado del ordenador como teclado de piano (se lee cada tick; no depende del foco de los controles)
+void MainComponent::updateKeyboard()
+{
+    static const char keys[16] = { 'a','w','s','e','d','f','t','g','y','h','u','j','k','o','l','p' };
+    auto* fc = juce::Component::getCurrentlyFocusedComponent();
+    const auto mods = juce::ModifierKeys::currentModifiers;
+    const bool allowed = appFocused() && dynamic_cast<juce::TextEditor*> (fc) == nullptr
+                         && ! mods.isCommandDown() && ! mods.isAltDown();
+
+    // destino: pista de instrumento armada, o si no, la primera
+    int target = -1;
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+        if (engine.tracks[(size_t) i].isInstrument.load() && engine.tracks[(size_t) i].armed.load()) { target = i; break; }
+    if (target < 0)
+        for (int i = 0; i < engine.getNumTracks(); ++i)
+            if (engine.tracks[(size_t) i].isInstrument.load()) { target = i; break; }
+
+    const bool zNow = allowed && juce::KeyPress::isKeyCurrentlyDown ('z');
+    const bool xNow = allowed && juce::KeyPress::isKeyCurrentlyDown ('x');
+    if (zNow && ! zDown) { octaveShift = juce::jmax (-3, octaveShift - 1); setStatus ("Octava: C" + juce::String (4 + octaveShift)); }
+    if (xNow && ! xDown) { octaveShift = juce::jmin (3, octaveShift + 1);  setStatus ("Octava: C" + juce::String (4 + octaveShift)); }
+    zDown = zNow; xDown = xNow;
+
+    for (int i = 0; i < 16; ++i)
+    {
+        const bool down = allowed && target >= 0 && juce::KeyPress::isKeyCurrentlyDown ((int) keys[i]);
+        if (down && ! keyHeld[i])
+        {
+            keyHeld[i] = true;
+            keyTrack[i] = target;
+            keyPitch[i] = juce::jlimit (0, 127, 60 + 12 * octaveShift + i);
+            engine.noteOn (target, keyPitch[i]);
+            if (engine.isRecording() && engine.tracks[(size_t) target].armed.load())
+                engine.recordNoteOn (target, keyPitch[i]);
+        }
+        else if (! down && keyHeld[i])
+        {
+            keyHeld[i] = false;
+            engine.noteOff (keyTrack[i], keyPitch[i]);
+            engine.recordNoteOff (keyTrack[i], keyPitch[i]);
+        }
+    }
+}
+
 void MainComponent::showFxMenu (int track, juce::Component* anchor)
 {
     juce::PopupMenu menu;
@@ -686,6 +1221,15 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         if (! d.isInstrument)
             fx.add (d);
 
+    if (auto* inst = engine.getInstrument (track))
+    {
+        juce::PopupMenu im;
+        im.addItem (501, U ("Abrir ventana del instrumento"));
+        im.addItem (502, "Abrir piano roll");
+        im.addItem (503, "Quitar instrumento");
+        menu.addSubMenu ("Instrumento: " + inst->getName(), im);
+        menu.addSeparator();
+    }
     for (int slot = 0; slot < Track::maxInserts; ++slot)
     {
         juce::PopupMenu sub;
@@ -713,6 +1257,31 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
     {
         if (r == 0) return;
         if (r == 1) { scanPlugins(); return; }
+        if (r == 501)
+        {
+            if (auto* ip = engine.getInstrument (track))
+            {
+                for (auto* w : pluginWindows)
+                    if (w->plugin == ip) { w->toFront (true); return; }
+                pluginWindows.add (new PluginWindow (*ip, engine.tracks[(size_t) track].name + " - " + ip->getName(),
+                                                     [this] (PluginWindow* closing)
+                {
+                    juce::MessageManager::callAsync ([this, closing] { pluginWindows.removeObject (closing); });
+                }));
+            }
+            return;
+        }
+        if (r == 502) { openRoll (track); return; }
+        if (r == 503)
+        {
+            if (rollWin != nullptr && rollWin->track == track) rollWin.reset();
+            closeWindowsFor (engine.getInstrument (track));
+            engine.removeInstrument (track);
+            engine.setNotes (track, {});
+            if (track < strips.size()) strips[track]->syncFromTrack();
+            setStatus (U ("Instrumento quitado: la pista vuelve a ser de audio."));
+            return;
+        }
         if (r >= 10000)
         {
             const int slot = (r - 10000) / 1000, k = (r - 10000) % 1000;
@@ -758,6 +1327,7 @@ void MainComponent::addStrip (int index)
     s->onSeek   = [this] (double sec) { engine.setPositionFraction (sec); };
     s->onImport = [this] (int t) { importInto (t); };
     s->onFx     = [this] (int t, juce::Component* a) { showFxMenu (t, a); };
+    s->onOpenRoll = [this] (int t) { openRoll (t); };
     s->onSelect = [this] (int t, double a, double b)
     {
         if (b < 0.0) { selTrack = -1; }
@@ -803,6 +1373,7 @@ void MainComponent::layoutTracks()
         y += rowH;
     }
     addTrackBtn.setBounds (12, y + 8, 190, 36);
+    addInstBtn.setBounds (212, y + 8, 230, 36);
     content.setSize (w, y + 60);
 }
 
@@ -929,6 +1500,7 @@ void MainComponent::openProject()
         if (f == juce::File())
             return;
         pluginWindows.clear();
+        rollWin.reset();
         const bool ok = engine.loadProject (f);
         selTrack = -1;
         syncAll();
@@ -953,9 +1525,8 @@ void MainComponent::timerCallback()
 {
     {
         const bool down = juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey);
-        auto* peer = getPeer();
         auto* fc = juce::Component::getCurrentlyFocusedComponent();
-        if (down && ! spaceWasDown && peer != nullptr && peer->isFocused()
+        if (down && ! spaceWasDown && appFocused()
             && dynamic_cast<juce::TextEditor*> (fc) == nullptr)
         {
             if (engine.isPlaying() || engine.isRecording()) engine.stop();
@@ -963,6 +1534,11 @@ void MainComponent::timerCallback()
         }
         spaceWasDown = down;
     }
+    updateKeyboard();
+    if (wasRecording && ! engine.isRecording())
+        engine.closeOpenNotes();
+    wasRecording = engine.isRecording();
+
     const double t = engine.getPositionSeconds();
     const int mins = (int) (t / 60.0);
     timeLabel.setText (juce::String::formatted ("%02d:%04.1f", mins, t - mins * 60.0), juce::dontSendNotification);

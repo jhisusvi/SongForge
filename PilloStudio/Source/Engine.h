@@ -2,6 +2,15 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <array>
 
+// Una nota MIDI (tiempos en negras/beats)
+struct Note
+{
+    double start = 0.0;
+    double len = 1.0;
+    int pitch = 60;
+    int vel = 100;
+};
+
 // Una pista: audio estereo en memoria + controles de mezcla.
 struct Track
 {
@@ -18,6 +27,15 @@ struct Track
     static constexpr int maxInserts = 3;
     std::unique_ptr<juce::AudioPluginInstance> inserts[maxInserts];   // plugins VST3 de efecto
     juce::CriticalSection fxLock;
+    // Pista de instrumento (plugin VST3 + notas MIDI)
+    std::atomic<bool> isInstrument { false };
+    std::unique_ptr<juce::AudioPluginInstance> instrument;
+    juce::CriticalSection instLock;
+    std::vector<Note> notes;
+    mutable juce::CriticalSection noteLock;
+    juce::MidiMessageCollector live;                 // notas tocadas con el teclado
+    double openStart[128];                           // notas que se estan grabando (beats), -1 = ninguna
+    Track() { for (auto& x : openStart) x = -1.0; }
     juce::Reverb verb;
     float lastWet = -1.0f;
     juce::AudioBuffer<float> undoClip;      // copia previa a la ultima edicion (deshacer audio)
@@ -39,14 +57,14 @@ public:
     juce::AudioDeviceManager& getDeviceManager() { return dm; }
 
     void play()   { playing = true; }
-    void stop()   { playing = false; recording = false; }
-    void rewind() { pos = 0; }
+    void stop()   { playing = false; recording = false; panic = true; }
+    void rewind() { pos = 0; panic = true; }
     bool startRecording();                  // false si no hay pista armada
     bool isPlaying() const   { return playing.load(); }
     bool isRecording() const { return recording.load(); }
     double getSampleRate() const { return sampleRate; }
     double getPositionSeconds() const { return (double) pos.load() / sampleRate; }
-    void setPositionFraction (double seconds) { pos = (juce::int64) (seconds * sampleRate); }
+    void setPositionFraction (double seconds) { pos = (juce::int64) (seconds * sampleRate); panic = true; }
     double getLongestSeconds() const;
 
     bool importFile (int trackIndex, const juce::File& file);
@@ -78,6 +96,20 @@ public:
     void removeInsert (int track, int slot);
     juce::AudioPluginInstance* getInsert (int track, int slot);
     int countInserts (int track) const;
+
+    // Instrumentos (VST3) y notas MIDI
+    juce::String setInstrument (int track, const juce::PluginDescription& desc, const juce::MemoryBlock* state = nullptr);
+    void removeInstrument (int track);
+    juce::AudioPluginInstance* getInstrument (int track);
+    std::vector<Note> getNotes (int track) const;
+    void setNotes (int track, std::vector<Note> n);
+    std::atomic<int> noteVersion { 0 };
+    void noteOn (int track, int pitch, int vel = 100);
+    void noteOff (int track, int pitch);
+    void recordNoteOn (int track, int pitch);
+    void recordNoteOff (int track, int pitch);
+    void closeOpenNotes();
+    std::atomic<bool> panic { false };
     void clearInserts();
     std::atomic<double> bpm { 120.0 };
     std::atomic<float>  inputGainDb { 0.0f };
@@ -97,7 +129,10 @@ public:
     void audioDeviceStopped() override {}
 
 private:
-    void mixBlock (float* outL, float* outR, int n, juce::int64 start);
+    void mixBlock (float* outL, float* outR, int n, juce::int64 start, bool running = true, bool blocking = true);
+    void renderInstrument (Track& t, float* l, float* r, int m, juce::int64 base, bool running, bool doPanic);
+    std::unique_ptr<juce::AudioPluginInstance> createPrepared (const juce::PluginDescription&, const juce::MemoryBlock*, juce::String& err);
+    juce::CriticalSection renderLock;
     void addClick (float* outL, float* outR, int n, juce::int64 start);
     static void pushUndo (Track& t);        // con t.lock tomado
     bool saveTrackWav (int trackIndex, const juce::File& file);
