@@ -1,6 +1,7 @@
 #pragma once
 #include "Engine.h"
 #include "Jhivi.h"
+#include "SongClient.h"
 
 // Una fila de pista: nombre, armar (R), silenciar (M), importar (+), volumen, reverb y forma de onda.
 // Raton sobre la onda: clic = mover el cursor, arrastrar = seleccionar tramo, Shift+arrastrar = mover el audio.
@@ -150,6 +151,40 @@ private:
     std::function<void (PianoRollWindow*)> onClose;
 };
 
+// Panel "Generar cancion" (usa el servidor local de SongForge)
+class SongPanel : public juce::Component
+{
+public:
+    SongPanel();
+    std::function<void (const SongRequest&)> onGenerate;
+    void setStatus (const juce::String& s) { status.setText (s, juce::dontSendNotification); }
+    void setBusy (bool b) { genBtn.setEnabled (! b); }
+    void resized() override;
+private:
+    juce::Label styleLbl, lyricsLbl, durLbl, voiceLbl, status;
+    juce::TextEditor styleBox, lyricsBox;
+    juce::Slider durSlider;
+    juce::ComboBox voiceBox;
+    juce::TextButton genBtn { "Generar" };
+};
+
+class SongWindow : public juce::DocumentWindow
+{
+public:
+    SongWindow() : juce::DocumentWindow (juce::String::fromUTF8 ("Generar canci\xc3\xb3n con IA"), juce::Colour (0xffe8e8e8), juce::DocumentWindow::closeButton)
+    {
+        panel = new SongPanel();
+        setUsingNativeTitleBar (true);
+        setContentOwned (panel, true);
+        setResizable (true, false);
+        setResizeLimits (420, 380, 1200, 1000);
+        centreWithSize (560, 520);
+        setVisible (true);
+    }
+    void closeButtonPressed() override { setVisible (false); }    // se conserva el texto
+    SongPanel* panel = nullptr;
+};
+
 // Busca plugins VST3 en segundo plano
 class PluginScanner : public juce::Thread
 {
@@ -254,6 +289,8 @@ private:
     void openEditor (int track, int slot);
     void closeWindowsFor (juce::AudioPluginInstance* p);
     void scanPlugins();
+    bool startGeneration (const SongRequest& req, bool fromChat);
+    void openSongPanel();
     void addInstrumentTrack();
     void openRoll (int track);
     void updateKeyboard();
@@ -276,7 +313,7 @@ private:
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
     juce::TextButton metroBtn { "Metronomo" };
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
-    juce::TextButton pluginBtn { "Plugins VST3" };
+    juce::TextButton pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
     juce::Label timeLabel, bpmCaption, bpmLabel, statusLabel, inLabel;
     juce::Slider inGainSlider;
@@ -290,6 +327,8 @@ private:
     juce::OwnedArray<PluginWindow> pluginWindows;   // se destruyen antes que el motor
     std::unique_ptr<PluginScanner> scanner;
     std::unique_ptr<PianoRollWindow> rollWin;
+    SongClient songClient;
+    std::unique_ptr<SongWindow> songWin;
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> meterArea;

@@ -882,6 +882,70 @@ void TimeRuler::paint (juce::Graphics& g)
 }
 
 //==============================================================================
+SongPanel::SongPanel()
+{
+    styleLbl.setText (U ("Estilo (ej: pop latino, 90 bpm, guitarra ac\xc3\xbastica)"), juce::dontSendNotification);
+    lyricsLbl.setText (U ("Letra (usa [verse], [chorus]...). D\xc3\xa9jala vac\xc3\xad" "a para una instrumental."), juce::dontSendNotification);
+    durLbl.setText (U ("Duraci\xc3\xb3n (s)"), juce::dontSendNotification);
+    voiceLbl.setText ("Voz", juce::dontSendNotification);
+    styleBox.setText ("instrumental 80s hiphop");
+    lyricsBox.setMultiLine (true, true);
+    lyricsBox.setReturnKeyStartsNewLine (true);
+    durSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    durSlider.setRange (10.0, 240.0, 1.0);
+    durSlider.setValue (60.0, juce::dontSendNotification);
+    durSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 22);
+    voiceBox.addItem ("Auto", 1);
+    voiceBox.addItem ("Hombre", 2);
+    voiceBox.addItem ("Mujer", 3);
+    voiceBox.setSelectedId (1, juce::dontSendNotification);
+    status.setColour (juce::Label::textColourId, theme::muted);
+    status.setText (U ("Se crear\xc3\xa1 un canal nuevo con la canci\xc3\xb3n."), juce::dontSendNotification);
+
+    genBtn.onClick = [this]
+    {
+        SongRequest r;
+        r.style = styleBox.getText().trim();
+        r.lyrics = lyricsBox.getText();
+        r.duration = durSlider.getValue();
+        r.vocal = juce::jmax (0, voiceBox.getSelectedId() - 1);
+        if (r.style.isEmpty())
+        {
+            setStatus (U ("Escribe un estilo primero."));
+            return;
+        }
+        if (onGenerate) onGenerate (r);
+    };
+
+    for (juce::Component* c : { (juce::Component*) &styleLbl, (juce::Component*) &lyricsLbl, (juce::Component*) &durLbl,
+                                (juce::Component*) &voiceLbl, (juce::Component*) &status, (juce::Component*) &styleBox,
+                                (juce::Component*) &lyricsBox, (juce::Component*) &durSlider, (juce::Component*) &voiceBox,
+                                (juce::Component*) &genBtn })
+        addAndMakeVisible (c);
+}
+
+void SongPanel::resized()
+{
+    auto r = getLocalBounds().reduced (14);
+    styleLbl.setBounds (r.removeFromTop (22));
+    styleBox.setBounds (r.removeFromTop (30));
+    r.removeFromTop (8);
+    auto row = r.removeFromTop (30);
+    durLbl.setBounds (row.removeFromLeft (90));
+    durSlider.setBounds (row);
+    r.removeFromTop (6);
+    auto row2 = r.removeFromTop (30);
+    voiceLbl.setBounds (row2.removeFromLeft (90));
+    voiceBox.setBounds (row2.removeFromLeft (160));
+    r.removeFromTop (8);
+    lyricsLbl.setBounds (r.removeFromTop (22));
+    auto bottom = r.removeFromBottom (60);
+    genBtn.setBounds (bottom.removeFromTop (36));
+    status.setBounds (bottom);
+    r.removeFromBottom (8);
+    lyricsBox.setBounds (r);
+}
+
 void PluginScanner::run()
 {
     const auto deadMans = engine.getPluginDataDir().getChildFile ("scan_dead.txt");
@@ -933,7 +997,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &delBtn, &silBtn, &undoBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &delBtn, &silBtn, &undoBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -945,6 +1009,7 @@ MainComponent::MainComponent()
     exportBtn.onClick = [this] { exportMix(); };
     audioBtn.onClick  = [this] { showAudioSettings(); };
     pluginBtn.onClick = [this] { scanPlugins(); };
+    songBtn.onClick   = [this] { openSongPanel(); };
     saveBtn.onClick   = [this] { saveProject(); };
     openBtn.onClick   = [this] { openProject(); };
     recBtn.setClickingTogglesState (false);
@@ -1018,6 +1083,17 @@ MainComponent::MainComponent()
         if (finished) saveBubblePosition();
     };
 
+    jhivi.onGenerate = [this] (const juce::String& style, double secs)
+    {
+        SongRequest r;
+        r.style = style;
+        r.duration = secs;
+        if (! startGeneration (r, true))
+            return juce::String::fromUTF8 ("Ya estoy generando otra canci\xc3\xb3n, espera a que termine.");
+        return juce::String::fromUTF8 ("Voy. Estoy generando \"") + style
+               + juce::String::fromUTF8 ("\" (" ) + juce::String ((int) secs)
+               + juce::String::fromUTF8 (" s). Tarda unos minutos, m\xc3\xa1s la primera vez porque enciendo el servidor de IA. Cuando termine la pongo en un canal nuevo y te aviso.");
+    };
     jhivi.onChanged     = [this] { syncAll(); };
     jhivi.onStartRecord = [this] { engine.startRecording(); syncAll(); };
 
@@ -1044,6 +1120,7 @@ MainComponent::~MainComponent()
     stopTimer();
     scanner.reset();
     rollWin.reset();
+    songWin.reset();
     pluginWindows.clear();
 }
 
@@ -1099,6 +1176,72 @@ void MainComponent::openEditor (int track, int slot)
         juce::MessageManager::callAsync ([this, closing] { pluginWindows.removeObject (closing); });
     });
     pluginWindows.add (w);
+}
+
+void MainComponent::openSongPanel()
+{
+    if (songWin == nullptr)
+    {
+        songWin = std::make_unique<SongWindow>();
+        songWin->panel->onGenerate = [this] (const SongRequest& r) { startGeneration (r, false); };
+    }
+    songWin->setVisible (true);
+    songWin->toFront (true);
+}
+
+bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
+{
+    if (songClient.isBusy())
+    {
+        setStatus (U ("Ya estoy generando una canci\xc3\xb3n. Espera a que termine."));
+        if (songWin != nullptr) songWin->panel->setStatus (U ("Ya hay una generaci\xc3\xb3n en curso."));
+        return false;
+    }
+    if (songWin != nullptr) songWin->panel->setBusy (true);
+    setStatus ("Generando: " + req.style);
+
+    juce::Component::SafePointer<MainComponent> sp (this);
+    const auto trackName = "IA: " + req.style.substring (0, 14);
+
+    songClient.generate (req,
+        [sp] (juce::String msg)
+        {
+            if (sp == nullptr) return;
+            sp->setStatus (msg);
+            if (sp->songWin != nullptr) sp->songWin->panel->setStatus (msg);
+        },
+        [sp, fromChat, trackName] (juce::File file, juce::String err)
+        {
+            if (sp == nullptr) return;
+            auto finishMsg = [sp, fromChat] (const juce::String& m)
+            {
+                sp->setStatus (m);
+                if (sp->songWin != nullptr) { sp->songWin->panel->setStatus (m); sp->songWin->panel->setBusy (false); }
+                if (fromChat) sp->chat.addLine ("Jhivi", m);
+            };
+            if (err.isNotEmpty())
+            {
+                finishMsg ("No pude generar la canci\xc3\xb3n: " + err);
+                return;
+            }
+            auto& eng = sp->engine;
+            if (! eng.addTrack())
+            {
+                finishMsg (juce::String::fromUTF8 ("La canci\xc3\xb3n est\xc3\xa1 lista pero no quedan canales libres. Archivo: ") + file.getFullPathName());
+                return;
+            }
+            const int t = eng.getNumTracks() - 1;
+            eng.clearTrack (t);
+            auto& tr = eng.tracks[(size_t) t];
+            tr.name = trackName;
+            tr.armed = false; tr.solo = false; tr.mute = false;
+            const bool ok = eng.importFile (t, file);
+            sp->syncStripCount();
+            if (t < sp->strips.size()) sp->strips[t]->syncFromTrack();
+            finishMsg (ok ? juce::String::fromUTF8 ("Listo, la canci\xc3\xb3n est\xc3\xa1 en el canal \"") + trackName + juce::String::fromUTF8 ("\". Dale a Play.")
+                          : juce::String::fromUTF8 ("Se gener\xc3\xb3 pero no pude leer el archivo: ") + file.getFullPathName());
+        });
+    return true;
 }
 
 void MainComponent::openRoll (int track)
@@ -1632,6 +1775,7 @@ void MainComponent::resized()
     undoBtn.setBounds   (row2.removeFromLeft (118).reduced (2));
     row2.removeFromLeft (10);
     pluginBtn.setBounds (row2.removeFromLeft (120).reduced (2));
+    songBtn.setBounds   (row2.removeFromLeft (140).reduced (2));
 
     auto row3 = top.removeFromTop (34);
     inLabel.setBounds (row3.removeFromLeft (62));

@@ -14,7 +14,9 @@ public:
     juce::String handle (const juce::String& text);
 
     std::function<void()> onChanged;        // la interfaz se actualiza (sliders, botones)
-    std::function<void()> onStartRecord;    // pide a la interfaz iniciar la grabacion
+    std::function<void()> onStartRecord;
+    // pide a la interfaz generar musica con IA (estilo, segundos); devuelve lo que Jhivi contesta
+    std::function<juce::String (const juce::String& style, double seconds)> onGenerate;    // pide a la interfaz iniciar la grabacion
 
 private:
     int findTrack (const juce::StringArray& words, const juce::String& norm, bool& all) const;

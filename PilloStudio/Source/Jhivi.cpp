@@ -100,6 +100,46 @@ juce::String Jhivi::handle (const juce::String& text)
         return U ("Listo, a\xc3\xb1" "adi el canal \"") + engine.tracks[(size_t) engine.getNumTracks() - 1].name + "\".";
     }
 
+    // --- generar musica con IA ---
+    {
+        static const char* verbs[] = { "hazme", "haz", "genera", "generame", "crea", "creame", "componme", "compon", "quiero", "necesito", "dame" };
+        static const char* fillers[] = { "hazme", "haz", "genera", "generame", "crea", "creame", "componme", "compon", "quiero",
+                                         "necesito", "dame", "me", "un", "una", "uno", "unos", "unas", "por", "favor", "que", "suene", "como" };
+        bool starts = false;
+        for (auto* v : verbs) starts = starts || (words.size() > 0 && words[0] == v);
+        const bool music = has ("cancion") || has ("beat") || has ("instrumental") || has ("tema") || has ("musica")
+                           || has ("base") || has ("ritmo") || has ("melodia") || has ("rola");
+        const bool mixing = sub ("mezcla") || sub ("volumen") || sub ("reverb") || sub ("sube") || sub ("baja")
+                            || sub ("fuerte") || sub ("suave") || sub ("silencia") || sub ("pista") || sub ("canal");
+        if (starts && music && ! mixing && onGenerate)
+        {
+            auto toks = juce::StringArray::fromTokens (text.trim(), " ", "");
+            toks.removeEmptyStrings();
+            while (toks.size() > 0)
+            {
+                bool drop = false;
+                for (auto* f : fillers) drop = drop || normalise (toks[0]) == f;
+                if (! drop) break;
+                toks.remove (0);
+            }
+            double secs = 60.0;
+            for (int i = 0; i + 1 < words.size(); ++i)
+            {
+                const int num = words[i].getIntValue();
+                if (num > 0 && words[i + 1].startsWith ("seg")) secs = num;
+                if (num > 0 && words[i + 1].startsWith ("min")) secs = num * 60.0;
+            }
+            secs = juce::jlimit (10.0, 240.0, secs);
+            auto style = toks.joinIntoString (" ").trim();
+            if (style.isEmpty())
+                return U ("\xc2\xbf" "De qu\xc3\xa9 estilo la quieres? Por ejemplo: \"hazme un beat de hiphop 80s\".");
+            const bool wantsVoice = sub ("con voz") || sub ("con letra") || sub ("cantada") || sub ("cantante");
+            if (! wantsVoice && (has ("beat") || has ("instrumental") || has ("base") || has ("ritmo") || has ("melodia")))
+                style += ", instrumental";
+            return onGenerate (style, secs);
+        }
+    }
+
     // --- solo ---
     if (has ("solo") && (sub ("quita") || sub ("desactiva") || sub ("sin solo") || sub ("apaga")))
     {
