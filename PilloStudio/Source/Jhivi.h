@@ -25,6 +25,8 @@ public:
     std::function<juce::String (int track)> onSeparate;
     // convierte el audio del canal en notas (piano roll)
     std::function<juce::String (int track)> onToMidi;
+    // abre el piano roll de un canal de instrumento/MIDI
+    std::function<juce::String (int track)> onOpenRoll;
 
     // --- cerebro con modelo de lenguaje local ---
     bool lastUnderstood = true;                 // false si las reglas no entendieron la orden

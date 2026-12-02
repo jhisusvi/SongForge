@@ -441,6 +441,10 @@ juce::String Jhivi::applyActions (const juce::var& actions)
         {
             if (ok) line (onSeparate (t));
         }
+        else if (what == "open_roll" && onOpenRoll)
+        {
+            if (ok) line (onOpenRoll (t));
+        }
         else if (what == "to_midi" && onToMidi)
         {
             if (ok) line (onToMidi (t));

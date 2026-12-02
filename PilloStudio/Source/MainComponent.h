@@ -474,7 +474,7 @@ private:
     std::unique_ptr<MixerWindow> mixerWin;
     SongClient songClient;
     LlmClient llm;
-    bool llmHintShown = false;
+    bool llmHintShown = false, llmBroken = false;
     std::unique_ptr<SongWindow> songWin;
 
     std::unique_ptr<juce::FileChooser> chooser;

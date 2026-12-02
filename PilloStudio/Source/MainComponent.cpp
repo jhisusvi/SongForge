@@ -2050,6 +2050,13 @@ MainComponent::MainComponent()
                + juce::String::fromUTF8 ("\" (" ) + juce::String ((int) secs)
                + juce::String::fromUTF8 (" s). Tarda unos minutos, m\xc3\xa1s la primera vez porque enciendo el servidor de IA. Cuando termine la pongo en un canal nuevo y te aviso.");
     };
+    jhivi.onOpenRoll = [this] (int t)
+    {
+        if (! engine.tracks[(size_t) t].isInstrument.load())
+            return juce::String::fromUTF8 ("Ese canal es de audio. Usa FX > Audio a MIDI para sacarle las notas.");
+        openRoll (t);
+        return juce::String::fromUTF8 ("Abr\xc3\xad el piano roll de \"") + engine.tracks[(size_t) t].name + "\".";
+    };
     jhivi.onToMidi = [this] (int t)
     {
         if (! startAudioToMidi (t, true))
@@ -2752,6 +2759,7 @@ namespace
         "{\"do\":\"new_track\"}   {\"do\":\"rename\",\"track\":1,\"name\":\"Voz\"}   {\"do\":\"undo\"}\n"
         "{\"do\":\"generate\",\"style\":\"hiphop 80s oscuro\",\"seconds\":60}  (crea una cancion con IA)\n"
         "{\"do\":\"separate\",\"track\":1}  (separa voz, bateria, bajo y otros)\n"
+        "{\"do\":\"open_roll\",\"track\":1}  (abre el piano roll de un canal MIDI o de instrumento)\n"
         "{\"do\":\"to_midi\",\"track\":1}  (saca las notas de un canal de audio y las abre en el piano roll)\n"
         "{\"do\":\"auto_mix\",\"mix\":true,\"master\":true,\"target\":-14}  (mezcla y master automaticos)\n"
         "Reglas: usa solo canales que existan; si la peticion es una pregunta o consejo, responde en \"say\" y deja \"actions\" vacio; "
@@ -2759,29 +2767,81 @@ namespace
         "Si no sabes a que canal se refiere, pregunta en \"say\" sin actions.";
 }
 
+namespace
+{
+    juce::String plainName (juce::String s)
+    {
+        s = s.toLowerCase();
+        const char* from[] = { "\xc3\xa1", "\xc3\xa9", "\xc3\xad", "\xc3\xb3", "\xc3\xba", "\xc3\xbc", "\xc3\xb1" };
+        const char* to[]   = { "a", "e", "i", "o", "u", "u", "n" };
+        for (int i = 0; i < 7; ++i)
+            s = s.replace (juce::CharPointer_UTF8 (from[i]), to[i]);
+        s = s.replaceCharacter ('-', ' ').replaceCharacter ('_', ' ').replaceCharacter (',', ' ');
+        while (s.contains ("  ")) s = s.replace ("  ", " ");
+        return s.trim();
+    }
+}
+
 void MainComponent::sendChat (const juce::String& text)
 {
     chat.addLine (U ("T\xc3\xba"), text);
-    const auto reply = jhivi.handle (text);
-    if (jhivi.lastUnderstood)
+
+    // Frases largas o con varias ordenes: directo al modelo (las reglas solo cogerian una parte)
+    const int nWords = juce::StringArray::fromTokens (text.trim(), " ", "").size();
+    const bool complex = nWords >= 8 || text.containsChar (',') || text.containsChar ('"')
+                         || text.containsIgnoreCase (" y ") || text.containsIgnoreCase (" luego ")
+                         || text.containsIgnoreCase (" despues ") || text.containsIgnoreCase (" tambien ");
+    juce::String ruleReply;
+    if (! (complex && ! llmBroken))
     {
-        chat.addLine ("Jhivi", reply);
-        return;
+        ruleReply = jhivi.handle (text);
+        if (jhivi.lastUnderstood || llmBroken)
+        {
+            chat.addLine ("Jhivi", ruleReply);
+            return;
+        }
     }
     if (llm.isBusy())
     {
         chat.addLine ("Jhivi", U ("Sigo pensando en lo anterior, dame un momento."));
         return;
     }
-    chat.addLine ("Jhivi", U ("Pensando..."));
-    const auto system = juce::String (brainPrompt) + "\nEstado actual:\n" + jhivi.describeState();
+    chat.addLine ("Jhivi", U ("Pensando... (la primera vez tarda m\xc3\xa1s porque carga el modelo)"));
+    // Pista para el modelo: canales cuyo nombre aparece en la frase (y su version MIDI si habla de MIDI/notas)
+    juce::String hint;
+    {
+        const auto q = plainName (text);
+        const bool midiWords = q.contains ("midi") || q.contains ("notas") || q.contains ("piano roll");
+        int best = 0;
+        for (int i = 0; i < engine.getNumTracks(); ++i)
+        {
+            const auto nm = plainName (engine.tracks[(size_t) i].name);
+            if (nm.length() >= 3 && q.contains (nm) && ! nm.endsWith (" midi"))
+                best = juce::jmax (best, nm.length());
+        }
+        for (int i = 0; i < engine.getNumTracks(); ++i)
+        {
+            const auto raw = engine.tracks[(size_t) i].name;
+            const auto nm = plainName (raw);
+            const bool isMidiName = nm.endsWith (" midi");
+            const bool direct = nm.length() >= 3 && q.contains (nm) && nm.length() == best && ! isMidiName;
+            const bool midiTwin = midiWords && isMidiName && best > 0 && nm.startsWith (plainName (raw).substring (0, 0))
+                                  && q.contains (nm.dropLastCharacters (5)) && nm.dropLastCharacters (5).length() == best;
+            if (direct || midiTwin || (isMidiName && q.contains (nm)))
+                hint << "El usuario menciona el canal " << (i + 1) << " (\"" << raw << "\"). ";
+        }
+        if (hint.isNotEmpty())
+            hint = "\nIMPORTANTE: " + hint + "Usa EXACTAMENTE esos numeros de canal. Si pide algo del MIDI, usa el canal cuyo nombre termina en MIDI.";
+    }
+    const auto system = juce::String (brainPrompt) + "\nEstado actual:\n" + jhivi.describeState() + hint;
     juce::Component::SafePointer<MainComponent> sp (this);
-    llm.ask (system, text, [sp, reply] (juce::String json, juce::String err)
+    llm.ask (system, text, [sp, ruleReply, text] (juce::String json, juce::String err)
     {
         if (sp == nullptr) return;
         if (err.isNotEmpty())
         {
-            auto m = reply;
+            sp->llmBroken = true;
+            auto m = ruleReply.isEmpty() ? sp->jhivi.handle (text) : ruleReply;
             if (! sp->llmHintShown)
             {
                 sp->llmHintShown = true;
@@ -2797,7 +2857,7 @@ void MainComponent::sendChat (const juce::String& text)
         if (done.isNotEmpty())
             out += (out.isNotEmpty() ? "\n" : "") + done;
         if (out.isEmpty())
-            out = reply;
+            out = ruleReply.isEmpty() ? juce::String::fromUTF8 ("No he sabido qu\xc3\xa9 hacer con eso. \xc2\xbf" "Me lo dices de otra forma?") : ruleReply;
         sp->chat.addLine ("Jhivi", out);
     });
 }
