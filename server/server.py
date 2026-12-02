@@ -184,6 +184,9 @@ class ConvertRequest(BaseModel):
     target: str          # muestra limpia de la voz nueva (10-30 s)
     steps: int = 30
     f0: bool = True      # True para canto
+    semitones: int = 0   # transposicion
+    checkpoint: str = "" # modelo entrenado (vacio = modelo base)
+    config: str = ""
 
 
 @app.post("/convert")
@@ -201,6 +204,10 @@ def convert(req: ConvertRequest):
     cmd = [py, "inference.py", "--source", req.source, "--target", req.target, "--output", str(out),
            "--diffusion-steps", str(max(4, min(100, req.steps))), "--fp16", "True",
            "--f0-condition", "True" if req.f0 else "False"]
+    if req.semitones:
+        cmd += ["--semi-tone-shift", str(max(-24, min(24, req.semitones)))]
+    if req.checkpoint and req.config:
+        cmd += ["--checkpoint", req.checkpoint, "--config", req.config]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     proc = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, creationflags=flags)
     try:
@@ -213,6 +220,92 @@ def convert(req: ConvertRequest):
         tail = (proc.stderr.strip().splitlines() or ["error desconocido"])[-1]
         raise HTTPException(status_code=500, detail="Fallo el cambio de voz: " + tail)
     return {"path": str(wavs[0])}
+
+
+# ---------------- entrenamiento de voces (Seed-VC fine-tuning) ----------------
+TRAIN = {"running": False, "name": "", "proc": None, "returncode": None, "log": None, "started": 0.0}
+TRAIN_LOCK = threading.Lock()
+
+
+class TrainRequest(BaseModel):
+    name: str
+    dataset: str         # carpeta con clips de audio (1-30 s) de la voz
+    steps: int = 1000
+    singing: bool = True
+
+
+def _train_config(folder: Path, singing: bool):
+    presets = folder / "configs" / "presets"
+    pattern = "*whisper_base_f0_44k*.yml" if singing else "*xlsr_tiny*.yml"
+    found = sorted(presets.glob(pattern))
+    return found[0] if found else None
+
+
+def _train_worker(cmd, folder, log_path):
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        proc = subprocess.Popen(cmd, cwd=folder, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
+        TRAIN["proc"] = proc
+        code = proc.wait()
+    TRAIN["returncode"] = code
+    TRAIN["running"] = False
+
+
+@app.post("/train")
+def train(req: TrainRequest):
+    cfg = read_config()
+    py, folder = cfg.get("seedvc_python", ""), cfg.get("seedvc_dir", "")
+    if not py or not Path(py).exists() or not (Path(folder) / "train.py").exists():
+        raise HTTPException(status_code=500, detail="El cambio de voz no esta instalado: ejecuta Instalar_Voz.bat")
+    if not Path(req.dataset).is_dir():
+        raise HTTPException(status_code=400, detail="No encuentro la carpeta de audios de la voz")
+    config = _train_config(Path(folder), req.singing)
+    if config is None:
+        raise HTTPException(status_code=500, detail="No encuentro la configuracion de entrenamiento de Seed-VC")
+    name = "".join(c for c in req.name if c.isalnum() or c in "-_") or "voz"
+    with TRAIN_LOCK:
+        if TRAIN["running"]:
+            raise HTTPException(status_code=409, detail="Ya hay un entrenamiento en marcha")
+        steps = max(100, min(20000, req.steps))
+        cmd = [py, "train.py", "--config", str(config), "--dataset-dir", req.dataset, "--run-name", name,
+               "--batch-size", "2", "--max-steps", str(steps), "--max-epochs", "1000",
+               "--save-every", str(max(100, min(500, steps // 2))), "--num-workers", "0"]
+        log_path = Path.home() / "SongForge" / f"train_{name}.log"
+        TRAIN.update(running=True, name=name, returncode=None, log=str(log_path), started=time.time())
+        threading.Thread(target=_train_worker, args=(cmd, folder, log_path), daemon=True).start()
+    return {"started": True, "name": name}
+
+
+@app.get("/train_status")
+def train_status():
+    cfg = read_config()
+    folder = cfg.get("seedvc_dir", "")
+    out = {"running": TRAIN["running"], "name": TRAIN["name"], "returncode": TRAIN["returncode"], "log": "",
+           "checkpoint": "", "config": "", "seconds": int(time.time() - TRAIN["started"]) if TRAIN["started"] else 0}
+    if TRAIN["log"]:
+        try:
+            text = Path(TRAIN["log"]).read_text(encoding="utf-8", errors="replace").replace("\r", "\n")
+            out["log"] = "\n".join([ln for ln in text.splitlines() if ln.strip()][-6:])
+        except OSError:
+            pass
+    if TRAIN["name"] and folder:
+        run = Path(folder) / "runs" / TRAIN["name"]
+        pths = sorted(run.glob("*.pth"), key=lambda p: p.stat().st_mtime, reverse=True) if run.exists() else []
+        ymls = sorted(run.glob("*.yml")) if run.exists() else []
+        if pths and ymls:
+            out["checkpoint"], out["config"] = str(pths[0]), str(ymls[0])
+    return out
+
+
+@app.post("/train_stop")
+def train_stop():
+    proc = TRAIN.get("proc")
+    if TRAIN["running"] and proc is not None:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    return {"ok": True}
 
 
 @app.get("/health")

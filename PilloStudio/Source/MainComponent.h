@@ -3,6 +3,7 @@
 #include "Jhivi.h"
 #include "SongClient.h"
 #include "LlmClient.h"
+#include "VoiceStudio.h"
 
 // Una fila de pista: nombre, armar (R), silenciar (M), importar (+), volumen, reverb y forma de onda.
 // Raton sobre la onda: clic = mover el cursor, arrastrar = seleccionar tramo, Shift+arrastrar = mover el audio.
@@ -397,6 +398,9 @@ public:
     void resized() override;
     bool isInterestedInFileDrag (const juce::StringArray&) override { return true; }
     void filesDropped (const juce::StringArray& files, int x, int y) override;
+public:
+    void openPaths (const juce::StringArray& paths) { filesDropped (paths, 0, 0); }
+private:
 
 private:
     void timerCallback() override;
@@ -433,7 +437,11 @@ private:
     bool startSeparation (int track, bool fromChat);
     bool startAudioToMidi (int track, bool fromChat);
     bool startVoiceConversion (int track, bool fromChat);
-    juce::File voiceRef;                    // ultima muestra de voz elegida como destino
+    void openVoices();
+    VoiceStudio* ensureVoiceStudio();
+    void showProblem (const juce::String& title, const juce::String& msg);
+    std::unique_ptr<VoiceWindow> voiceWin;
+    VoiceStudio* voiceStudio = nullptr;
     void openSongPanel();
     void addInstrumentTrack();
     void openRoll (int track);
@@ -458,7 +466,7 @@ private:
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
     juce::TextButton metroBtn { "Metronomo" };
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
-    juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
+    juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, voicesBtn { "Voces" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
     juce::Label timeLabel, bpmCaption, bpmLabel, statusLabel, inLabel;
     juce::TextButton bpmDownBtn { "-" }, bpmUpBtn { "+" };

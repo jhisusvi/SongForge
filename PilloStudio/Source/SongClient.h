@@ -31,10 +31,24 @@ public:
                    std::function<void (juce::String)> onStatus,
                    std::function<void (std::map<juce::String, juce::File>, juce::String)> onDone);
 
-    // Cambia la voz de 'source' por la de 'reference' (Seed-VC). onDone: archivo resultante, error
-    void convertVoice (const juce::File& source, const juce::File& reference,
+    // Cambio de voz (Seed-VC). 'reference' = muestra de la voz destino.
+    struct VoiceOptions
+    {
+        juce::String checkpoint, config;     // modelo entrenado (vacio = modelo base)
+        int semitones = 0;                   // transposicion
+        int steps = 30;                      // calidad (mas pasos = mejor y mas lento)
+        bool f0 = true;                      // true para voz cantada
+    };
+    void convertVoice (const juce::File& source, const juce::File& reference, const VoiceOptions& opt,
                        std::function<void (juce::String)> onStatus,
                        std::function<void (juce::File, juce::String)> onDone);
+
+    // Entrenamiento de una voz (el servidor lo hace en segundo plano; se consulta con trainStatus)
+    void startTraining (const juce::String& name, const juce::File& datasetDir, int steps, bool singing,
+                        std::function<void (juce::String)> onStatus,
+                        std::function<void (juce::String)> onDone);          // onDone: error ("" = arrancado)
+    void trainStatus (std::function<void (juce::var)> onDone);               // var vacio si no hay respuesta
+    void stopTraining();
 
 private:
     struct State
@@ -43,4 +57,7 @@ private:
     };
     std::shared_ptr<State> state;
     static juce::String ensureServer (State& st, const std::function<void (const juce::String&)>& say);
+    // POST con reintento: si el servidor es una version vieja ("Not Found") lo reinicia y repite
+    static bool callServer (State& st, const std::function<void (const juce::String&)>& say,
+                            const juce::String& path, const juce::String& body, int timeoutMs, juce::var& reply);
 };

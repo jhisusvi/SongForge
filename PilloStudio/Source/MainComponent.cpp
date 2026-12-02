@@ -1950,7 +1950,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &mixBtn, &delBtn, &silBtn, &undoBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -1965,6 +1965,7 @@ MainComponent::MainComponent()
     songBtn.onClick   = [this] { openSongPanel(); };
     midiBtn.onClick   = [this] { showMidiMenu(); };
     mixerBtn.onClick  = [this] { openMixer(); };
+    voicesBtn.onClick = [this] { openVoices(); };
     mixBtn.onClick    = [this] { showMixMenu(); };
     saveBtn.onClick   = [this] { saveProject(); };
     openBtn.onClick   = [this] { openProject(); };
@@ -2060,10 +2061,7 @@ MainComponent::MainComponent()
     {
         if (! startVoiceConversion (t, true))
             return juce::String::fromUTF8 ("No puedo cambiar la voz ahora: el canal no tiene audio o hay otra tarea de IA en curso.");
-        return voiceRef == juce::File()
-                 ? juce::String::fromUTF8 ("Elige en la ventana una muestra limpia de la voz nueva (10 a 30 s, sin m\xc3\xbasica) y empiezo.")
-                 : juce::String::fromUTF8 ("Voy. Cambio la voz usando la muestra ") + voiceRef.getFileName()
-                       + juce::String::fromUTF8 (". Tarda unos minutos.");
+        return juce::String::fromUTF8 ("Voy. Cambio la voz con la voz activa del m\xc3\xb3" "dulo de voces. Tarda unos minutos.");
     };
     jhivi.onOpenRoll = [this] (int t)
     {
@@ -2122,6 +2120,8 @@ MainComponent::~MainComponent()
     rollWin.reset();
     songWin.reset();
     autoMixer.reset();
+    voiceWin.reset();
+    voiceStudio = nullptr;
     mixerWin.reset();
     pluginWindows.clear();
 }
@@ -2324,83 +2324,66 @@ bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
     return true;
 }
 
+void MainComponent::showProblem (const juce::String& title, const juce::String& msg)
+{
+    setStatus (msg.upToFirstOccurrenceOf ("\n", false, false));
+    juce::NativeMessageBox::showAsync (juce::MessageBoxOptions::makeOptionsOk (juce::MessageBoxIconType::WarningIcon, title, msg), nullptr);
+}
+
+VoiceStudio* MainComponent::ensureVoiceStudio()
+{
+    if (voiceWin == nullptr)
+    {
+        VoiceStudio::Hooks h;
+        juce::Component::SafePointer<MainComponent> sp (this);
+        h.setStatus = [sp] (const juce::String& m) { if (sp != nullptr) sp->setStatus (m); };
+        h.showProblem = [sp] (const juce::String& t, const juce::String& m) { if (sp != nullptr) sp->showProblem (t, m); };
+        h.addChannel = [sp] (const juce::String& name, const juce::File& wav) -> int
+        {
+            if (sp == nullptr) return -1;
+            auto& eng = sp->engine;
+            if (! eng.addTrack()) return -1;
+            const int t = eng.getNumTracks() - 1;
+            eng.clearTrack (t);
+            auto& tr = eng.tracks[(size_t) t];
+            tr.name = name;
+            tr.armed = false; tr.solo = false; tr.mute = false;
+            const bool ok = eng.importFile (t, wav);
+            sp->syncStripCount();
+            sp->syncAll();
+            return ok ? t : -1;
+        };
+        voiceStudio = new VoiceStudio (engine, songClient, h);
+        voiceWin = std::make_unique<VoiceWindow>();
+        voiceWin->init (voiceStudio);
+        voiceWin->setVisible (false);
+    }
+    return voiceStudio;
+}
+
+void MainComponent::openVoices()
+{
+    ensureVoiceStudio();
+    voiceStudio->refreshTracks();
+    voiceWin->setVisible (true);
+    voiceWin->toFront (true);
+}
+
 bool MainComponent::startVoiceConversion (int track, bool fromChat)
 {
     if (track < 0 || track >= engine.getNumTracks()) return false;
     auto& src = engine.tracks[(size_t) track];
     if (src.isInstrument.load() || src.length.load() <= 0) return false;
     if (songClient.isBusy()) return false;
-
-    auto run = [this, track, fromChat] (juce::File reference)
+    auto* vs = ensureVoiceStudio();
+    if (! vs->hasUsableVoice())
     {
-        if (track >= engine.getNumTracks()) return;
-        const auto dir = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
-                             .getChildFile ("SongForge").getChildFile ("output");
-        dir.createDirectory();
-        const auto wav = dir.getChildFile ("pillo_vc_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
-        if (! engine.saveTrackWav (track, wav))
-        {
-            setStatus (U ("No pude preparar el audio del canal."));
-            return;
-        }
-        const auto baseName = engine.tracks[(size_t) track].name;
-        setStatus ("Cambiando la voz de: " + baseName);
-        juce::Component::SafePointer<MainComponent> sp (this);
-        songClient.convertVoice (wav, reference,
-            [sp] (juce::String msg) { if (sp != nullptr) sp->setStatus (msg); },
-            [sp, fromChat, baseName, wav] (juce::File out, juce::String err)
-            {
-                if (sp == nullptr) return;
-                wav.deleteFile();
-                auto say = [sp, fromChat] (const juce::String& m)
-                {
-                    sp->setStatus (m);
-                    if (fromChat) sp->chat.addLine ("Jhivi", m);
-                };
-                if (err.isNotEmpty())
-                {
-                    say ("No pude cambiar la voz: " + err);
-                    return;
-                }
-                auto& eng = sp->engine;
-                if (! eng.addTrack())
-                {
-                    say (juce::String::fromUTF8 ("La voz nueva est\xc3\xa1 lista pero no quedan canales libres. Archivo: ") + out.getFullPathName());
-                    return;
-                }
-                const int t = eng.getNumTracks() - 1;
-                eng.clearTrack (t);
-                auto& tr = eng.tracks[(size_t) t];
-                tr.name = baseName.substring (0, 16) + " - voz nueva";
-                tr.armed = false; tr.solo = false; tr.mute = false;
-                const bool ok = eng.importFile (t, out);
-                sp->syncStripCount();
-                sp->syncAll();
-                say (ok ? juce::String::fromUTF8 ("Listo: el canal \"") + tr.name + juce::String::fromUTF8 ("\" tiene la voz cambiada. Silencia el original para o\xc3\xadrla sola.")
-                        : juce::String::fromUTF8 ("Se convirti\xc3\xb3 pero no pude leer el archivo: ") + out.getFullPathName());
-            });
-    };
-
-    if (voiceRef.existsAsFile())
-    {
-        run (voiceRef);
+        openVoices();
+        setStatus (U ("Primero elige o crea una voz en el m\xc3\xb3" "dulo de voces."));
+        if (fromChat) chat.addLine ("Jhivi", U ("Abr\xc3\xad el m\xc3\xb3" "dulo de voces: elige o crea una voz y vuelve a pedirmelo."));
         return true;
     }
-    chooser = std::make_unique<juce::FileChooser> (U ("Elige una muestra limpia de la voz nueva (10-30 s)"), juce::File(),
-                                                   "*.wav;*.mp3;*.flac;*.aiff;*.ogg");
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [this, run] (const juce::FileChooser& fc)
-    {
-        const auto f = fc.getResult();
-        if (f == juce::File())
-        {
-            setStatus (U ("Cambio de voz cancelado."));
-            return;
-        }
-        voiceRef = f;
-        run (f);
-    });
-    return true;
+    return vs->convertTrack (track);
 }
 
 bool MainComponent::startAudioToMidi (int track, bool fromChat)
@@ -2497,6 +2480,7 @@ bool MainComponent::startSeparation (int track, bool fromChat)
             if (err.isNotEmpty())
             {
                 say ("No pude separar las pistas: " + err);
+                sp->showProblem (U ("No pude separar las pistas"), err);
                 return;
             }
             struct Item { const char* key; const char* label; };
@@ -2687,9 +2671,8 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
     menu.addSeparator();
     if (! engine.tracks[(size_t) track].isInstrument.load())
     {
-        menu.addItem (9030, U ("Cambiar la voz de este canal..."));
-        if (voiceRef.existsAsFile())
-            menu.addItem (9031, U ("Elegir otra muestra de voz (ahora: ") + voiceRef.getFileName() + ")");
+        menu.addItem (9030, U ("Cambiar la voz de este canal (voz activa)"));
+        menu.addItem (9031, U ("Abrir el m\xc3\xb3" "dulo de voces..."));
     }
     if (! engine.tracks[(size_t) track].isInstrument.load())
         menu.addItem (9011, U ("Audio a MIDI (abrir notas en piano roll)"));
@@ -2705,8 +2688,8 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         if (r == 0) return;
         if (r == 1) { scanPlugins(); return; }
         if (r == 9020) { deleteTrack (track); return; }
-        if (r == 9031) voiceRef = juce::File();
-        if (r == 9030 || r == 9031)
+        if (r == 9031) { openVoices(); return; }
+        if (r == 9030)
         {
             if (! startVoiceConversion (track, false))
                 setStatus (U ("No puedo: el canal no tiene audio o hay otra tarea de IA en curso."));
@@ -2920,7 +2903,7 @@ void MainComponent::deleteTrack (int track)
                                                       "Borrar", "Cancelar"),
         [sp, track, name] (int result)
         {
-            if (sp == nullptr || result != 1) return;      // 1 = primer boton
+            if (sp == nullptr || result != 0) return;      // 0 = primer boton (Borrar)
             auto& eng = sp->engine;
             if (track >= eng.getNumTracks()) return;
             // cerrar todo lo que apunte a canales que van a moverse
@@ -3249,6 +3232,7 @@ void MainComponent::resized()
     metroBtn.setBounds (row.removeFromLeft (100).reduced (2));
     midiBtn.setBounds  (row.removeFromLeft (70).reduced (2));
     mixerBtn.setBounds (row.removeFromLeft (80).reduced (2));
+    voicesBtn.setBounds (row.removeFromLeft (76).reduced (2));
 
     auto row2 = top.removeFromTop (36);
     audioBtn.setBounds  (row2.removeFromLeft (80).reduced (2));

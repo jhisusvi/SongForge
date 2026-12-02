@@ -15,13 +15,15 @@ juce_add_gui_app(PilloStudio
 
 juce_add_binary_data(PilloAssets SOURCES
     Resources/jhivi.png
-    Resources/pillo.png)
+    Resources/pillo.png
+    Resources/pillo_file.ico)
 
 target_sources(PilloStudio PRIVATE
     Source/Main.cpp
     Source/Engine.cpp
     Source/Jhivi.cpp
     Source/LlmClient.cpp
+    Source/VoiceStudio.cpp
     Source/SongClient.cpp
     Source/MainComponent.cpp)
 

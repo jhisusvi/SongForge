@@ -20,6 +20,31 @@ namespace
             s->readEntireStreamAsString();
     }
 
+    bool postJson (const juce::String& path, const juce::String& body, int timeoutMs, juce::var& reply)
+    {
+        juce::URL url = juce::URL ("http://127.0.0.1:8765" + path).withPOSTData (body);
+        auto options = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
+                           .withExtraHeaders ("Content-Type: application/json")
+                           .withConnectionTimeoutMs (timeoutMs);
+        if (auto stream = url.createInputStream (options))
+        {
+            reply = juce::JSON::parse (stream->readEntireStreamAsString());
+            return true;
+        }
+        return false;
+    }
+
+    // Apaga solo el proceso que escucha en el puerto 8765 (el servidor viejo)
+    void killServer()
+    {
+        juce::ChildProcess p;
+        if (p.start ("powershell -NoProfile -Command \"Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue "
+                     "| ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }\"", 0))
+            p.waitForProcessToFinish (15000);
+        for (int i = 0; i < 20 && serverAlive (500); ++i)
+            juce::Thread::sleep (500);
+    }
+
     juce::String readConfig (const juce::String& key)
     {
         auto cfg = juce::File::getSpecialLocation (juce::File::userHomeDirectory)
@@ -46,6 +71,22 @@ namespace
         obj->setProperty ("style_influence", 50.0);
         return juce::JSON::toString (juce::var (obj));
     }
+}
+
+bool SongClient::callServer (State& st, const std::function<void (const juce::String&)>& say,
+                             const juce::String& path, const juce::String& body, int timeoutMs, juce::var& reply)
+{
+    bool ok = postJson (path, body, timeoutMs, reply);
+    if (ok && reply["detail"].toString() == "Not Found")
+    {
+        say ("El servidor era una version antigua; lo reinicio...");
+        killServer();
+        st.helloSent = false;
+        if (ensureServer (st, say).isNotEmpty())
+            return false;
+        ok = postJson (path, body, timeoutMs, reply);
+    }
+    return ok;
 }
 
 SongClient::SongClient() : state (std::make_shared<State>()) {}
@@ -115,13 +156,9 @@ void SongClient::separate (const juce::File& wav,
         auto* obj = new juce::DynamicObject();
         obj->setProperty ("path", wav.getFullPathName());
         obj->setProperty ("model", juce::String ("htdemucs"));
-        juce::URL url = juce::URL ("http://127.0.0.1:8765/separate").withPOSTData (juce::JSON::toString (juce::var (obj)));
-        auto options = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
-                           .withExtraHeaders ("Content-Type: application/json")
-                           .withConnectionTimeoutMs (20 * 60 * 1000);
-        if (auto stream = url.createInputStream (options))
+        juce::var reply;
+        if (callServer (*st, say, "/separate", juce::JSON::toString (juce::var (obj)), 20 * 60 * 1000, reply))
         {
-            auto reply = juce::JSON::parse (stream->readEntireStreamAsString());
             std::map<juce::String, juce::File> files;
             if (auto* d = reply["stems"].getDynamicObject())
                 for (auto& p : d->getProperties())
@@ -136,7 +173,7 @@ void SongClient::separate (const juce::File& wav,
     });
 }
 
-void SongClient::convertVoice (const juce::File& source, const juce::File& reference,
+void SongClient::convertVoice (const juce::File& source, const juce::File& reference, const VoiceOptions& opt,
                                std::function<void (juce::String)> onStatus,
                                std::function<void (juce::File, juce::String)> onDone)
 {
@@ -145,7 +182,7 @@ void SongClient::convertVoice (const juce::File& source, const juce::File& refer
         return;
 
     auto st = state;
-    juce::Thread::launch ([st, source, reference, onStatus, onDone]
+    juce::Thread::launch ([st, source, reference, opt, onStatus, onDone]
     {
         auto say = [onStatus] (const juce::String& m)
         {
@@ -167,15 +204,14 @@ void SongClient::convertVoice (const juce::File& source, const juce::File& refer
         auto* obj = new juce::DynamicObject();
         obj->setProperty ("source", source.getFullPathName());
         obj->setProperty ("target", reference.getFullPathName());
-        obj->setProperty ("steps", 30);
-        obj->setProperty ("f0", true);
-        juce::URL url = juce::URL ("http://127.0.0.1:8765/convert").withPOSTData (juce::JSON::toString (juce::var (obj)));
-        auto options = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
-                           .withExtraHeaders ("Content-Type: application/json")
-                           .withConnectionTimeoutMs (60 * 60 * 1000);
-        if (auto stream = url.createInputStream (options))
+        obj->setProperty ("steps", opt.steps);
+        obj->setProperty ("f0", opt.f0);
+        obj->setProperty ("semitones", opt.semitones);
+        obj->setProperty ("checkpoint", opt.checkpoint);
+        obj->setProperty ("config", opt.config);
+        juce::var reply;
+        if (callServer (*st, say, "/convert", juce::JSON::toString (juce::var (obj)), 60 * 60 * 1000, reply))
         {
-            auto reply = juce::JSON::parse (stream->readEntireStreamAsString());
             const auto path = reply["path"].toString();
             if (path.isNotEmpty())
                 finish (juce::File (path), {});
@@ -185,6 +221,58 @@ void SongClient::convertVoice (const juce::File& source, const juce::File& refer
         else
             finish ({}, "No pude hablar con el servidor local.");
     });
+}
+
+void SongClient::startTraining (const juce::String& name, const juce::File& datasetDir, int steps, bool singing,
+                                std::function<void (juce::String)> onStatus,
+                                std::function<void (juce::String)> onDone)
+{
+    auto st = state;
+    juce::Thread::launch ([st, name, datasetDir, steps, singing, onStatus, onDone]
+    {
+        auto say = [onStatus] (const juce::String& m)
+        {
+            juce::MessageManager::callAsync ([onStatus, m] { onStatus (m); });
+        };
+        auto finish = [onDone] (const juce::String& err)
+        {
+            juce::MessageManager::callAsync ([onDone, err] { onDone (err); });
+        };
+        const auto err = ensureServer (*st, say);
+        if (err.isNotEmpty())
+        {
+            finish (err);
+            return;
+        }
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("name", name);
+        obj->setProperty ("dataset", datasetDir.getFullPathName());
+        obj->setProperty ("steps", steps);
+        obj->setProperty ("singing", singing);
+        juce::var reply;
+        if (callServer (*st, say, "/train", juce::JSON::toString (juce::var (obj)), 60 * 1000, reply))
+            finish (reply["started"].toString() == "1" || (bool) reply["started"] ? juce::String()
+                                                                                 : "Error del servidor: " + reply["detail"].toString());
+        else
+            finish ("No pude hablar con el servidor local.");
+    });
+}
+
+void SongClient::trainStatus (std::function<void (juce::var)> onDone)
+{
+    juce::Thread::launch ([onDone]
+    {
+        juce::var reply;
+        auto opts = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inAddress).withConnectionTimeoutMs (3000);
+        if (auto s = juce::URL ("http://127.0.0.1:8765/train_status").createInputStream (opts))
+            reply = juce::JSON::parse (s->readEntireStreamAsString());
+        juce::MessageManager::callAsync ([onDone, reply] { onDone (reply); });
+    });
+}
+
+void SongClient::stopTraining()
+{
+    juce::Thread::launch ([] { juce::var r; postJson ("/train_stop", "{}", 5000, r); });
 }
 
 void SongClient::generate (const SongRequest& req,

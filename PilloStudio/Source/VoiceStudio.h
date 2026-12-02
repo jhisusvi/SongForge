@@ -1,0 +1,85 @@
+#pragma once
+#include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_audio_formats/juce_audio_formats.h>
+#include "Engine.h"
+#include "SongClient.h"
+#include "VoiceLibrary.h"
+#include "Theme.h"
+
+// Modulo de voces (estilo Audimee): biblioteca de voces, entrenar una voz propia y convertir un canal a esa voz.
+class VoiceStudio : public juce::Component, private juce::ListBoxModel, private juce::Timer
+{
+public:
+    struct Hooks
+    {
+        std::function<int (const juce::String& name, const juce::File& wav)> addChannel;      // crea un canal con ese audio
+        std::function<void (const juce::String&)> setStatus;
+        std::function<void (const juce::String& title, const juce::String& msg)> showProblem;
+    };
+
+    VoiceStudio (Engine& e, SongClient& sc, Hooks h);
+    ~VoiceStudio() override { stopTimer(); }
+
+    VoiceLibrary library;
+
+    void refreshTracks();                                   // actualiza la lista de canales con audio
+    bool hasUsableVoice();
+    // Convierte un canal con la voz activa y las opciones de la pantalla. false si no puede empezar.
+    bool convertTrack (int track);
+    // Crea una voz a partir de una muestra (archivo) y la deja activa
+    void addSampleVoice (const juce::File& sample, const juce::String& name);
+
+    void paint (juce::Graphics&) override;
+    void resized() override;
+    void visibilityChanged() override { if (isVisible()) refreshTracks(); }
+
+private:
+    Engine& engine;
+    SongClient& client;
+    Hooks hooks;
+
+    juce::Label title, srcLabel, hint;
+    juce::ListBox voiceList { "voces", this };
+    juce::TextButton newSampleBtn { "+ Voz con una muestra" }, trainBtn { "+ Entrenar una voz" }, deleteBtn { "Borrar voz" },
+                     stopTrainBtn { "Parar entrenamiento" }, convertBtn { "CONVERTIR" };
+    juce::ComboBox srcBox;
+    juce::Label pitchLabel, qualityLabel;
+    juce::Slider pitchSlider, qualitySlider;
+    juce::ToggleButton singToggle { "Voz cantada (sigue la melodia)" }, harmToggle { "Crear armonias (+4 y +7 semitonos)" };
+    juce::TextEditor logBox;
+    juce::Array<int> srcTracks;
+    std::unique_ptr<juce::FileChooser> chooser;
+    bool statusBusy = false, converting = false;
+
+    void log (const juce::String& line);
+    void startTrainDialog();
+    void trainFrom (const juce::String& voiceName, std::vector<juce::File> files, int steps, bool singing, bool tempFiles);
+    void pollTraining();
+    void runConversion (const juce::File& tempSrc, const juce::String& baseName, juce::String voiceId,
+                        std::vector<int> shifts, size_t index, int steps, bool f0);
+
+    // ListBoxModel
+    int getNumRows() override { return library.voices.size(); }
+    void paintListBoxItem (int row, juce::Graphics&, int w, int h, bool selected) override;
+    void selectedRowsChanged (int row) override;
+
+    void timerCallback() override { pollTraining(); }
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (VoiceStudio)
+};
+
+class VoiceWindow : public juce::DocumentWindow
+{
+public:
+    VoiceWindow() : juce::DocumentWindow ("Modulo de voces", juce::Colour (0xffe8e8e8),
+                                          juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton) {}
+    void init (VoiceStudio* content)
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (content, true);
+        setResizable (true, false);
+        setResizeLimits (820, 520, 2000, 1400);
+        centreWithSize (980, 620);
+        setVisible (true);
+    }
+    void closeButtonPressed() override { setVisible (false); }
+};
