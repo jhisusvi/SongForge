@@ -69,7 +69,9 @@ void LlmClient::ask (const juce::String& system, const juce::String& user,
         }
         const auto modelBase = model.upToFirstOccurrenceOf (":", false, false);
         bool have = false;
-        if (auto* arr = juce::JSON::parse (tags)["models"].getArray())
+        const auto parsedTags = juce::JSON::parse (tags);
+        const auto modelList = parsedTags["models"];
+        if (auto* arr = modelList.getArray())
             for (auto& m : *arr)
             {
                 const auto nm = m["name"].toString();
