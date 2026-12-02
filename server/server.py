@@ -179,6 +179,42 @@ def separate(req: SeparateRequest):
     return {"stems": stems}
 
 
+class ConvertRequest(BaseModel):
+    source: str          # audio con la voz a cambiar (mejor una voz aislada)
+    target: str          # muestra limpia de la voz nueva (10-30 s)
+    steps: int = 30
+    f0: bool = True      # True para canto
+
+
+@app.post("/convert")
+def convert(req: ConvertRequest):
+    """Cambia la voz de un audio por otra (Seed-VC). Lo instala Instalar_Voz.bat."""
+    cfg = read_config()
+    py, folder = cfg.get("seedvc_python", ""), cfg.get("seedvc_dir", "")
+    if not py or not Path(py).exists() or not folder or not (Path(folder) / "inference.py").exists():
+        raise HTTPException(status_code=500, detail="El cambio de voz no esta instalado: ejecuta Instalar_Voz.bat")
+    for p in (req.source, req.target):
+        if not Path(p).exists():
+            raise HTTPException(status_code=400, detail="No encuentro el audio: " + p)
+    out = OUT_DIR / f"vc_{int(time.time())}"
+    out.mkdir(parents=True, exist_ok=True)
+    cmd = [py, "inference.py", "--source", req.source, "--target", req.target, "--output", str(out),
+           "--diffusion-steps", str(max(4, min(100, req.steps))), "--fp16", "True",
+           "--f0-condition", "True" if req.f0 else "False"]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, creationflags=flags)
+    try:
+        with open(Path.home() / "SongForge" / "convert.log", "a", encoding="utf-8") as log:
+            log.write(" ".join(cmd) + "\n" + proc.stdout + "\n" + proc.stderr + "\n")
+    except OSError:
+        pass
+    wavs = sorted(out.glob("*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
+    if proc.returncode != 0 or not wavs:
+        tail = (proc.stderr.strip().splitlines() or ["error desconocido"])[-1]
+        raise HTTPException(status_code=500, detail="Fallo el cambio de voz: " + tail)
+    return {"path": str(wavs[0])}
+
+
 @app.get("/health")
 def health():
     return {"ok": True}

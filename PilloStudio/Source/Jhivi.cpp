@@ -77,6 +77,20 @@ juce::String Jhivi::handle (const juce::String& text)
         return U("Hecho, deshice el \xc3\xbaltimo cambio.");
     }
 
+    // --- cambiar la voz ---
+    if (onConvertVoice && (sub ("cambia la voz") || sub ("cambiar la voz") || sub ("cambiale la voz") || sub ("convierte la voz")
+                           || sub ("conversion de voz") || sub ("con mi voz") || sub ("con otra voz")))
+    {
+        int t = target;
+        if (t < 0)
+            for (int i = engine.getNumTracks() - 1; i >= 0; --i)
+                if (engine.tracks[(size_t) i].length.load() > 0 && ! engine.tracks[(size_t) i].isInstrument.load()
+                    && normalise (engine.tracks[(size_t) i].name).contains ("voz")) { t = i; break; }
+        if (t < 0)
+            return U ("Dime qu\xc3\xa9 canal quieres que convierta, por ejemplo: \"cambia la voz del canal 1\".");
+        return onConvertVoice (t);
+    }
+
     // --- audio a MIDI ---
     if (onToMidi && (sub ("a midi") || sub ("en midi") || sub ("pasa las notas") || sub ("saca las notas") || sub ("extrae las notas")
                      || sub ("notas de la") || sub ("notas del") || sub ("piano roll de")))
@@ -440,6 +454,10 @@ juce::String Jhivi::applyActions (const juce::var& actions)
         else if (what == "separate" && onSeparate)
         {
             if (ok) line (onSeparate (t));
+        }
+        else if (what == "convert_voice" && onConvertVoice)
+        {
+            if (ok) line (onConvertVoice (t));
         }
         else if (what == "open_roll" && onOpenRoll)
         {

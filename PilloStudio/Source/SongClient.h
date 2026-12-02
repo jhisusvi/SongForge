@@ -31,6 +31,11 @@ public:
                    std::function<void (juce::String)> onStatus,
                    std::function<void (std::map<juce::String, juce::File>, juce::String)> onDone);
 
+    // Cambia la voz de 'source' por la de 'reference' (Seed-VC). onDone: archivo resultante, error
+    void convertVoice (const juce::File& source, const juce::File& reference,
+                       std::function<void (juce::String)> onStatus,
+                       std::function<void (juce::File, juce::String)> onDone);
+
 private:
     struct State
     {

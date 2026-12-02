@@ -12,6 +12,7 @@ public:
 
     // Ejecuta la orden y devuelve la respuesta de Jhivi.
     juce::String handle (const juce::String& text);
+    void clearUndo() { undoStack.clear(); }
     void pushUndo() { undoStack.push_back (engine.takeSnapshot()); if (undoStack.size() > 30) undoStack.erase (undoStack.begin()); }
 
     std::function<void()> onChanged;        // la interfaz se actualiza (sliders, botones)
@@ -27,6 +28,8 @@ public:
     std::function<juce::String (int track)> onToMidi;
     // abre el piano roll de un canal de instrumento/MIDI
     std::function<juce::String (int track)> onOpenRoll;
+    // cambia la voz de un canal por otra (conversion de voz)
+    std::function<juce::String (int track)> onConvertVoice;
 
     // --- cerebro con modelo de lenguaje local ---
     bool lastUnderstood = true;                 // false si las reglas no entendieron la orden

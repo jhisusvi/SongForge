@@ -136,6 +136,57 @@ void SongClient::separate (const juce::File& wav,
     });
 }
 
+void SongClient::convertVoice (const juce::File& source, const juce::File& reference,
+                               std::function<void (juce::String)> onStatus,
+                               std::function<void (juce::File, juce::String)> onDone)
+{
+    bool expected = false;
+    if (! state->busy.compare_exchange_strong (expected, true))
+        return;
+
+    auto st = state;
+    juce::Thread::launch ([st, source, reference, onStatus, onDone]
+    {
+        auto say = [onStatus] (const juce::String& m)
+        {
+            juce::MessageManager::callAsync ([onStatus, m] { onStatus (m); });
+        };
+        auto finish = [st, onDone] (const juce::File& f, const juce::String& err)
+        {
+            st->busy = false;
+            juce::MessageManager::callAsync ([onDone, f, err] { onDone (f, err); });
+        };
+
+        const auto err = ensureServer (*st, say);
+        if (err.isNotEmpty())
+        {
+            finish ({}, err);
+            return;
+        }
+        say ("Cambiando la voz... la primera vez descarga modelos y puede tardar bastante.");
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("source", source.getFullPathName());
+        obj->setProperty ("target", reference.getFullPathName());
+        obj->setProperty ("steps", 30);
+        obj->setProperty ("f0", true);
+        juce::URL url = juce::URL ("http://127.0.0.1:8765/convert").withPOSTData (juce::JSON::toString (juce::var (obj)));
+        auto options = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
+                           .withExtraHeaders ("Content-Type: application/json")
+                           .withConnectionTimeoutMs (60 * 60 * 1000);
+        if (auto stream = url.createInputStream (options))
+        {
+            auto reply = juce::JSON::parse (stream->readEntireStreamAsString());
+            const auto path = reply["path"].toString();
+            if (path.isNotEmpty())
+                finish (juce::File (path), {});
+            else
+                finish ({}, "Error del servidor: " + reply["detail"].toString());
+        }
+        else
+            finish ({}, "No pude hablar con el servidor local.");
+    });
+}
+
 void SongClient::generate (const SongRequest& req,
                            std::function<void (juce::String)> onStatus,
                            std::function<void (juce::File, juce::String)> onDone)

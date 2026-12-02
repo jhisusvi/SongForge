@@ -139,6 +139,92 @@ void Engine::clearTrack (int trackIndex)
     t.undoLen = -1;
 }
 
+bool Engine::removeTrack (int index)
+{
+    const int n = activeTracks.load();
+    if (n <= 1 || index < 0 || index >= n)
+        return false;
+    stop();
+
+    const juce::ScopedLock rl (renderLock);       // el audio espera mientras reordeno
+    for (int j = index; j < n; ++j)
+    {
+        auto& d = tracks[(size_t) j];
+        const bool last = (j == n - 1);
+        {
+            const juce::ScopedLock a (d.lock);
+            if (last)
+            {
+                d.clip.setSize (2, 0);
+                d.undoClip.setSize (2, 0);
+                d.length = 0;
+                d.undoLen = -1;
+            }
+        }
+        if (last)
+        {
+            d.name = "Canal " + juce::String (j + 1);
+            d.gainDb = 0.0f; d.mute = false; d.reverb = 0.0f; d.solo = false; d.pan = 0.0f;
+            d.colour = 0; d.armed = false; d.isInstrument = false;
+            for (int k = 0; k < Track::maxInserts; ++k)
+            {
+                const juce::ScopedLock fl (d.fxLock);
+                d.inserts[k].reset();
+                d.insertBypass[k] = false;
+            }
+            {
+                const juce::ScopedLock il (d.instLock);
+                d.instrument.reset();
+            }
+            {
+                const juce::ScopedLock nl (d.noteLock);
+                d.notes.clear();
+            }
+        }
+        else
+        {
+            auto& s = tracks[(size_t) j + 1];
+            d.name = s.name;
+            {
+                const juce::ScopedLock a (d.lock);
+                const juce::ScopedLock b (s.lock);
+                d.clip = std::move (s.clip);
+                d.undoClip = std::move (s.undoClip);
+                d.undoLen = s.undoLen;
+                d.length = s.length.load();
+            }
+            d.gainDb = s.gainDb.load(); d.mute = s.mute.load(); d.reverb = s.reverb.load(); d.solo = s.solo.load();
+            d.pan = s.pan.load(); d.colour = s.colour.load(); d.armed = s.armed.load(); d.isInstrument = s.isInstrument.load();
+            for (int k = 0; k < Track::maxInserts; ++k)
+            {
+                const juce::ScopedLock a (d.fxLock);
+                const juce::ScopedLock b (s.fxLock);
+                d.inserts[k] = std::move (s.inserts[k]);
+                d.insertBypass[k] = s.insertBypass[k].load();
+            }
+            {
+                const juce::ScopedLock a (d.instLock);
+                const juce::ScopedLock b (s.instLock);
+                d.instrument = std::move (s.instrument);
+            }
+            {
+                const juce::ScopedLock a (d.noteLock);
+                const juce::ScopedLock b (s.noteLock);
+                d.notes = std::move (s.notes);
+                s.notes.clear();
+            }
+        }
+        d.lastWet = -1.0f;
+        d.verb.reset();
+        for (auto& x : d.openStart) x = -1.0;
+        d.meterL = 0.0f; d.meterR = 0.0f;
+    }
+    activeTracks = n - 1;
+    panic = true;
+    ++noteVersion;
+    return true;
+}
+
 bool Engine::addTrack()
 {
     const int n = activeTracks.load();

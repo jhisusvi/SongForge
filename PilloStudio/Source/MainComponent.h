@@ -432,6 +432,8 @@ private:
     bool startGeneration (const SongRequest& req, bool fromChat);
     bool startSeparation (int track, bool fromChat);
     bool startAudioToMidi (int track, bool fromChat);
+    bool startVoiceConversion (int track, bool fromChat);
+    juce::File voiceRef;                    // ultima muestra de voz elegida como destino
     void openSongPanel();
     void addInstrumentTrack();
     void openRoll (int track);
@@ -459,6 +461,9 @@ private:
     juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
     juce::Label timeLabel, bpmCaption, bpmLabel, statusLabel, inLabel;
+    juce::TextButton bpmDownBtn { "-" }, bpmUpBtn { "+" };
+    void nudgeBpm (int delta);
+    void deleteTrack (int track);
     juce::Slider inGainSlider;
 
     TimeRuler ruler { engine };

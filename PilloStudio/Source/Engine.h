@@ -91,6 +91,7 @@ public:
     std::atomic<int> activeTracks { 4 };
     int getNumTracks() const { return activeTracks.load(); }
     bool addTrack();                        // false si ya hay el maximo
+    bool removeTrack (int trackIndex);      // borra el canal y sube los de abajo; false si es el unico
 
     // Plugins VST3 (efectos en la pista)
     juce::AudioPluginFormatManager pluginFormats;
