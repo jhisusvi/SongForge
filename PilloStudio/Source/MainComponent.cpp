@@ -2,6 +2,7 @@
 #include "AudioToMidi.h"
 #include "Theme.h"
 #include "Loudness.h"
+#include "Composer.h"
 #include <BinaryData.h>
 
 namespace
@@ -1506,7 +1507,15 @@ void AutoMixer::run()
                 t.pan = (backCount++ % 2 == 0) ? -0.3f : 0.3f;
             if (inf.role == roleVocal && t.reverb.load() < 0.01f)
                 t.reverb = 0.12f;
-            summary += t.name + " " + (diff >= 0 ? "+" : "") + juce::String (diff, 1) + " dB, ";
+            // limpieza de graves y compresor segun el papel del canal (sin tocar lo que el usuario ya puso)
+            juce::String tone;
+            const bool wantHpf = inf.role == roleVocal || inf.role == roleBacking;
+            if (wantHpf && ! t.hpfOn.load()) { t.hpfOn = true; tone += " graves limpios"; }
+            const float wantComp = inf.role == roleVocal ? 0.5f : inf.role == roleBacking ? 0.3f
+                                 : inf.role == roleBass ? 0.4f : inf.role == roleDrums ? 0.3f : 0.0f;
+            if (wantComp > 0.0f && t.comp.load() < 0.01f) { t.comp = wantComp; tone += (tone.isEmpty() ? " " : ", ") + juce::String ("compresor"); }
+            summary += t.name + " " + (diff >= 0 ? "+" : "") + juce::String (diff, 1) + " dB"
+                       + (tone.isNotEmpty() ? " (" + tone.trim() + ")" : juce::String()) + ", ";
         }
         summary = summary.dropLastCharacters (2);
     }
@@ -1726,9 +1735,9 @@ bool MainComponent::startAutoMix (bool mix, bool master, double target, bool fro
     }
     jhivi.pushUndo();
     juce::Component::SafePointer<MainComponent> sp (this);
-    autoMixer = std::make_unique<AutoMixer> (engine, mix, master, target, [sp, fromChat] (juce::String msg, bool finished)
+    autoMixer = std::make_unique<AutoMixer> (engine, mix, master, target, [sp, fromChat, mix] (juce::String msg, bool finished)
     {
-        juce::MessageManager::callAsync ([sp, msg, finished, fromChat]
+        juce::MessageManager::callAsync ([sp, msg, finished, fromChat, mix]
         {
             if (sp == nullptr) return;
             if (finished)
@@ -1737,6 +1746,19 @@ bool MainComponent::startAutoMix (bool mix, bool master, double target, bool fro
                 const auto text = U ("Listo. ") + msg;
                 sp->setStatus (text);
                 if (fromChat) sp->chat.addLine ("Jhivi", text + U (" (dime \"deshacer\" para volver atr\xc3\xa1s)"));
+                else if (mix)
+                    juce::NativeMessageBox::showAsync (
+                        juce::MessageBoxOptions::makeOptionsOkCancel (juce::MessageBoxIconType::QuestionIcon,
+                                                                      U ("Propuesta de mezcla de Jhivi"),
+                                                                      msg + U ("\n\n\xc2\xbf" "Dejar la mezcla as\xc3\xad?"),
+                                                                      "Dejarla", "Deshacer"),
+                        [sp] (int result)
+                        {
+                            if (sp == nullptr || result == 0) return;
+                            sp->jhivi.handle ("deshacer");
+                            sp->syncAll();
+                            sp->setStatus (U ("Mezcla deshecha."));
+                        });
             }
             else
                 sp->setStatus (msg);
@@ -1950,7 +1972,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -1986,6 +2008,14 @@ MainComponent::MainComponent()
         if (! selectionRange (a, b)) { setStatus (U ("Arrastra sobre una onda para seleccionar un tramo.")); return; }
         if (engine.silenceRange (selTrack, a, b)) { lastEdited = selTrack; setStatus (U ("Tramo silenciado (puedes deshacerlo).")); }
     };
+    redoBtn.onClick = [this]
+    {
+        const int t = lastEdited >= 0 ? lastEdited : selTrack;
+        if (t >= 0 && engine.redoAudio (t)) setStatus (U ("Edici\xc3\xb3n de audio rehecha."));
+        else setStatus (U ("No hay nada que rehacer."));
+    };
+    editBtn.onClick = [this] { showEditMenu(); };
+    newBtn.onClick = [this] { showTemplateMenu(); };
     undoBtn.onClick = [this]
     {
         if (lastEdited >= 0 && engine.undoAudio (lastEdited)) setStatus (U ("Edici\xc3\xb3n de audio deshecha."));
@@ -2092,6 +2122,40 @@ MainComponent::MainComponent()
                + juce::String (master ? juce::String::fromUTF8 (" a ") + juce::String ((int) target) + " LUFS" : juce::String())
                + juce::String::fromUTF8 (". Tarda un poco; te aviso al terminar.");
     };
+    jhivi.onMelody = [this] (int rootPc, bool minor, int bars, bool withChords)
+    {
+        const int need = withChords ? 2 : 1;
+        if (engine.getNumTracks() + need > Engine::maxTracks)
+            return juce::String::fromUTF8 ("No me quedan canales libres para la melod\xc3\xad" "a. Borra alguno y vuelve a pedirmela.");
+        const int seed = (int) (juce::Time::currentTimeMillis() & 0x7fffffff);
+        auto addMidi = [this] (const juce::String& nm, std::vector<Note> notes)
+        {
+            if (! engine.addTrack()) return -1;
+            const int t = engine.getNumTracks() - 1;
+            engine.clearTrack (t);
+            auto& tr = engine.tracks[(size_t) t];
+            tr.name = nm; tr.armed = false; tr.solo = false; tr.mute = false;
+            tr.isInstrument = true;
+            engine.setNotes (t, std::move (notes));
+            return t;
+        };
+        const int mt = addMidi (U ("Melod\xc3\xad" "a ") + dsptools::rootName (rootPc) + (minor ? " m" : ""), composer::melody (rootPc, minor, bars, seed));
+        if (withChords) addMidi (U ("Acordes ") + dsptools::rootName (rootPc) + (minor ? " m" : ""), composer::chords (rootPc, minor, bars));
+        syncStripCount();
+        syncAll();
+        if (mt >= 0) openRoll (mt);
+        return U ("Hecho: melod\xc3\xad" "a en ") + dsptools::rootName (rootPc) + (minor ? " menor" : " mayor") + " (" + juce::String (bars)
+               + U (" compases)") + (withChords ? U (" con sus acordes") : juce::String())
+               + U (". Son canales MIDI: carga un instrumento en cada uno (FX > Cargar instrumento) para o\xc3\xadrlos. "
+                    "P\xc3\xad" "deme otra si no te convence.");
+    };
+    jhivi.onLyrics = [this] (const juce::String& style, const juce::String& lyrics)
+    {
+        openSongPanel();
+        if (songWin != nullptr) songWin->panel->setFields (style, lyrics);
+        return U ("Puse la letra en el panel \"Generar canci\xc3\xb3n\". Rev\xc3\xadsala, ajusta el estilo y pulsa Generar. "
+                  "Despu\xc3\xa9s puedes cambiar la voz con el bot\xc3\xb3n Voces.");
+    };
     jhivi.onChanged     = [this] { syncAll(); };
     jhivi.onStartRecord = [this] { engine.startRecording(); syncAll(); };
 
@@ -2122,6 +2186,7 @@ MainComponent::~MainComponent()
     autoMixer.reset();
     voiceWin.reset();
     voiceStudio = nullptr;
+    autoWin.reset();
     mixerWin.reset();
     pluginWindows.clear();
 }
@@ -2669,6 +2734,25 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         }
     }
     menu.addSeparator();
+    {
+        auto& tk = engine.tracks[(size_t) track];
+        juce::PopupMenu tone;
+        tone.addItem (9040, U ("Limpiar graves (filtro a 80 Hz)"), true, tk.hpfOn.load());
+        const float cp = tk.comp.load();
+        tone.addSeparator();
+        tone.addItem (9050, "Compresor: apagado", true, cp < 0.01f);
+        tone.addItem (9051, "Compresor: suave", true, cp > 0.2f && cp < 0.4f);
+        tone.addItem (9052, "Compresor: medio", true, cp > 0.5f && cp < 0.7f);
+        tone.addItem (9053, "Compresor: fuerte", true, cp > 0.8f);
+        menu.addSubMenu (U ("Tono del canal (graves y compresor)"), tone);
+        menu.addItem (9060, U ("Automatizaci\xc3\xb3n de volumen y pan..."));
+        if (! tk.isInstrument.load())
+        {
+            menu.addItem (9070, U ("Afinar la voz (autotune)..."));
+            menu.addItem (9071, U ("Ajustar el audio al tempo del proyecto..."));
+        }
+        menu.addSeparator();
+    }
     if (! engine.tracks[(size_t) track].isInstrument.load())
     {
         menu.addItem (9030, U ("Cambiar la voz de este canal (voz activa)"));
@@ -2688,6 +2772,17 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         if (r == 0) return;
         if (r == 1) { scanPlugins(); return; }
         if (r == 9020) { deleteTrack (track); return; }
+        if (r == 9040) { auto& tk = engine.tracks[(size_t) track]; tk.hpfOn = ! tk.hpfOn.load(); setStatus (tk.hpfOn.load() ? U ("Graves limpiados en este canal.") : U ("Filtro de graves quitado.")); return; }
+        if (r >= 9050 && r <= 9053)
+        {
+            static const float v[] = { 0.0f, 0.3f, 0.6f, 0.9f };
+            engine.tracks[(size_t) track].comp = v[r - 9050];
+            setStatus (r == 9050 ? U ("Compresor apagado.") : U ("Compresor activado en este canal."));
+            return;
+        }
+        if (r == 9060) { openAutomation (track); return; }
+        if (r == 9070) { tuneTrack (track); return; }
+        if (r == 9071) { fitTempoTrack (track); return; }
         if (r == 9031) { openVoices(); return; }
         if (r == 9030)
         {
@@ -2856,6 +2951,9 @@ namespace
         "{\"do\":\"open_roll\",\"track\":1}  (abre el piano roll de un canal MIDI o de instrumento)\n"
         "{\"do\":\"to_midi\",\"track\":1}  (saca las notas de un canal de audio y las abre en el piano roll)\n"
         "{\"do\":\"auto_mix\",\"mix\":true,\"master\":true,\"target\":-14}  (mezcla y master automaticos)\n"
+        "{\"do\":\"melody\",\"key\":\"la\",\"mode\":\"minor\",\"bars\":8}  (crea una melodia y acordes MIDI; key = do, re, mi, fa, sol, la, si; mode minor|major)\n"
+        "{\"do\":\"lyrics\",\"style\":\"trap oscuro, 140 bpm\",\"text\":\"[verse]\\nlinea 1\\nlinea 2\\n[chorus]\\nlinea 3\"}  "
+        "(escribe una letra COMPLETA en text, con etiquetas [verse] y [chorus], y la pone en el panel de Generar cancion)\n"
         "Reglas: usa solo canales que existan; si la peticion es una pregunta o consejo, responde en \"say\" y deja \"actions\" vacio; "
         "no inventes acciones; para 'mas fuerte/mas bajo' usa volume relative con +-3 dB (+-6 si dice mucho). "
         "Si no sabes a que canal se refiere, pregunta en \"say\" sin actions.";
@@ -2884,6 +2982,262 @@ void MainComponent::nudgeBpm (int delta)
     engine.bpm = v;
     engine.panic = true;
     bpmLabel.setText (juce::String (v), juce::dontSendNotification);
+}
+
+
+//==============================================================================
+// Edicion de clips, plantillas, afinar y tempo, automatizacion
+int MainComponent::editTargetTrack() const
+{
+    if (selTrack >= 0) return selTrack;
+    if (lastEdited >= 0) return lastEdited;
+    return -1;
+}
+
+void MainComponent::showEditMenu()
+{
+    juce::int64 a = 0, b = 0;
+    const bool hasSel = selectionRange (a, b);
+    const int target = editTargetTrack();
+    juce::PopupMenu m;
+    m.addItem (1, U ("Copiar el tramo seleccionado"), hasSel);
+    m.addItem (2, U ("Cortar el tramo seleccionado"), hasSel);
+    m.addItem (3, U ("Pegar en el cursor (en el canal elegido)"), engine.hasAudioClipboard() && target >= 0);
+    m.addItem (4, U ("Duplicar el tramo (queda justo despu\xc3\xa9s)"), hasSel);
+    m.addSeparator();
+    m.addItem (10, "Subir 3 dB", hasSel);
+    m.addItem (11, "Bajar 3 dB", hasSel);
+    m.addItem (12, "Fundido de entrada", hasSel);
+    m.addItem (13, "Fundido de salida", hasSel);
+    m.addItem (14, U ("Invertir (al rev\xc3\xa9s)"), hasSel);
+    m.addItem (15, "Normalizar el tramo (-1 dB)", hasSel);
+    m.addSeparator();
+    m.addItem (20, U ("Rehacer"), target >= 0);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&editBtn), [this, a, b, target] (int r)
+    {
+        if (r == 0) return;
+        if (r == 3)
+        {
+            const auto at = (juce::int64) (engine.getPositionSeconds() * engine.getSampleRate());
+            if (engine.pasteAt (target, at)) { lastEdited = target; setStatus (U ("Pegado en el cursor (puedes deshacerlo).")); }
+            return;
+        }
+        if (r == 20) { redoBtn.onClick(); return; }
+        if (selTrack < 0) return;
+        const int t = selTrack;
+        bool ok = false;
+        juce::String msg;
+        switch (r)
+        {
+            case 1:  ok = engine.copyRange (t, a, b);  msg = U ("Tramo copiado. Usa Edici\xc3\xb3n > Pegar."); break;
+            case 2:  ok = engine.cutRange (t, a, b);   msg = U ("Tramo cortado. Usa Edici\xc3\xb3n > Pegar."); break;
+            case 4:  ok = engine.duplicateRange (t, a, b); msg = U ("Tramo duplicado."); break;
+            case 10: ok = engine.gainRange (t, a, b, 3.0);  msg = U ("Tramo +3 dB."); break;
+            case 11: ok = engine.gainRange (t, a, b, -3.0); msg = U ("Tramo -3 dB."); break;
+            case 12: ok = engine.fadeRange (t, a, b, true);  msg = U ("Fundido de entrada aplicado."); break;
+            case 13: ok = engine.fadeRange (t, a, b, false); msg = U ("Fundido de salida aplicado."); break;
+            case 14: ok = engine.reverseRange (t, a, b); msg = U ("Tramo invertido."); break;
+            case 15: ok = engine.normalizeRange (t, a, b, -1.0); msg = U ("Tramo normalizado."); break;
+            default: break;
+        }
+        if (ok)
+        {
+            lastEdited = t;
+            setStatus (msg);
+            if (r == 2)
+            {
+                selTrack = -1;
+                for (auto* st : strips) { st->setSelection (false, 0, 0); st->setSelectedTrack (false); }
+            }
+        }
+        else
+            setStatus (U ("No pude hacer eso con el tramo."));
+    });
+}
+
+void MainComponent::applyTemplate (const juce::String& name, double bpm, const std::vector<TemplateTrack>& chans)
+{
+    rollWin.reset();
+    autoWin.reset();
+    pluginWindows.clear();
+    mixerWin.reset();
+    engine.newProject (chans, bpm);
+    jhivi.clearUndo();
+    selTrack = -1; lastEdited = -1;
+    syncStripCount();
+    syncAll();
+    setStatus (U ("Proyecto nuevo: ") + name + ". " + U ("Graba o importa audio en cada canal."));
+}
+
+void MainComponent::showTemplateMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, U ("Proyecto vac\xc3\xado (4 canales)"));
+    m.addSeparator();
+    m.addItem (2, U ("Rap / Trap  (140 BPM): Beat, Voz, Dobles, Ad-libs"));
+    m.addItem (3, U ("Pop  (100 BPM): Voz, Coros, Instrumental, Bajo"));
+    m.addItem (4, U ("Reggaet\xc3\xb3n  (95 BPM): Beat, Voz, Coros, Melod\xc3\xad" "a (MIDI)"));
+    m.addItem (5, U ("Lo-fi  (80 BPM): Bater\xc3\xad" "a, Bajo, Melod\xc3\xad" "a (MIDI), Voz"));
+    m.addItem (6, U ("Grabar voz sobre un beat  (120 BPM)"));
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&newBtn), [this] (int r)
+    {
+        if (r == 0) return;
+        const juce::uint32 pink = 0xffe0409a, blue = 0xff3d7be0, green = 0xff3fa66b, orange = 0xffe08a2e, purple = 0xff8a5cd0;
+        juce::String name;
+        double bpm = 120.0;
+        std::vector<TemplateTrack> c;
+        switch (r)
+        {
+            case 1: name = U ("vac\xc3\xado"); c = { { "Canal 1", 0, false }, { "Canal 2", 0, false }, { "Canal 3", 0, false }, { "Canal 4", 0, false } }; break;
+            case 2: name = "Rap / Trap"; bpm = 140; c = { { "Beat", blue, false }, { "Voz", pink, false }, { "Dobles", purple, false }, { "Ad-libs", orange, false } }; break;
+            case 3: name = "Pop"; bpm = 100; c = { { "Voz", pink, false }, { "Coros", purple, false }, { "Instrumental", blue, false }, { "Bajo", green, false } }; break;
+            case 4: name = U ("Reggaet\xc3\xb3n"); bpm = 95; c = { { "Beat", blue, false }, { "Voz", pink, false }, { "Coros", purple, false }, { U ("Melod\xc3\xad" "a"), orange, true } }; break;
+            case 5: name = "Lo-fi"; bpm = 80; c = { { U ("Bater\xc3\xad" "a"), blue, false }, { "Bajo", green, false }, { U ("Melod\xc3\xad" "a"), orange, true }, { "Voz", pink, false } }; break;
+            case 6: name = "Voz sobre un beat"; c = { { "Beat", blue, false }, { "Voz", pink, false } }; break;
+            default: return;
+        }
+        juce::Component::SafePointer<MainComponent> sp (this);
+        juce::NativeMessageBox::showAsync (
+            juce::MessageBoxOptions::makeOptionsOkCancel (juce::MessageBoxIconType::QuestionIcon, U ("Proyecto nuevo"),
+                                                          U ("Esto cierra el proyecto actual. Si no lo guardaste, se pierde. \xc2\xbf" "Continuar?"),
+                                                          "Continuar", "Cancelar"),
+            [sp, name, bpm, c] (int result)
+            {
+                if (sp == nullptr || result != 0) return;
+                sp->applyTemplate (name, bpm, c);
+            });
+    });
+}
+
+void MainComponent::openAutomation (int track)
+{
+    if (track < 0 || track >= engine.getNumTracks()) return;
+    juce::Component::SafePointer<MainComponent> sp (this);
+    autoWin = std::make_unique<AutomationWindow> (engine, track, engine.tracks[(size_t) track].name, [sp] (AutomationWindow*)
+    {
+        juce::MessageManager::callAsync ([sp] { if (sp != nullptr) sp->autoWin.reset(); });
+    });
+}
+
+void MainComponent::runAudioJob (const juce::String& busyText, int track,
+                                 std::function<bool (const juce::AudioBuffer<float>&, int, juce::AudioBuffer<float>&, const std::function<bool()>&, juce::String&)> fn)
+{
+    if (job.busy())
+    {
+        setStatus (U ("Estoy terminando otra tarea de audio, espera un momento."));
+        return;
+    }
+    auto in = std::make_shared<juce::AudioBuffer<float>>();
+    int len = 0;
+    if (! engine.getAudioCopy (track, *in, len))
+    {
+        setStatus (U ("Ese canal no tiene audio."));
+        return;
+    }
+    engine.stop();
+    setStatus (busyText);
+    juce::Component::SafePointer<MainComponent> sp (this);
+    job.launch ([sp, in, len, track, fn] (BackgroundJob& j)
+    {
+        auto out = std::make_shared<juce::AudioBuffer<float>>();
+        juce::String report;
+        const bool ok = fn (*in, len, *out, [&j] { return j.threadShouldExit(); }, report);
+        if (j.threadShouldExit()) return;
+        juce::MessageManager::callAsync ([sp, ok, out, track, report]
+        {
+            if (sp == nullptr) return;
+            if (ok && out->getNumSamples() > 0 && track < sp->engine.getNumTracks()
+                && sp->engine.replaceAudio (track, *out, out->getNumSamples()))
+            {
+                sp->lastEdited = track;
+                sp->syncAll();
+                sp->setStatus (U ("Listo. ") + report + U (" Puedes deshacerlo con Deshacer audio."));
+            }
+            else
+                sp->setStatus (report.isNotEmpty() ? report : U ("No pude procesar ese audio."));
+        });
+    });
+}
+
+void MainComponent::tuneTrack (int track)
+{
+    if (track < 0 || track >= engine.getNumTracks() || engine.tracks[(size_t) track].length.load() <= 0)
+    {
+        setStatus (U ("Ese canal no tiene audio."));
+        return;
+    }
+    auto* aw = new juce::AlertWindow (U ("Afinar la voz"),
+                                      U ("Corrige las notas desafinadas. Funciona mejor con una voz sola (sin m\xc3\xbasica de fondo): "
+                                         "si tienes una canci\xc3\xb3n completa, primero sep\xc3\xa1" "rala en pistas."),
+                                      juce::MessageBoxIconType::NoIcon, this);
+    juce::StringArray scales;
+    scales.add (U ("Crom\xc3\xa1tica (cualquier nota, redondea a semitonos)"));
+    for (int i = 0; i < 12; ++i) scales.add (dsptools::rootName (i) + " mayor");
+    for (int i = 0; i < 12; ++i) scales.add (dsptools::rootName (i) + " menor");
+    aw->addComboBox ("scale", scales, U ("Escala de la canci\xc3\xb3n:"));
+    aw->addComboBox ("str", juce::StringArray (U ("Suave (50%)"), U ("Natural (80%)"), U ("Total (100%, efecto rob\xc3\xb3tico)")), "Fuerza:");
+    if (auto* c = aw->getComboBoxComponent ("str")) c->setSelectedItemIndex (1, juce::dontSendNotification);
+    aw->addButton ("Afinar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<MainComponent> sp (this);
+    aw->enterModalState (true, juce::ModalCallbackFunction::create ([sp, aw, track] (int result)
+    {
+        if (sp == nullptr || result != 1) return;
+        const int si = aw->getComboBoxComponent ("scale")->getSelectedItemIndex();
+        const int sti = aw->getComboBoxComponent ("str")->getSelectedItemIndex();
+        dsptools::TuneOptions o;
+        if (si >= 1 && si <= 12) { o.rootPc = si - 1; o.minor = false; }
+        else if (si >= 13) { o.rootPc = si - 13; o.minor = true; }
+        o.strength = sti == 0 ? 0.5f : (sti == 1 ? 0.8f : 1.0f);
+        const double sr = sp->engine.getSampleRate();
+        sp->runAudioJob (U ("Afinando la voz... (puede tardar un poco)"), track,
+                         [o, sr] (const juce::AudioBuffer<float>& in, int len, juce::AudioBuffer<float>& out,
+                                  const std::function<bool()>& cancelled, juce::String& report)
+                         {
+                             return dsptools::autotune (in, len, sr, o, out, cancelled, report);
+                         });
+    }), true);
+}
+
+void MainComponent::fitTempoTrack (int track)
+{
+    if (track < 0 || track >= engine.getNumTracks() || engine.tracks[(size_t) track].length.load() <= 0)
+    {
+        setStatus (U ("Ese canal no tiene audio."));
+        return;
+    }
+    juce::AudioBuffer<float> tmp;
+    int len = 0;
+    double detected = 0.0;
+    if (engine.getAudioCopy (track, tmp, len))
+        detected = dsptools::detectBpm (tmp, len, engine.getSampleRate());
+    const double proj = engine.bpm.load();
+    auto* aw = new juce::AlertWindow (U ("Ajustar al tempo"),
+                                      U ("El proyecto est\xc3\xa1 a ") + juce::String (proj, 1) + U (" BPM. Escribe los BPM que tiene este audio y lo "
+                                         "acelero o ralentizo sin cambiar el tono.")
+                                      + (detected > 0.0 ? U ("\nTempo detectado (aproximado): ") + juce::String (detected, 1) + " BPM." : juce::String()),
+                                      juce::MessageBoxIconType::NoIcon, this);
+    aw->addTextEditor ("bpm", detected > 0.0 ? juce::String (detected, 1) : juce::String(), "BPM del audio:");
+    aw->addButton ("Ajustar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> sp (this);
+    aw->enterModalState (true, juce::ModalCallbackFunction::create ([sp, aw, track, proj] (int result)
+    {
+        if (sp == nullptr || result != 1) return;
+        const double orig = aw->getTextEditorContents ("bpm").getDoubleValue();
+        if (orig < 40.0 || orig > 300.0) { sp->setStatus (U ("Escribe unos BPM entre 40 y 300.")); return; }
+        const double ratio = orig / proj;          // 100 -> 120: dura menos
+        if (std::abs (ratio - 1.0) < 0.003) { sp->setStatus (U ("Ya est\xc3\xa1 al mismo tempo.")); return; }
+        if (ratio < 0.5 || ratio > 2.0) { sp->setStatus (U ("La diferencia de tempo es demasiado grande (m\xc3\xa1ximo el doble o la mitad).")); return; }
+        sp->runAudioJob (U ("Ajustando el tempo..."), track,
+                         [ratio, orig, proj] (const juce::AudioBuffer<float>& in, int len, juce::AudioBuffer<float>& out,
+                                              const std::function<bool()>& cancelled, juce::String& report)
+                         {
+                             report = juce::String (orig, 1) + " a " + juce::String (proj, 1) + " BPM.";
+                             return dsptools::timeStretch (in, len, ratio, out, cancelled);
+                         });
+    }), true);
 }
 
 void MainComponent::deleteTrack (int track)
@@ -3235,6 +3589,7 @@ void MainComponent::resized()
     voicesBtn.setBounds (row.removeFromLeft (76).reduced (2));
 
     auto row2 = top.removeFromTop (36);
+    newBtn.setBounds    (row2.removeFromLeft (70).reduced (2));
     audioBtn.setBounds  (row2.removeFromLeft (80).reduced (2));
     saveBtn.setBounds   (row2.removeFromLeft (76).reduced (2));
     openBtn.setBounds   (row2.removeFromLeft (70).reduced (2));
@@ -3243,6 +3598,8 @@ void MainComponent::resized()
     delBtn.setBounds    (row2.removeFromLeft (106).reduced (2));
     silBtn.setBounds    (row2.removeFromLeft (124).reduced (2));
     undoBtn.setBounds   (row2.removeFromLeft (118).reduced (2));
+    redoBtn.setBounds   (row2.removeFromLeft (118).reduced (2));
+    editBtn.setBounds   (row2.removeFromLeft (96).reduced (2));
     row2.removeFromLeft (10);
     pluginBtn.setBounds (row2.removeFromLeft (120).reduced (2));
     songBtn.setBounds   (row2.removeFromLeft (140).reduced (2));

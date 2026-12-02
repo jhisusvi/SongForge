@@ -1,9 +1,33 @@
-# Pillo Studio (Fase 1)
+# Pillo Studio
 
-DAW personal con asistente de IA "Jhivi". Fase 1: 4 pistas, grabar voz, importar audio,
-reverb y volumen por pista, exportar mezcla a WAV y chat con Jhivi (ordenes en espanol).
+DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC (sin nube).
 
-Se compila en GitHub (workflow `build-pillo.yml`) y se descarga el artefacto `PilloStudio-windows`.
+## Instalar
+- Se compila solo en GitHub (workflow *Build Pillo Studio*). Al terminar:
+  - **Releases > "Pillo Studio (ultima version)"**: descarga `PilloStudio-Setup.exe` y ejecútalo.
+    Instalar encima de una versión anterior conserva tus proyectos.
+  - O en *Actions*, el artefacto `PilloStudio-windows` (versión portátil) / `PilloStudio-Setup`.
+- Los archivos `.pillo` se asocian a Pillo Studio (doble clic para abrir).
 
-Ordenes de ejemplo: "sube la voz", "mas reverb a la voz", "silencia la instrumental",
-"graba", "stop", "pon 95 bpm", "mezcla rapida", "deshacer".
+## Qué hace
+| Área | Funciones |
+|---|---|
+| Grabar y mezclar | Hasta 16 canales, grabar, importar, volumen, pan, reverb, mixer, plugins VST3 e instrumentos, MIDI y piano roll |
+| Edición de clips | Seleccionar tramo y **Edición**: copiar, cortar, pegar, duplicar, ±3 dB, fundidos, invertir, normalizar. **Deshacer / Rehacer audio** (5 pasos) |
+| Automatización | FX del canal > *Automatización*: curvas de volumen y pan dibujadas sobre el tiempo |
+| Tono del canal | FX > *Tono*: filtro de graves (80 Hz) y compresor suave/medio/fuerte |
+| Afinar y tempo | FX > *Afinar la voz* (por escala, nota a nota) y *Ajustar al tempo del proyecto* (con detección de BPM) |
+| Mezcla asistida | **Mezcla / Master**: Jhivi analiza, propone niveles, limpieza y compresión; tú aceptas o deshaces |
+| Jhivi | Órdenes en español; con Ollama (`Instalar_Cerebro.bat`) entiende frases libres, escribe letras y compone melodías y acordes |
+| Separar pistas | Demucs (`Instalar_Separador.bat`): voz, batería, bajo, otros |
+| Audio a MIDI | Saca las notas de un canal y las abre en el piano roll |
+| Voces | Botón **Voces** (`Instalar_Voz.bat`): voces de muestra (una o varias), entrenar tu voz con porcentaje de avance, *Probar voz (10 s)*, armonías, exportar/importar `.pillovoz` |
+| Plantillas | Botón **Nuevo**: Rap/Trap, Pop, Reggaetón, Lo-fi, voz sobre un beat |
+
+## Ejemplos para Jhivi
+"sube la voz", "más reverb a la voz", "mezcla y master", "separa la voz", "cambia la voz del canal 1",
+"hazme una melodía en la menor", "escribe una letra de trap sobre ...", "deshacer".
+
+## Notas
+- Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
+- Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.

@@ -25,7 +25,7 @@ public:
     void refreshTracks();                                   // actualiza la lista de canales con audio
     bool hasUsableVoice();
     // Convierte un canal con la voz activa y las opciones de la pantalla. false si no puede empezar.
-    bool convertTrack (int track);
+    bool convertTrack (int track, double maxSeconds = 0.0);      // maxSeconds > 0: solo una prueba corta
     // Crea una voz a partir de una muestra (archivo) y la deja activa
     void addSampleVoice (const juce::File& sample, const juce::String& name);
 
@@ -42,6 +42,13 @@ private:
     juce::ListBox voiceList { "voces", this };
     juce::TextButton newSampleBtn { "+ Voz con una muestra" }, trainBtn { "+ Entrenar una voz" }, deleteBtn { "Borrar voz" },
                      stopTrainBtn { "Parar entrenamiento" }, convertBtn { "CONVERTIR" };
+    juce::TextButton testBtn { "Probar voz (10 s)" }, exportBtn { "Exportar voz" }, importBtn { "Importar voz" }, addSamplesBtn { "+ Muestras a esta voz" };
+    double trainFrac = -1.0;
+    int trainStep = 0, trainSteps = 0;
+    void exportVoice();
+    void importVoice();
+    void addSampleVoiceFiles (const juce::Array<juce::File>& files, const juce::String& name);
+    static bool buildReference (const juce::Array<juce::File>& files, const juce::File& dest);
     juce::ComboBox srcBox;
     juce::Label pitchLabel, qualityLabel;
     juce::Slider pitchSlider, qualitySlider;

@@ -103,6 +103,7 @@ void LlmClient::ask (const juce::String& system, const juce::String& user,
         auto* opt = new juce::DynamicObject();
         opt->setProperty ("temperature", 0.1);
         opt->setProperty ("num_ctx", 3072);
+        opt->setProperty ("num_predict", 1400);
         body->setProperty ("options", juce::var (opt));
 
         juce::URL url = juce::URL (juce::String (base) + "/api/chat").withPOSTData (juce::JSON::toString (juce::var (body)));

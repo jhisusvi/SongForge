@@ -7,6 +7,9 @@ on:
       - '.github/workflows/build-pillo.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -16,8 +19,34 @@ jobs:
         run: cmake -S PilloStudio -B build-pillo -A x64
       - name: Build
         run: cmake --build build-pillo --config Release
-      - name: Upload
+      - name: Upload (portable)
         uses: actions/upload-artifact@v4
         with:
           name: PilloStudio-windows
           path: build-pillo/PilloStudio_artefacts/Release/
+
+      - name: Crear instalador
+        id: installer
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "/DAppVersion=0.18.0" "/DBuildDir=$env:GITHUB_WORKSPACE\build-pillo\PilloStudio_artefacts\Release" "PilloStudio\installer\PilloStudio.iss"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+      - name: Upload (instalador)
+        if: steps.installer.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: PilloStudio-Setup
+          path: installer-out/PilloStudio-Setup.exe
+
+      - name: Publicar en Releases
+        if: steps.installer.outcome == 'success' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete pillo-latest --yes --cleanup-tag 2>&1 | Out-Null
+          gh release create pillo-latest installer-out/PilloStudio-Setup.exe --title "Pillo Studio (ultima version)" --notes "Instalador de Pillo Studio. Descargalo y ejecutalo; al instalar encima se conservan tus proyectos." --target ${{ github.sha }}

@@ -14,6 +14,21 @@ struct Note
     bool selected = false;     // solo para la interfaz del piano roll
 };
 
+// Punto de automatizacion (tiempo en segundos; valor en dB para volumen, -1..1 para pan)
+struct AutoPoint
+{
+    double t = 0.0;
+    float v = 0.0f;
+};
+
+// Canal de una plantilla de proyecto
+struct TemplateTrack
+{
+    juce::String name;
+    juce::uint32 colour = 0;
+    bool midi = false;          // canal de instrumento (sin plugin cargado)
+};
+
 // Una pista: audio estereo en memoria + controles de mezcla.
 struct Track
 {
@@ -43,8 +58,18 @@ struct Track
     Track() { for (auto& x : openStart) x = -1.0; for (auto& b : insertBypass) b = false; }
     juce::Reverb verb;
     float lastWet = -1.0f;
-    juce::AudioBuffer<float> undoClip;      // copia previa a la ultima edicion (deshacer audio)
-    int undoLen = -1;
+    struct Snap { juce::AudioBuffer<float> buf; int len = 0; };
+    std::vector<Snap> undoStack, redoStack;  // deshacer / rehacer audio (max 5 pasos)
+    // Limpieza y compresor del canal
+    std::atomic<bool>  hpfOn { false };      // filtro de graves a 80 Hz
+    std::atomic<float> comp  { 0.0f };       // 0 = apagado .. 1 = fuerte
+    juce::IIRFilter hpfL, hpfR;
+    double hpfSr = 0.0;
+    float compEnv = 0.0f;
+    // Automatizacion
+    std::atomic<bool> autoVolOn { false }, autoPanOn { false };
+    std::vector<AutoPoint> autoVol, autoPan;
+    juce::CriticalSection autoLock;
     juce::CriticalSection lock;             // protege 'clip' al reemplazarlo
 };
 
@@ -73,18 +98,36 @@ public:
     double getLongestSeconds() const;
 
     bool importFile (int trackIndex, const juce::File& file);
-    bool saveTrackWav (int trackIndex, const juce::File& file);   // audio del canal a WAV 24 bits
+    bool saveTrackWav (int trackIndex, const juce::File& file, double maxSeconds = 0.0);   // audio del canal a WAV 24 bits
 
     // Edicion de audio (muestras). Todas guardan un paso para "deshacer audio".
     bool deleteRange (int trackIndex, juce::int64 from, juce::int64 to);    // borra y cierra el hueco
     bool silenceRange (int trackIndex, juce::int64 from, juce::int64 to);   // deja el hueco en silencio
     bool shiftTrack (int trackIndex, juce::int64 deltaSamples);             // mueve todo el audio
     bool undoAudio (int trackIndex);
+    bool redoAudio (int trackIndex);
+    bool copyRange (int trackIndex, juce::int64 from, juce::int64 to);                 // al portapapeles de audio
+    bool cutRange (int trackIndex, juce::int64 from, juce::int64 to);
+    bool pasteAt (int trackIndex, juce::int64 at);                                     // inserta el portapapeles
+    bool hasAudioClipboard() const { return audioClipboard.getNumSamples() > 0; }
+    bool duplicateRange (int trackIndex, juce::int64 from, juce::int64 to);            // copia justo despues
+    bool gainRange (int trackIndex, juce::int64 from, juce::int64 to, double db);
+    bool fadeRange (int trackIndex, juce::int64 from, juce::int64 to, bool fadeIn);
+    bool reverseRange (int trackIndex, juce::int64 from, juce::int64 to);
+    bool normalizeRange (int trackIndex, juce::int64 from, juce::int64 to, double peakDb);
+    // Reemplaza todo el audio de la pista (con paso de deshacer)
+    bool replaceAudio (int trackIndex, const juce::AudioBuffer<float>& buf, int length);
+    bool getAudioCopy (int trackIndex, juce::AudioBuffer<float>& dest, int& length);
+    juce::AudioBuffer<float> audioClipboard;
+    // Automatizacion
+    void setAutomation (int trackIndex, bool pan, std::vector<AutoPoint> pts, bool enabled);
+    std::vector<AutoPoint> getAutomation (int trackIndex, bool pan, bool& enabled);
 
     // Proyectos: un archivo .pillo (JSON) + carpeta "<nombre>_audio" con un WAV por pista
     bool saveProject (const juce::File& file);
     bool loadProject (const juce::File& file);
     bool exportMix (const juce::File& file);
+    void newProject (const std::vector<TemplateTrack>& chans, double newBpm);   // proyecto nuevo desde una plantilla
     void clearTrack (int trackIndex);
 
     std::array<Track, maxTracks> tracks;
@@ -134,7 +177,7 @@ public:
     std::atomic<bool>   metronome   { false };
 
     // IA / UI: instantanea de los controles para poder deshacer
-    struct Snapshot { float gain[maxTracks]; bool mute[maxTracks]; float reverb[maxTracks]; float pan[maxTracks]; double bpm; };
+    struct Snapshot { float gain[maxTracks]; bool mute[maxTracks]; float reverb[maxTracks]; float pan[maxTracks]; bool hpf[maxTracks]; float comp[maxTracks]; double bpm; };
     Snapshot takeSnapshot() const;
     void restoreSnapshot (const Snapshot&);
 

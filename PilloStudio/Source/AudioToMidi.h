@@ -8,7 +8,8 @@
 namespace audio2midi
 {
     inline std::vector<Note> analyse (const juce::AudioBuffer<float>& clip, int length, double sampleRate, double bpm,
-                                      const std::function<bool()>& cancelled)
+                                      const std::function<bool()>& cancelled,
+                                      std::vector<float>* frameMidiOut = nullptr, double* frameSecOut = nullptr)
     {
         std::vector<Note> out;
         if (length < 4096 || clip.getNumChannels() < 1)
@@ -117,6 +118,8 @@ namespace audio2midi
 
         // agrupar en notas
         const double frameSec = (double) hop * factor / sampleRate;
+        if (frameMidiOut != nullptr) *frameMidiOut = sm;
+        if (frameSecOut != nullptr) *frameSecOut = frameSec;
         const double beatsPerSec = bpm / 60.0;
         float maxLevel = 0.0f;
         for (float v : level) maxLevel = std::max (maxLevel, v);

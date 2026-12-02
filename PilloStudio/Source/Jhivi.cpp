@@ -1,4 +1,5 @@
 #include "Jhivi.h"
+#include "Composer.h"
 
 namespace
 {
@@ -75,6 +76,27 @@ juce::String Jhivi::handle (const juce::String& text)
         undoStack.pop_back();
         if (onChanged) onChanged();
         return U("Hecho, deshice el \xc3\xbaltimo cambio.");
+    }
+
+    // --- compositor: melodia y acordes ---
+    if (onMelody && (sub ("compon")
+                     || ((sub ("melodia") || sub ("acordes") || sub ("progresion"))
+                         && (sub ("hazme") || sub ("haz una") || sub ("haz un") || sub ("crea") || sub ("genera") || sub ("inventa")
+                             || sub ("dame") || sub ("escribe") || sub ("quiero una") || sub ("quiero un")))))
+    {
+        int root = 9;                    // La por defecto
+        bool minor = true, found = false;
+        for (int i = 0; i < words.size(); ++i)
+        {
+            const int pc = composer::parseRoot (words[i]);
+            if (pc >= 0 && (i + 1 < words.size()) && (words[i + 1] == "menor" || words[i + 1] == "mayor"))
+            {
+                root = pc; minor = words[i + 1] == "menor"; found = true; break;
+            }
+        }
+        if (! found) { if (sub ("mayor")) minor = false; }
+        int bars = sub ("16 compases") ? 16 : (sub ("4 compases") ? 4 : 8);
+        return onMelody (root, minor, bars, ! sub ("sin acordes"));
     }
 
     // --- cambiar la voz ---
@@ -466,6 +488,20 @@ juce::String Jhivi::applyActions (const juce::var& actions)
         else if (what == "to_midi" && onToMidi)
         {
             if (ok) line (onToMidi (t));
+        }
+        else if (what == "melody" && onMelody)
+        {
+            const auto key = normalise (a.getProperty ("key", "la").toString().trim());
+            int root = composer::parseRoot (key);
+            if (root < 0) root = 9;
+            const bool minor = a.getProperty ("mode", "minor").toString().toLowerCase() != "major";
+            line (onMelody (root, minor, juce::jlimit (4, 16, (int) a.getProperty ("bars", 8)), true));
+        }
+        else if (what == "lyrics" && onLyrics)
+        {
+            const auto text = a.getProperty ("text", {}).toString().trim();
+            if (text.isNotEmpty())
+                line (onLyrics (a.getProperty ("style", {}).toString().trim(), text));
         }
         else if (what == "auto_mix" && onAutoMix)
         {

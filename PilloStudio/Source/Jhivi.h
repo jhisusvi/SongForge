@@ -28,6 +28,10 @@ public:
     std::function<juce::String (int track)> onToMidi;
     // abre el piano roll de un canal de instrumento/MIDI
     std::function<juce::String (int track)> onOpenRoll;
+    // crea una melodia (y acordes) en una tonalidad; rootPc 0..11 (Do=0)
+    std::function<juce::String (int rootPc, bool minor, int bars, bool withChords)> onMelody;
+    // pone una letra y un estilo en el panel de Generar cancion
+    std::function<juce::String (const juce::String& style, const juce::String& lyrics)> onLyrics;
     // cambia la voz de un canal por otra (conversion de voz)
     std::function<juce::String (int track)> onConvertVoice;
 

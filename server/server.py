@@ -6,6 +6,7 @@ Con la variable SONGFORGE_BACKEND=test genera un tono de prueba sin IA.
 """
 import math
 import os
+import re
 import struct
 import subprocess
 import threading
@@ -223,7 +224,7 @@ def convert(req: ConvertRequest):
 
 
 # ---------------- entrenamiento de voces (Seed-VC fine-tuning) ----------------
-TRAIN = {"running": False, "name": "", "proc": None, "returncode": None, "log": None, "started": 0.0}
+TRAIN = {"running": False, "name": "", "proc": None, "returncode": None, "log": None, "started": 0.0, "steps": 0}
 TRAIN_LOCK = threading.Lock()
 
 
@@ -271,7 +272,7 @@ def train(req: TrainRequest):
                "--batch-size", "2", "--max-steps", str(steps), "--max-epochs", "1000",
                "--save-every", str(max(100, min(500, steps // 2))), "--num-workers", "0"]
         log_path = Path.home() / "SongForge" / f"train_{name}.log"
-        TRAIN.update(running=True, name=name, returncode=None, log=str(log_path), started=time.time())
+        TRAIN.update(running=True, name=name, returncode=None, log=str(log_path), started=time.time(), steps=steps)
         threading.Thread(target=_train_worker, args=(cmd, folder, log_path), daemon=True).start()
     return {"started": True, "name": name}
 
@@ -282,10 +283,13 @@ def train_status():
     folder = cfg.get("seedvc_dir", "")
     out = {"running": TRAIN["running"], "name": TRAIN["name"], "returncode": TRAIN["returncode"], "log": "",
            "checkpoint": "", "config": "", "seconds": int(time.time() - TRAIN["started"]) if TRAIN["started"] else 0}
+    step = 0
     if TRAIN["log"]:
         try:
             text = Path(TRAIN["log"]).read_text(encoding="utf-8", errors="replace").replace("\r", "\n")
             out["log"] = "\n".join([ln for ln in text.splitlines() if ln.strip()][-6:])
+            for m in re.finditer(r"(?i)(?:global[_ ]?step|steps?|iter(?:ation)?s?)\D{0,6}(\d+)", text[-20000:]):
+                step = max(step, int(m.group(1)))
         except OSError:
             pass
     if TRAIN["name"] and folder:
@@ -294,6 +298,13 @@ def train_status():
         ymls = sorted(run.glob("*.yml")) if run.exists() else []
         if pths and ymls:
             out["checkpoint"], out["config"] = str(pths[0]), str(ymls[0])
+        for p in pths:
+            m = re.search(r"(\d{3,})", p.stem)
+            if m:
+                step = max(step, int(m.group(1)))
+    total = int(TRAIN.get("steps") or 0)
+    out["step"], out["steps"] = step, total
+    out["progress"] = min(0.99, step / total) if (total > 0 and step > 0) else -1.0
     return out
 
 

@@ -42,9 +42,21 @@ echo [3/4] Instalando PyTorch con soporte para tu tarjeta RTX 50...
 call :pipi torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 if errorlevel 1 goto fallo
 echo Instalando el resto de piezas...
-call :pipi -r "%REPO%\requirements.txt"
+findstr /v /b /i /c:"--" /c:"torch" /c:"resemblyzer" /c:"webrtcvad" /c:"#" "%REPO%\requirements.txt" > "%VENV%\req_filtrado.txt"
+>"%VENV%\ov.txt" echo webrtcvad ; sys_platform == 'never'
+if "%USEUV%"=="1" goto reqUV
+call :pipi -r "%VENV%\req_filtrado.txt"
+goto reqOK
+:reqUV
+call :pipi -r "%VENV%\req_filtrado.txt" --override "%VENV%\ov.txt"
+:reqOK
 if errorlevel 1 goto fallo
+rem Opcional: no hace falta compilador, si falla se ignora
+call :pipi webrtcvad-wheels
+call :pipi resemblyzer --no-deps
 
+copy /y "%~dp0Parche_Voz.py" "%VENV%\Lib\site-packages\sitecustomize.py" >nul
+"%VPY%" -m pip install soundfile >nul 2>&1
 echo [4/4] Comprobando...
 "%VPY%" -c "import torch; print('torch', torch.__version__, '- GPU:', torch.cuda.is_available())"
 if errorlevel 1 goto fallo

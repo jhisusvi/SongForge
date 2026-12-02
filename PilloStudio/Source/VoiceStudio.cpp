@@ -19,7 +19,7 @@ VoiceStudio::VoiceStudio (Engine& e, SongClient& sc, Hooks h) : engine (e), clie
     voiceList.setRowHeight (46);
     voiceList.setColour (juce::ListBox::backgroundColourId, theme::panel);
     addAndMakeVisible (voiceList);
-    for (auto* b : { &newSampleBtn, &trainBtn, &deleteBtn, &stopTrainBtn, &convertBtn })
+    for (auto* b : { &newSampleBtn, &trainBtn, &deleteBtn, &stopTrainBtn, &convertBtn, &testBtn, &exportBtn, &importBtn, &addSamplesBtn })
     {
         b->setWantsKeyboardFocus (false);
         addAndMakeVisible (b);
@@ -57,16 +57,63 @@ VoiceStudio::VoiceStudio (Engine& e, SongClient& sc, Hooks h) : engine (e), clie
 
     newSampleBtn.onClick = [this]
     {
-        chooser = std::make_unique<juce::FileChooser> (T ("Elige una muestra limpia de la voz (10 a 30 s, sin m\xc3\xbasica)"), juce::File(),
+        chooser = std::make_unique<juce::FileChooser> (T ("Elige una o varias muestras limpias de la voz (sin m\xc3\xbasica)"), juce::File(),
                                                        "*.wav;*.mp3;*.flac;*.aiff;*.ogg");
-        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::canSelectMultipleItems,
                               [this] (const juce::FileChooser& fc)
         {
-            const auto f = fc.getResult();
-            if (f != juce::File())
-                addSampleVoice (f, f.getFileNameWithoutExtension());
+            const auto res = fc.getResults();
+            if (res.isEmpty()) return;
+            if (res.size() == 1)
+                addSampleVoice (res[0], res[0].getFileNameWithoutExtension());
+            else
+                addSampleVoiceFiles (res, res[0].getFileNameWithoutExtension());
         });
     };
+    addSamplesBtn.onClick = [this]
+    {
+        const int row = voiceList.getSelectedRow();
+        if (row < 0 || row >= library.voices.size() || library.voices[row].kind == "training")
+        {
+            hooks.showProblem (T ("Muestras"), T ("Elige primero una voz de la lista."));
+            return;
+        }
+        const auto id = library.voices[row].id;
+        chooser = std::make_unique<juce::FileChooser> (T ("Elige m\xc3\xa1s muestras de esta voz"), juce::File(), "*.wav;*.mp3;*.flac;*.aiff;*.ogg");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                                  | juce::FileBrowserComponent::canSelectMultipleItems,
+                              [this, id] (const juce::FileChooser& fc)
+        {
+            auto* v = library.find (id);
+            const auto res = fc.getResults();
+            if (v == nullptr || res.isEmpty()) return;
+            juce::Array<juce::File> all;
+            if (juce::File (v->sample).existsAsFile()) all.add (juce::File (v->sample));
+            all.addArray (res);
+            const auto dest = VoiceLibrary::folder().getChildFile (id).getChildFile ("reference_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
+            if (buildReference (all, dest))
+            {
+                v->sample = dest.getFullPathName();
+                library.save();
+                log (T ("Muestras a\xc3\xb1" "adidas a \"") + v->name + T ("\": ahora usa ") + juce::String (all.size()) + " audios de referencia.");
+            }
+            else
+                hooks.showProblem (T ("Muestras"), T ("No pude leer esos audios."));
+        });
+    };
+    testBtn.onClick = [this]
+    {
+        const int idx = srcBox.getSelectedItemIndex();
+        if (idx < 0 || idx >= srcTracks.size())
+        {
+            hooks.showProblem (T ("Probar voz"), T ("No hay ning\xc3\xban canal con audio."));
+            return;
+        }
+        convertTrack (srcTracks[idx], 10.0);
+    };
+    exportBtn.onClick = [this] { exportVoice(); };
+    importBtn.onClick = [this] { importVoice(); };
     trainBtn.onClick = [this] { startTrainDialog(); };
     deleteBtn.onClick = [this]
     {
@@ -157,7 +204,7 @@ void VoiceStudio::addSampleVoice (const juce::File& sample, const juce::String& 
 }
 
 //==============================================================================
-bool VoiceStudio::convertTrack (int track)
+bool VoiceStudio::convertTrack (int track, double maxSeconds)
 {
     if (converting || client.isBusy())
     {
@@ -177,7 +224,7 @@ bool VoiceStudio::convertTrack (int track)
     const auto dir = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("output");
     dir.createDirectory();
     const auto wav = dir.getChildFile ("pillo_vc_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
-    if (! engine.saveTrackWav (track, wav))
+    if (! engine.saveTrackWav (track, wav, maxSeconds))
     {
         hooks.showProblem (T ("Cambiar voz"), T ("No pude preparar el audio del canal."));
         return false;
@@ -185,7 +232,7 @@ bool VoiceStudio::convertTrack (int track)
     auto* v = library.active();
     const int shift = (int) pitchSlider.getValue();
     std::vector<int> shifts { shift };
-    if (harmToggle.getToggleState())
+    if (harmToggle.getToggleState() && maxSeconds <= 0.0)
     {
         shifts.push_back (shift + 4);
         shifts.push_back (shift + 7);
@@ -193,7 +240,7 @@ bool VoiceStudio::convertTrack (int track)
     const bool f0 = v->kind == "trained" ? v->singing : singToggle.getToggleState();
     converting = true;
     log (T ("Convirtiendo \"") + engine.tracks[(size_t) track].name + T ("\" a la voz \"") + v->name + "\"...");
-    runConversion (wav, engine.tracks[(size_t) track].name, v->id, shifts, 0, (int) qualitySlider.getValue(), f0);
+    runConversion (wav, maxSeconds > 0.0 ? juce::String ("Prueba") : engine.tracks[(size_t) track].name, v->id, shifts, 0, (int) qualitySlider.getValue(), f0);
     return true;
 }
 
@@ -440,10 +487,18 @@ void VoiceStudio::pollTraining()
         if (running)
         {
             const auto lines = juce::StringArray::fromLines (s["log"].toString());
-            sp->hooks.setStatus (T ("Entrenando \"") + v->name + "\": " + juce::String ((int) s["seconds"] / 60) + " min. "
+            sp->trainFrac = (double) s["progress"];
+            sp->trainStep = (int) s["step"];
+            sp->trainSteps = (int) s["steps"];
+            const juce::String pct = sp->trainFrac >= 0.0
+                ? juce::String (juce::roundToInt (sp->trainFrac * 100.0)) + "% (" + juce::String (sp->trainStep) + "/" + juce::String (sp->trainSteps) + ") - "
+                : juce::String();
+            sp->hooks.setStatus (T ("Entrenando \"") + v->name + "\": " + pct + juce::String ((int) s["seconds"] / 60) + " min. "
                                  + (lines.isEmpty() ? juce::String() : lines[lines.size() - 1].substring (0, 90)));
+            sp->voiceList.repaint();
             return;
         }
+        sp->trainFrac = -1.0;
         // termino
         const auto ckpt = s["checkpoint"].toString(), cfg = s["config"].toString();
         if (ckpt.isNotEmpty() && cfg.isNotEmpty())
@@ -470,6 +525,191 @@ void VoiceStudio::pollTraining()
     });
 }
 
+
+//==============================================================================
+// Varias muestras -> una sola referencia; exportar / importar voces
+bool VoiceStudio::buildReference (const juce::Array<juce::File>& files, const juce::File& dest)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    const double outRate = 44100.0;
+    const double totalCap = 28.0;
+    const double per = juce::jmax (4.0, totalCap / juce::jmax (1, files.size()));
+    std::vector<float> out;
+    for (auto& f : files)
+    {
+        std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
+        if (r == nullptr || r->sampleRate <= 0.0 || r->lengthInSamples < 2000) continue;
+        const int n = (int) std::min<long long> ((long long) r->lengthInSamples, (long long) (per * r->sampleRate));
+        juce::AudioBuffer<float> b ((int) juce::jmax (1u, r->numChannels), n);
+        r->read (&b, 0, n, 0, true, true);
+        std::vector<float> mono ((size_t) n, 0.0f);
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+            for (int i = 0; i < n; ++i) mono[(size_t) i] += b.getSample (ch, i) / (float) b.getNumChannels();
+        const double ratio = r->sampleRate / outRate;
+        const int outN = (int) (n / ratio);
+        std::vector<float> res ((size_t) juce::jmax (1, outN), 0.0f);
+        juce::LagrangeInterpolator li;
+        li.process (ratio, mono.data(), res.data(), outN);
+        out.insert (out.end(), res.begin(), res.end());
+        out.insert (out.end(), (size_t) (0.15 * outRate), 0.0f);
+    }
+    if (out.size() < 4000)
+        return false;
+    dest.getParentDirectory().createDirectory();
+    dest.deleteFile();
+    juce::WavAudioFormat wav;
+    std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (dest), outRate, 1, 16, {}, 0));
+    if (w == nullptr) return false;
+    const float* chans[1] = { out.data() };
+    return w->writeFromFloatArrays (chans, 1, (int) out.size());
+}
+
+void VoiceStudio::addSampleVoiceFiles (const juce::Array<juce::File>& files, const juce::String& name)
+{
+    auto& v = library.add (name.substring (0, 30), "sample");
+    const auto id = v.id;
+    const auto dest = VoiceLibrary::folder().getChildFile (id).getChildFile ("reference.wav");
+    if (! buildReference (files, dest))
+    {
+        library.remove (id);
+        voiceList.updateContent();
+        hooks.showProblem (T ("Voz con muestras"), T ("No pude leer esos audios."));
+        return;
+    }
+    library.find (id)->sample = dest.getFullPathName();
+    library.activeId = id;
+    library.save();
+    voiceList.updateContent();
+    voiceList.selectRow (library.voices.size() - 1);
+    log (T ("Voz creada con ") + juce::String (files.size()) + T (" muestras: ") + name);
+    hooks.setStatus (T ("Voz creada: ") + name);
+}
+
+void VoiceStudio::exportVoice()
+{
+    const int row = voiceList.getSelectedRow();
+    if (row < 0 || row >= library.voices.size() || library.voices[row].kind == "training")
+    {
+        hooks.showProblem (T ("Exportar voz"), T ("Elige una voz lista (no una que se est\xc3\xa1 entrenando)."));
+        return;
+    }
+    const auto v = library.voices[row];
+    const auto safe = juce::File::createLegalFileName (v.name);
+    chooser = std::make_unique<juce::FileChooser> (T ("Guardar la voz como..."),
+                                                   juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile (safe + ".pillovoz"),
+                                                   "*.pillovoz");
+    juce::Component::SafePointer<VoiceStudio> sp (this);
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [sp, v] (const juce::FileChooser& fc)
+    {
+        if (sp == nullptr || fc.getResult() == juce::File()) return;
+        const auto dest = fc.getResult().withFileExtension ("pillovoz");
+        sp->log (T ("Exportando \"") + v.name + T ("\"... (puede tardar si el modelo es grande)"));
+        juce::Thread::launch ([sp, v, dest]
+        {
+            auto* mo = new juce::DynamicObject();
+            mo->setProperty ("name", v.name);
+            mo->setProperty ("kind", v.kind);
+            mo->setProperty ("singing", v.singing);
+            auto* fo = new juce::DynamicObject();
+            struct Item { const char* key; juce::String path; const char* prefix; };
+            const Item items[] = { { "sample", v.sample, "sample_" }, { "checkpoint", v.checkpoint, "ckpt_" }, { "config", v.config, "cfg_" } };
+            for (auto& it : items)
+                if (juce::File (it.path).existsAsFile())
+                    fo->setProperty (it.key, juce::String (it.prefix) + juce::File (it.path).getFileName());
+            mo->setProperty ("files", juce::var (fo));
+            const auto manifest = juce::File::createTempFile ("json");
+            manifest.replaceWithText (juce::JSON::toString (juce::var (mo)));
+
+            juce::ZipFile::Builder builder;
+            builder.addFile (manifest, 5, "voice.json");
+            for (auto& it : items)
+                if (juce::File (it.path).existsAsFile())
+                    builder.addFile (juce::File (it.path), 1, juce::String (it.prefix) + juce::File (it.path).getFileName());
+            dest.deleteFile();
+            bool ok = false;
+            {
+                juce::FileOutputStream out (dest);
+                ok = out.openedOk() && builder.writeToStream (out, nullptr);
+            }
+            manifest.deleteFile();
+            juce::MessageManager::callAsync ([sp, ok, dest]
+            {
+                if (sp == nullptr) return;
+                if (ok) sp->log (T ("Voz exportada: ") + dest.getFullPathName());
+                else sp->hooks.showProblem (T ("Exportar voz"), T ("No pude guardar el archivo."));
+            });
+        });
+    });
+}
+
+void VoiceStudio::importVoice()
+{
+    chooser = std::make_unique<juce::FileChooser> (T ("Elige un archivo de voz (.pillovoz)"), juce::File(), "*.pillovoz");
+    juce::Component::SafePointer<VoiceStudio> sp (this);
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [sp] (const juce::FileChooser& fc)
+    {
+        if (sp == nullptr || fc.getResult() == juce::File()) return;
+        const auto file = fc.getResult();
+        juce::ZipFile zf (file);
+        const int mi = zf.getIndexOfFileName ("voice.json");
+        std::unique_ptr<juce::InputStream> ms (mi >= 0 ? zf.createStreamForEntry (mi) : nullptr);
+        const auto manifest = ms != nullptr ? juce::JSON::parse (ms->readEntireStreamAsString()) : juce::var();
+        if (! manifest.isObject())
+        {
+            sp->hooks.showProblem (T ("Importar voz"), T ("Ese archivo no es una voz de Pillo Studio."));
+            return;
+        }
+        const auto name = manifest["name"].toString().isNotEmpty() ? manifest["name"].toString() : file.getFileNameWithoutExtension();
+        const auto kind = manifest["kind"].toString() == "trained" ? juce::String ("trained") : juce::String ("sample");
+        auto& nv = sp->library.add (name.substring (0, 30), "training");     // "training" hasta terminar de copiar
+        const auto id = nv.id;
+        nv.singing = (bool) manifest.getProperty ("singing", true);
+        sp->library.save();
+        sp->voiceList.updateContent();
+        sp->log (T ("Importando \"") + name + T ("\"..."));
+        const auto fnames = manifest["files"];
+        const auto dir = VoiceLibrary::folder().getChildFile (id);
+        juce::Thread::launch ([sp, file, dir, id, kind, fnames]
+        {
+            dir.createDirectory();
+            juce::ZipFile z (file);
+            const auto res = z.uncompressTo (dir, true);
+            juce::MessageManager::callAsync ([sp, res, dir, id, kind, fnames]
+            {
+                if (sp == nullptr) return;
+                auto* v = sp->library.find (id);
+                if (v == nullptr) return;
+                if (res.failed())
+                {
+                    sp->library.remove (id);
+                    sp->voiceList.updateContent();
+                    sp->hooks.showProblem (T ("Importar voz"), T ("No pude abrir el archivo."));
+                    return;
+                }
+                auto pathOf = [&] (const char* key) -> juce::String
+                {
+                    const auto n = fnames[key].toString();
+                    return n.isNotEmpty() && dir.getChildFile (n).existsAsFile() ? dir.getChildFile (n).getFullPathName() : juce::String();
+                };
+                v->sample = pathOf ("sample");
+                v->checkpoint = pathOf ("checkpoint");
+                v->config = pathOf ("config");
+                v->kind = (kind == "trained" && v->checkpoint.isNotEmpty() && v->config.isNotEmpty()) ? "trained" : "sample";
+                sp->library.activeId = id;
+                sp->library.save();
+                sp->voiceList.updateContent();
+                sp->voiceList.repaint();
+                sp->log (T ("Voz importada: ") + v->name);
+                sp->hooks.setStatus (T ("Voz importada: ") + v->name);
+            });
+        });
+    });
+}
+
 //==============================================================================
 void VoiceStudio::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bool selected)
 {
@@ -484,8 +724,16 @@ void VoiceStudio::paintListBoxItem (int row, juce::Graphics& g, int w, int h, bo
     g.setColour (selected ? juce::Colours::white.withAlpha (0.8f) : theme::muted);
     g.setFont (juce::FontOptions (12.5f));
     const juce::String kind = v.kind == "trained" ? T ("Entrenada (modelo propio)")
-                              : v.kind == "training" ? T ("Entrenando...") : T ("Muestra de voz");
+                              : v.kind == "training" ? (trainFrac >= 0.0 ? T ("Entrenando... ") + juce::String (juce::roundToInt (trainFrac * 100.0)) + "%" : T ("Entrenando..."))
+                              : T ("Muestra de voz");
     g.drawText (kind, 12, 25, w - 60, 16, juce::Justification::centredLeft);
+    if (v.kind == "training" && trainFrac >= 0.0)
+    {
+        g.setColour (selected ? juce::Colours::white.withAlpha (0.35f) : theme::line);
+        g.fillRect (12, h - 6, w - 24, 3);
+        g.setColour (selected ? juce::Colours::white : theme::strong);
+        g.fillRect (12, h - 6, juce::roundToInt ((w - 24) * trainFrac), 3);
+    }
     if (v.id == library.activeId)
         g.drawText (T ("\xe2\x98\x85"), w - 36, 4, 26, 22, juce::Justification::centred);
 }
@@ -521,6 +769,12 @@ void VoiceStudio::resized()
     auto left = r.removeFromLeft (284);
     r.removeFromLeft (28);
     deleteBtn.setBounds (left.removeFromBottom (30).reduced (0, 2));
+    {
+        auto rowE = left.removeFromBottom (30).reduced (0, 2);
+        exportBtn.setBounds (rowE.removeFromLeft (rowE.getWidth() / 2).reduced (0, 0).withTrimmedRight (2));
+        importBtn.setBounds (rowE.withTrimmedLeft (2));
+    }
+    addSamplesBtn.setBounds (left.removeFromBottom (30).reduced (0, 2));
     stopTrainBtn.setBounds (left.removeFromBottom (30).reduced (0, 2));
     trainBtn.setBounds (left.removeFromBottom (32).reduced (0, 2));
     newSampleBtn.setBounds (left.removeFromBottom (32).reduced (0, 2));
@@ -539,6 +793,8 @@ void VoiceStudio::resized()
     harmToggle.setBounds (r.removeFromTop (26));
     r.removeFromTop (8);
     convertBtn.setBounds (r.removeFromTop (44));
+    r.removeFromTop (6);
+    testBtn.setBounds (r.removeFromTop (30));
     r.removeFromTop (10);
     logBox.setBounds (r);
 }

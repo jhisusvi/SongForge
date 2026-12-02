@@ -4,6 +4,8 @@
 #include "SongClient.h"
 #include "LlmClient.h"
 #include "VoiceStudio.h"
+#include "ToolsUi.h"
+#include "DspTools.h"
 
 // Una fila de pista: nombre, armar (R), silenciar (M), importar (+), volumen, reverb y forma de onda.
 // Raton sobre la onda: clic = mover el cursor, arrastrar = seleccionar tramo, Shift+arrastrar = mover el audio.
@@ -288,6 +290,11 @@ public:
     std::function<void (const SongRequest&)> onGenerate;
     void setStatus (const juce::String& s) { status.setText (s, juce::dontSendNotification); }
     void setBusy (bool b) { genBtn.setEnabled (! b); }
+    void setFields (const juce::String& style, const juce::String& lyrics)
+    {
+        if (style.isNotEmpty()) styleBox.setText (style);
+        lyricsBox.setText (lyrics);
+    }
     void resized() override;
 private:
     juce::Label styleLbl, lyricsLbl, durLbl, voiceLbl, status;
@@ -468,6 +475,15 @@ private:
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
     juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, voicesBtn { "Voces" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
+    juce::TextButton redoBtn { "Rehacer audio" }, editBtn { juce::String::fromUTF8 ("Edici\xc3\xb3n") }, newBtn { "Nuevo" };
+    void showEditMenu();
+    void showTemplateMenu();
+    void applyTemplate (const juce::String& name, double bpm, const std::vector<TemplateTrack>& chans);
+    void tuneTrack (int track);
+    void fitTempoTrack (int track);
+    void openAutomation (int track);
+    int editTargetTrack() const;
+    void runAudioJob (const juce::String& busyText, int track, std::function<bool (const juce::AudioBuffer<float>&, int, juce::AudioBuffer<float>&, const std::function<bool()>&, juce::String&)> fn);
     juce::Label timeLabel, bpmCaption, bpmLabel, statusLabel, inLabel;
     juce::TextButton bpmDownBtn { "-" }, bpmUpBtn { "+" };
     void nudgeBpm (int delta);
@@ -490,6 +506,8 @@ private:
     bool llmHintShown = false, llmBroken = false;
     std::unique_ptr<SongWindow> songWin;
 
+    std::unique_ptr<AutomationWindow> autoWin;
+    BackgroundJob job;
     std::unique_ptr<juce::FileChooser> chooser;
     juce::Rectangle<int> meterArea;
 
