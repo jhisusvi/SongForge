@@ -2916,7 +2916,7 @@ void MainComponent::deleteTrack (int track)
     juce::NativeMessageBox::showAsync (
         juce::MessageBoxOptions::makeOptionsOkCancel (juce::MessageBoxIconType::QuestionIcon,
                                                       U ("Borrar canal"),
-                                                      U ("\xc2\xbfBorrar el canal \"") + name + U ("\"? No se puede deshacer."),
+                                                      U ("\xc2\xbf" "Borrar el canal \"") + name + U ("\"? No se puede deshacer."),
                                                       "Borrar", "Cancelar"),
         [sp, track, name] (int result)
         {
