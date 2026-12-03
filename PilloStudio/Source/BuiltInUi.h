@@ -1077,4 +1077,129 @@ namespace builtin
     };
 
     inline juce::AudioProcessorEditor* Shape::createEditor() { return new ShapeEditor (*this); }
+
+    //==========================================================================
+    // Ventana del Tape: carretes que giran, medidor VU de aguja y mandos
+    class TapeEditor : public juce::AudioProcessorEditor, public PanelBox::ReadoutHost, private juce::Timer
+    {
+    public:
+        explicit TapeEditor (Tape& t)
+            : juce::AudioProcessorEditor (t), tape (t),
+              tone (t, "Cinta", { "drive", "bump", "mix", "out" }, { "saturacion", "graves", "mezcla", "salida" }, this),
+              move (t, "Movimiento y ruido", { "wow", "flutter", "hiss" }, { "wow", "flutter", "ruido" }, this)
+        {
+            setLookAndFeel (&look);
+            if (auto* c = dynamic_cast<juce::AudioParameterChoice*> (t.apvts.getParameter ("speed")))
+            {
+                speedBox.addItemList (c->choices, 1);
+                speedAtt = std::make_unique<APVTS::ComboBoxAttachment> (t.apvts, "speed", speedBox);
+            }
+            addAndMakeVisible (speedBox);
+            addAndMakeVisible (tone); addAndMakeVisible (move);
+            readout.setColour (juce::Label::textColourId, theme::muted);
+            readout.setJustificationType (juce::Justification::centredRight);
+            addAndMakeVisible (readout);
+            setSize (760, 400);
+            startTimerHz (30);
+        }
+        ~TapeEditor() override { stopTimer(); setLookAndFeel (nullptr); }
+
+        void setReadout (const juce::String& t) override { readout.setText (t, juce::dontSendNotification); }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (theme::bg);
+            g.setColour (theme::strong);
+            g.setFont (juce::FontOptions (24.0f, juce::Font::bold));
+            g.drawText ("pillo tape", 14, 8, 200, 32, juce::Justification::centredLeft);
+            // cuerpo de la maquina
+            const auto body = juce::Rectangle<float> (14.0f, 48.0f, (float) getWidth() - 28.0f, 168.0f);
+            g.setColour (theme::panel);
+            g.fillRoundedRectangle (body, 8.0f);
+            g.setColour (theme::line);
+            g.drawRoundedRectangle (body.reduced (0.5f), 8.0f, 1.0f);
+            // carretes
+            drawReel (g, { 120.0f, 132.0f }, 62.0f, angleL);
+            drawReel (g, { 330.0f, 132.0f }, 62.0f, angleR);
+            // cinta entre carretes
+            g.setColour (theme::muted);
+            g.drawLine (120.0f, 194.0f, 150.0f, 206.0f, 2.0f);
+            g.drawLine (150.0f, 206.0f, 300.0f, 206.0f, 2.0f);
+            g.drawLine (300.0f, 206.0f, 330.0f, 194.0f, 2.0f);
+            // VU de aguja
+            const auto vu = juce::Rectangle<float> (450.0f, 62.0f, (float) getWidth() - 480.0f, 140.0f);
+            g.setColour (juce::Colours::white);
+            g.fillRoundedRectangle (vu, 6.0f);
+            g.setColour (theme::line);
+            g.drawRoundedRectangle (vu.reduced (0.5f), 6.0f, 1.0f);
+            const float cx = vu.getCentreX(), cy = vu.getBottom() - 16.0f, rad = vu.getHeight() - 40.0f;
+            for (int i = 0; i <= 10; ++i)
+            {
+                const float a = juce::jmap ((float) i / 10.0f, -0.9f, 0.9f);
+                const float x0 = cx + std::sin (a) * rad, y0 = cy - std::cos (a) * rad;
+                const float x1 = cx + std::sin (a) * (rad - 8.0f), y1 = cy - std::cos (a) * (rad - 8.0f);
+                g.setColour (i >= 8 ? juce::Colour (0xff3a3a3a) : theme::muted);
+                g.drawLine (x0, y0, x1, y1, i >= 8 ? 2.5f : 1.2f);
+            }
+            g.setColour (theme::muted);
+            g.setFont (juce::FontOptions (11.0f));
+            g.drawText ("VU", (int) vu.getX() + 8, (int) vu.getY() + 6, 40, 14, juce::Justification::centredLeft);
+            const float a = juce::jmap (needle, -0.9f, 0.9f);
+            g.setColour (theme::strong);
+            g.drawLine (cx, cy, cx + std::sin (a) * (rad + 2.0f), cy - std::cos (a) * (rad + 2.0f), 2.0f);
+            g.fillEllipse (cx - 5.0f, cy - 5.0f, 10.0f, 10.0f);
+            g.setColour (theme::muted);
+            g.drawText ("velocidad", 14, 222, 70, 18, juce::Justification::centredLeft);
+        }
+
+        void resized() override
+        {
+            speedBox.setBounds (88, 222, 110, 22);
+            readout.setBounds (getWidth() - 300, 8, 286, 24);
+            tone.setBounds (14, 254, 420, 132);
+            move.setBounds (446, 254, getWidth() - 460, 132);
+        }
+
+    private:
+        void drawReel (juce::Graphics& g, juce::Point<float> c, float r, float ang)
+        {
+            g.setColour (juce::Colour (0xff9a9a9a));
+            g.fillEllipse (c.x - r, c.y - r, r * 2.0f, r * 2.0f);          // cinta enrollada
+            g.setColour (juce::Colour (0xffe6e6e6));
+            g.fillEllipse (c.x - r * 0.62f, c.y - r * 0.62f, r * 1.24f, r * 1.24f);
+            g.setColour (theme::strong);
+            for (int i = 0; i < 3; ++i)
+            {
+                const float a = ang + (float) i * juce::MathConstants<float>::twoPi / 3.0f;
+                juce::Path sp;
+                sp.addEllipse (-r * 0.12f, -r * 0.55f, r * 0.24f, r * 0.34f);
+                g.fillPath (sp, juce::AffineTransform::rotation (a).translated (c.x, c.y));
+            }
+            g.setColour (theme::strong);
+            g.fillEllipse (c.x - 6.0f, c.y - 6.0f, 12.0f, 12.0f);
+        }
+
+        void timerCallback() override
+        {
+            const float lv = tape.level.load();
+            const float speedMul = 0.04f + 0.03f * (float) speedBox.getSelectedItemIndex();
+            const bool active = lv > 0.0005f;
+            spin = active ? juce::jmin (1.0f, spin + 0.08f) : juce::jmax (0.0f, spin - 0.03f);
+            angleL += speedMul * spin * 3.0f;
+            angleR += speedMul * spin * 2.2f;
+            const float target = juce::jlimit (0.0f, 1.0f, lv * 1.15f);
+            needle += (target - needle) * 0.35f;
+            repaint (14, 48, getWidth() - 28, 168);
+        }
+
+        Tape& tape;
+        SilverLnF look;
+        PanelBox tone, move;
+        juce::ComboBox speedBox;
+        std::unique_ptr<APVTS::ComboBoxAttachment> speedAtt;
+        juce::Label readout;
+        float angleL = 0.0f, angleR = 1.0f, spin = 0.0f, needle = 0.0f;
+    };
+
+    inline juce::AudioProcessorEditor* Tape::createEditor() { return new TapeEditor (*this); }
 }

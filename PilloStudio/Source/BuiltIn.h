@@ -328,7 +328,14 @@ namespace builtin
                 }
                 w = (w + 1) % size;
             }
+            float pk = 0.0f;
+            for (int c = 0; c < nch; ++c) pk = juce::jmax (pk, buf.getMagnitude (c, 0, n));
+            const float old = level.load();
+            level.store (pk > old ? pk : old * 0.92f);
         }
+
+        juce::AudioProcessorEditor* createEditor() override;
+        std::atomic<float> level { 0.0f };
 
     private:
         double sampleRate = 44100.0, lfoW = 0.0, lfoF = 0.0;
@@ -374,7 +381,7 @@ namespace builtin
             return l;
         }
 
-        static constexpr int numPresets = 9;
+        static constexpr int numPresets = 15;
         int presetCount() const override { return numPresets; }
         static juce::String presetNameStatic (int i) { return presets()[(size_t) juce::jlimit (0, numPresets - 1, i)].name; }
         juce::String presetName (int i) const override { return presetNameStatic (i); }
@@ -577,7 +584,13 @@ namespace builtin
 "Rock overdrive|style=1;tone=0.6;pluck=0.15;decay=1.8;sub=0.15;drive=0.6;low=2;eqLoMid=2;eqHiMid=2;comp=0.5;noise=0.2\n"
 "Funk comprimido|style=2;tone=0.8;pluck=0.1;decay=1.1;sub=0.1;drive=0.2;low=1;eqTreble=3;comp=0.75;noise=0.4;chorus=0.1\n"
 "Dub mono|style=0;tone=0.15;pluck=0.3;decay=3.5;sub=0.9;drive=0.1;low=6;comp=0.3;mono=1;dlyMix=0.2;noise=0\n"
-"Fretless suave|style=0;tone=0.3;pluck=0.35;decay=2.6;sub=0.2;drive=0.05;low=2;eqHiMid=2;chorus=0.35;rvbMix=0.1;comp=0.3;noise=0.1\n";
+"Fretless suave|style=0;tone=0.3;pluck=0.35;decay=2.6;sub=0.2;drive=0.05;low=2;eqHiMid=2;chorus=0.35;rvbMix=0.1;comp=0.3;noise=0.1\n"
+"Reggae redondo|style=0;tone=0.1;pluck=0.3;decay=2.4;sub=0.5;drive=0.05;low=5;eqHiMid=-4;eqTreble=-6;comp=0.45;noise=0.05\n"
+"Trap 808 grave|style=0;tone=0.1;pluck=0.4;decay=4;sub=1;drive=0.35;low=6;comp=0.6;mono=1;noise=0\n"
+"Pop limpio|style=1;tone=0.55;pluck=0.15;decay=1.7;sub=0.15;drive=0.1;low=1;eqHiMid=1;comp=0.5;noise=0.1\n"
+"Jazz calido|style=0;tone=0.28;pluck=0.3;decay=2.8;sub=0.15;drive=0;low=2;eqHiMid=1;eqTreble=-2;comp=0.2;noise=0.12;rvbMix=0.08\n"
+"Metal agresivo|style=1;tone=0.85;pluck=0.06;decay=1.2;sub=0.1;drive=0.8;low=0;eqLoMid=3;eqHiMid=4;comp=0.7;noise=0.25\n"
+"Synth bass|style=2;tone=0.5;pluck=0.2;decay=1.5;sub=0.7;drive=0.5;low=4;eqTreble=2;comp=0.6;chorus=0.3;mono=1;noise=0\n";
                 std::vector<Preset> out;
                 for (auto line : juce::StringArray::fromLines (juce::String (data)))
                 {

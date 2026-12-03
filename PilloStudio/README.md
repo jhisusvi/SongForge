@@ -45,6 +45,11 @@ Son disenos originales, no copias de plugins comerciales.
 - **Pillo Synth** con manejo tipo "ROMpler": pantalla con categorias y 45 sonidos, Filter Modifier, Amp Modifier, Master Filter, Delay, Reverb, Output y arpegiador. El boton "Editar sonido" abre los controles internos.
 - Los mandos de todos los instrumentos internos tienen aspecto plateado nuevo.
 
+## v22
+- Pillo Tape con interfaz propia (carretes que giran, VU de aguja, velocidad).
+- 6 sonidos nuevos en Pillo Bass (15 en total).
+- Sirve para probar la actualizacion automatica desde v21.
+
 ## v21
 - **Generar cancion**: dos casillas nuevas para encadenarlo todo: separar en voz/bateria/bajo/otros y cambiar la voz con la voz activa del modulo de Voces.
 - **Actualizaciones**: boton "Actualizar" arriba. La primera vez pide el repositorio de GitHub (usuario/nombre); despues Pillo avisa al abrir si hay version nueva, la descarga y la instala.
