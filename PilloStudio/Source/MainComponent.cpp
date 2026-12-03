@@ -1896,6 +1896,40 @@ void MainComponent::importAudioAsTrack (const juce::File& f)
     syncStripCount();
     if (t < strips.size()) strips[t]->syncFromTrack();
     setStatus (ok ? "Importado: " + f.getFileName() : U ("No pude leer ") + f.getFileName());
+    if (ok) offerDetectedTempo (t);
+}
+
+// Detecta el tempo del audio recien importado y propone usarlo en el proyecto
+void MainComponent::offerDetectedTempo (int track)
+{
+    if (track < 0 || track >= engine.getNumTracks()) return;
+    juce::AudioBuffer<float> tmp;
+    int len = 0;
+    if (! engine.getAudioCopy (track, tmp, len) || len <= 0) return;
+    const double sr = engine.getSampleRate();
+    len = juce::jmin (len, (int) (sr * 120.0));         // con 2 minutos basta
+    const double det = dsptools::detectBpm (tmp, len, sr);
+    if (det < 50.0 || det > 220.0) { setStatus (U ("No pude detectar el tempo de ese audio.")); return; }
+    const double proj = engine.bpm.load();
+    if (std::abs (det - proj) < 1.0) return;
+    const double alt = det >= 110.0 ? det / 2.0 : det * 2.0;
+    auto* aw = new juce::AlertWindow (U ("Tempo detectado"),
+                                      U ("Este audio parece estar a ") + juce::String (det, 1) + U (" BPM (el proyecto est\xc3\xa1 a ")
+                                          + juce::String (proj, 0) + U (").\n\xc2\xbfQuieres usar ese tempo en el proyecto?"),
+                                      juce::MessageBoxIconType::QuestionIcon, this);
+    aw->addButton (U ("Usar ") + juce::String (juce::roundToInt (det)) + " BPM", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton (U ("Usar ") + juce::String (juce::roundToInt (alt)) + (det >= 110.0 ? " (mitad)" : " (doble)"), 2);
+    aw->addButton ("Mantener", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> sp (this);
+    aw->enterModalState (true, juce::ModalCallbackFunction::create ([sp, aw, det, alt] (int r)
+    {
+        if (sp == nullptr || r == 0) return;
+        const int v = juce::jlimit (40, 300, juce::roundToInt (r == 1 ? det : alt));
+        sp->engine.bpm = v;
+        sp->engine.panic = true;
+        sp->bpmLabel.setText (juce::String (v), juce::dontSendNotification);
+        sp->setStatus (U ("Tempo del proyecto: ") + juce::String (v) + " BPM");
+    }), true);
 }
 
 void MainComponent::filesDropped (const juce::StringArray& files, int, int)
@@ -3747,7 +3781,9 @@ void MainComponent::importInto (int track)
         const auto f = fc.getResult();
         if (f == juce::File())
             return;
-        setStatus (engine.importFile (track, f) ? "Importado: " + f.getFileName() : U ("No pude leer ese archivo."));
+        const bool ok = engine.importFile (track, f);
+        setStatus (ok ? "Importado: " + f.getFileName() : U ("No pude leer ese archivo."));
+        if (ok) offerDetectedTempo (track);
     });
 }
 

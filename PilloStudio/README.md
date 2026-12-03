@@ -45,6 +45,9 @@ Son disenos originales, no copias de plugins comerciales.
 - **Pillo Synth** con manejo tipo "ROMpler": pantalla con categorias y 45 sonidos, Filter Modifier, Amp Modifier, Master Filter, Delay, Reverb, Output y arpegiador. El boton "Editar sonido" abre los controles internos.
 - Los mandos de todos los instrumentos internos tienen aspecto plateado nuevo.
 
+## v24
+- Al importar un audio, Pillo detecta su tempo y propone usarlo en el proyecto (o la mitad/el doble).
+
 ## v23
 - Piano roll con barra de herramientas: copiar/cortar/pegar, duplicar, cuantizar, transponer, legato, humanizar, invertir, rejilla.
 - "Copiar a canal" y "Mover a canal": pasa una melodia a otro canal de instrumento.

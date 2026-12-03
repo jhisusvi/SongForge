@@ -458,6 +458,7 @@ private:
     void openInstrumentWindow (int track);
     bool startAutoMix (bool mix, bool master, double target, bool fromChat);
     void importAudioAsTrack (const juce::File& f);
+    void offerDetectedTempo (int track);
     void toggleRecord();
     void importInto (int track);
     void exportMix();
