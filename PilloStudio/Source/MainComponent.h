@@ -480,7 +480,7 @@ private:
     void scanPlugins();
     bool startGeneration (const SongRequest& req, bool fromChat);
     bool startSeparation (int track, bool fromChat, std::function<void (int)> onVocals = {});
-    bool startAudioToMidi (int track, bool fromChat);
+    bool startAudioToMidi (int track, bool fromChat, int cloneMode = -1);
     bool startVoiceConversion (int track, bool fromChat);
     void openVoices();
     VoiceStudio* ensureVoiceStudio();

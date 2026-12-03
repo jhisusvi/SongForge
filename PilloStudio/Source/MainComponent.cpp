@@ -2711,7 +2711,7 @@ bool MainComponent::startVoiceConversion (int track, bool fromChat)
     return vs->convertTrack (track);
 }
 
-bool MainComponent::startAudioToMidi (int track, bool fromChat)
+bool MainComponent::startAudioToMidi (int track, bool fromChat, int cloneMode)
 {
     if (track < 0 || track >= engine.getNumTracks()) return false;
     auto& src = engine.tracks[(size_t) track];
@@ -2729,10 +2729,11 @@ bool MainComponent::startAudioToMidi (int track, bool fromChat)
     setStatus (U ("Sacando las notas de ") + baseName + "...");
     juce::Component::SafePointer<MainComponent> sp (this);
 
-    juce::Thread::launch ([sp, copy = std::move (copy), len, sr, bpm, baseName, fromChat]
+    const int srcTrack = track;
+    juce::Thread::launch ([sp, copy = std::move (copy), len, sr, bpm, baseName, fromChat, cloneMode, srcTrack]
     {
         auto notes = audio2midi::analyse (copy, len, sr, bpm, {});
-        juce::MessageManager::callAsync ([sp, notes = std::move (notes), baseName, fromChat]() mutable
+        juce::MessageManager::callAsync ([sp, notes = std::move (notes), copy = std::move (copy), len, baseName, fromChat, cloneMode, srcTrack]() mutable
         {
             if (sp == nullptr) return;
             auto say = [sp, fromChat] (const juce::String& m)
@@ -2759,10 +2760,25 @@ bool MainComponent::startAudioToMidi (int track, bool fromChat)
             tr.armed = false; tr.solo = false; tr.mute = false;
             tr.isInstrument = true;
             const int count = (int) notes.size();
+            juce::String cloneErr;
+            if (cloneMode >= 0)
+            {
+                cloneErr = eng.setupCloneInstrument (t, cloneMode, copy, len, notes);
+                tr.name = baseName.substring (0, 14) + (cloneMode == 1 ? " - clon sampler" : " - clon bajo");
+                if (cloneErr.isEmpty() && srcTrack >= 0 && srcTrack < eng.getNumTracks())
+                    eng.tracks[(size_t) srcTrack].mute = true;      // se silencia el original para oir solo el clon
+            }
             eng.setNotes (t, std::move (notes));
             sp->syncStripCount();
             sp->syncAll();
             sp->openRoll (t);
+            if (cloneMode >= 0)
+            {
+                if (cloneErr.isNotEmpty()) { say (U ("Saqu\xc3\xa9 las notas, pero no pude cargar el instrumento: ") + cloneErr); return; }
+                say (juce::String (count) + U (" notas copiadas en \"") + tr.name + U ("\". Silenci\xc3\xa9 el audio original. Edita las notas en el piano roll; "
+                     "si quieres m\xc3\xa1s o menos brillo, abre el instrumento del canal (FX > Abrir instrumento)."));
+                return;
+            }
             say (juce::String (count) + juce::String::fromUTF8 (" notas en el canal \"") + tr.name
                  + juce::String::fromUTF8 ("\". Selecci\xc3\xb3nalas en el piano roll, copia (Ctrl+C) y pega (Ctrl+V) en otro instrumento. "
                                            "Para o\xc3\xadrlas: FX de ese canal > Cargar instrumento."));
@@ -3127,7 +3143,11 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         menu.addItem (9031, U ("Abrir el m\xc3\xb3" "dulo de voces..."));
     }
     if (! engine.tracks[(size_t) track].isInstrument.load())
+    {
         menu.addItem (9011, U ("Audio a MIDI (abrir notas en piano roll)"));
+        menu.addItem (9012, U ("Clonar con Pillo Bass (misma melod\xc3\xad" "a, sonido propio)"));
+        menu.addItem (9013, U ("Clonar con el sonido original (Sampler)"));
+    }
     if (! engine.tracks[(size_t) track].isInstrument.load())
         menu.addItem (9010, U ("Separar en pistas (voz, bater\xc3\xad" "a, bajo, otros)"));
     menu.addItem (1, U ("Buscar plugins VST3..."));
@@ -3156,6 +3176,12 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         {
             if (! startVoiceConversion (track, false))
                 setStatus (U ("No puedo: el canal no tiene audio o hay otra tarea de IA en curso."));
+            return;
+        }
+        if (r == 9012 || r == 9013)
+        {
+            if (! startAudioToMidi (track, false, r == 9013 ? 1 : 0))
+                setStatus (U ("No puedo: el canal no tiene audio."));
             return;
         }
         if (r == 9011)

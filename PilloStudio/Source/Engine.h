@@ -152,6 +152,9 @@ public:
     juce::String setInstrument (int track, const juce::PluginDescription& desc, const juce::MemoryBlock* state = nullptr);
     void removeInstrument (int track);
     juce::AudioPluginInstance* getInstrument (int track);
+    // Clonar un audio con un instrumento propio: mode 0 = Pillo Bass con el timbre ajustado, 1 = Pillo Sampler con una nota del audio.
+    // Se llama desde el hilo de la interfaz, tras sacar las notas. Devuelve "" si todo va bien.
+    juce::String setupCloneInstrument (int dstTrack, int mode, const juce::AudioBuffer<float>& src, int len, const std::vector<Note>& notes);
     std::vector<Note> getNotes (int track) const;
     void setNotes (int track, std::vector<Note> n);
     std::atomic<int> noteVersion { 0 };

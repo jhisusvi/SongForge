@@ -1,6 +1,6 @@
 ; Instalador de Pillo Studio (Inno Setup). Se compila en GitHub Actions.
 #ifndef AppVersion
-  #define AppVersion "0.24.0"
+  #define AppVersion "0.25.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\..\build-pillo\PilloStudio_artefacts\Release"

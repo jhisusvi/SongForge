@@ -1370,6 +1370,80 @@ void Engine::clearInserts()
             removeInsert (i, s);
 }
 
+
+juce::String Engine::setupCloneInstrument (int dstTrack, int mode, const juce::AudioBuffer<float>& src, int len, const std::vector<Note>& notes)
+{
+    if (notes.empty() || len <= 0) return "No hay notas";
+    const double sr = sampleRate, secPerBeat = 60.0 / juce::jmax (30.0, bpm.load());
+
+    // la nota mas larga y estable es la mejor muestra del timbre
+    const Note* best = &notes[0];
+    for (auto& n : notes) if (n.len > best->len) best = &n;
+    const int s0 = juce::jlimit (0, len - 1, (int) (best->start * secPerBeat * sr));
+    int s1 = juce::jlimit (s0 + 1, len, (int) ((best->start + best->len) * secPerBeat * sr));
+    s1 = juce::jmin (s1, s0 + (int) (sr * 2.0));
+    const int segLen = s1 - s0;
+
+    juce::PluginDescription d;
+    for (auto& bd : builtin::descriptions())
+        if (bd.fileOrIdentifier == (mode == 1 ? "pillo:sampler" : "pillo:bass")) d = bd;
+    if (d.fileOrIdentifier.isEmpty()) return "Instrumento interno no encontrado";
+    const auto err = setInstrument (dstTrack, d);
+    if (err.isNotEmpty()) return err;
+    auto* inst = dynamic_cast<builtin::Base*> (getInstrument (dstTrack));
+    if (inst == nullptr) return "No pude preparar el instrumento";
+
+    if (mode == 1)
+    {
+        if (segLen < (int) (sr * 0.08)) return "Las notas son demasiado cortas para usarlas como muestra";
+        auto dir = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("output").getChildFile ("clones");
+        dir.createDirectory();
+        auto wav = dir.getChildFile ("clon_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
+        juce::AudioBuffer<float> seg (2, segLen);
+        for (int ch = 0; ch < 2; ++ch)
+            seg.copyFrom (ch, 0, src, juce::jmin (ch, src.getNumChannels() - 1), s0, segLen);
+        const int fade = juce::jmin (segLen / 4, (int) (sr * 0.004));
+        seg.applyGainRamp (0, fade, 0.0f, 1.0f);
+        seg.applyGainRamp (segLen - fade, fade, 1.0f, 0.0f);
+        {
+            juce::WavAudioFormat fmt;
+            std::unique_ptr<juce::FileOutputStream> os (wav.createOutputStream());
+            if (os == nullptr) return "No pude guardar la muestra";
+            std::unique_ptr<juce::AudioFormatWriter> w (fmt.createWriterFor (os.get(), sr, 2, 24, {}, 0));
+            if (w == nullptr) return "No pude guardar la muestra";
+            os.release();
+            w->writeFromAudioSampleBuffer (seg, 0, segLen);
+        }
+        if (! inst->loadFile (wav)) return "No pude cargar la muestra";
+        inst->setParam ("root", (float) best->pitch);
+        inst->setParam ("keytrack", 1.0f);
+        inst->setParam ("attack", 0.002f);
+        inst->setParam ("release", 0.12f);
+        inst->setParam ("sustain", 1.0f);
+        inst->setParam ("loop", segLen < (int) (sr * 0.5) ? 1.0f : 0.0f);
+    }
+    else
+    {
+        // brillo del audio: energia de la senal derivada frente a la de un tono puro de la misma altura
+        double e = 0.0, de = 0.0;
+        const float* x = src.getReadPointer (0, 0);
+        for (int i = s0 + 1; i < s1; ++i) { e += (double) x[i] * x[i]; const double dd = x[i] - x[i - 1]; de += dd * dd; }
+        const double f0 = 440.0 * std::pow (2.0, (best->pitch - 69) / 12.0);
+        const double pure = 2.0 * juce::MathConstants<double>::pi * f0 / sr;
+        const double ratio = (e > 1.0e-9) ? std::sqrt (de / e) / pure : 1.0;      // 1 = seno puro; mas = mas armonicos
+        const float tone = (float) juce::jlimit (0.05, 0.95, std::log2 (juce::jmax (1.0, ratio)) / 4.0);
+        std::vector<double> lens;
+        for (auto& n : notes) lens.push_back (n.len * secPerBeat);
+        std::sort (lens.begin(), lens.end());
+        const double med = lens[lens.size() / 2];
+        inst->setCurrentProgram (0);
+        inst->setParam ("tone", tone);
+        inst->setParam ("decay", (float) juce::jlimit (0.4, 3.5, med * 1.6));
+    }
+    panic = true;
+    return {};
+}
+
 juce::Array<juce::PluginDescription> Engine::pluginTypes() const
 {
     auto out = builtin::descriptions();
