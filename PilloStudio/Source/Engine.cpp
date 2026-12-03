@@ -1,4 +1,5 @@
 #include "Engine.h"
+#include "BuiltIn.h"
 #include <algorithm>
 
 Engine::Engine()
@@ -1368,9 +1369,24 @@ void Engine::clearInserts()
             removeInsert (i, s);
 }
 
+juce::Array<juce::PluginDescription> Engine::pluginTypes() const
+{
+    auto out = builtin::descriptions();
+    for (auto& d : knownPlugins.getTypes())
+        out.add (d);
+    return out;
+}
+
 std::unique_ptr<juce::AudioPluginInstance> Engine::createPrepared (const juce::PluginDescription& desc, const juce::MemoryBlock* state, juce::String& err)
 {
-    auto inst = pluginFormats.createPluginInstance (desc, sampleRate, scratch.getNumSamples(), err);
+    std::unique_ptr<juce::AudioPluginInstance> inst;
+    if (desc.pluginFormatName == builtin::formatName())
+    {
+        inst = builtin::create (desc.fileOrIdentifier);
+        if (inst == nullptr) { err = "Plugin interno desconocido"; return nullptr; }
+    }
+    else
+        inst = pluginFormats.createPluginInstance (desc, sampleRate, scratch.getNumSamples(), err);
     if (inst == nullptr)
         return nullptr;
     auto lay = inst->getBusesLayout();

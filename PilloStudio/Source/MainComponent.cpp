@@ -2262,7 +2262,7 @@ void MainComponent::openInstrumentWindow (int track)
 // Elige un efecto VST3 y lo pone en el primer hueco libre de la pista
 void MainComponent::pickEffect (int track, juce::Component* anchor)
 {
-    auto types = engine.knownPlugins.getTypes();
+    auto types = engine.pluginTypes();
     juce::Array<juce::PluginDescription> fx;
     for (auto& d : types)
         if (! d.isInstrument)
@@ -2590,7 +2590,7 @@ void MainComponent::openRoll (int track)
 
 void MainComponent::addInstrumentTrack()
 {
-    auto types = engine.knownPlugins.getTypes();
+    auto types = engine.pluginTypes();
     juce::Array<juce::PluginDescription> insts;
     for (auto& d : types)
         if (d.isInstrument)
@@ -2688,7 +2688,7 @@ void MainComponent::updateKeyboard()
 void MainComponent::showFxMenu (int track, juce::Component* anchor)
 {
     juce::PopupMenu menu;
-    auto types = engine.knownPlugins.getTypes();
+    auto types = engine.pluginTypes();
     juce::Array<juce::PluginDescription> fx, insts;
     for (auto& d : types)
         (d.isInstrument ? insts : fx).add (d);

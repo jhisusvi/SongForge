@@ -139,6 +139,7 @@ public:
     // Plugins VST3 (efectos en la pista)
     juce::AudioPluginFormatManager pluginFormats;
     juce::KnownPluginList knownPlugins;
+    juce::Array<juce::PluginDescription> pluginTypes() const;   // internos de Pillo + VST3 encontrados
     juce::File getPluginDataDir() const;
     void loadKnownPlugins();
     void saveKnownPlugins();
