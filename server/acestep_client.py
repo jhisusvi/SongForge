@@ -33,6 +33,45 @@ def _post_json(path: str, payload: dict, timeout: int = 30) -> dict:
 AUTO_DURATION_SECONDS = 90  # duracion si eliges "Automatica" y no se usa el modelo de lenguaje
 
 
+_ES = {"el", "la", "los", "las", "de", "que", "y", "en", "un", "una", "me", "te", "mi", "tu", "no", "por", "con", "es", "se", "lo", "yo", "tú", "amor", "te", "para", "como", "pero"}
+_EN = {"the", "and", "you", "i", "me", "my", "your", "to", "in", "of", "is", "it", "that", "love", "with", "for", "this", "but", "on", "we"}
+
+
+def detect_language(lyrics: str) -> str:
+    """Elige es/en segun la letra (si no se puede saber, el idioma por defecto)."""
+    words = [w.strip(".,;:!?¡¿()\"'").lower() for w in (lyrics or "").split()]
+    es = sum(w in _ES for w in words)
+    en = sum(w in _EN for w in words)
+    if any(c in (lyrics or "") for c in "áéíóúñ¿¡"):
+        return "es"
+    if en >= 3 and en > es * 1.5:
+        return "en"
+    return LANGUAGE
+
+
+def prepare_lyrics(lyrics: str) -> str:
+    """ACE-Step sigue mucho mejor la letra si tiene etiquetas de estructura.
+    Si el usuario no puso ninguna, se anaden [Verse]/[Chorus] por bloques (separados por linea en blanco)."""
+    text = (lyrics or "").strip()
+    if not text or "[" in text:
+        return text
+    blocks = [b.strip() for b in text.replace("\r", "").split("\n\n") if b.strip()]
+    if len(blocks) < 2:
+        return "[Verse]\n" + text
+    seen: dict = {}
+    for b in blocks:
+        seen[b] = seen.get(b, 0) + 1
+    out, verse = [], 0
+    for b in blocks:
+        if seen[b] > 1:
+            tag = "[Chorus]"
+        else:
+            verse += 1
+            tag = "[Verse]" if verse < 3 else "[Bridge]"
+        out.append(tag + "\n" + b)
+    return "\n\n".join(out)
+
+
 def build_payload(req) -> dict:
     """Traduce las opciones del plugin (estilo Suno) a parametros de ACE-Step.
 
@@ -41,11 +80,13 @@ def build_payload(req) -> dict:
     - Max Mode activa el modelo de lenguaje (thinking). Solo con el, "rareza" y
       "influencia del estilo" cambian algo: se traducen a lm_temperature y lm_cfg_scale.
     """
-    parts = [(req.style or "").strip() or "pop"]
+    parts = []
+    # la voz va PRIMERO y repetida: asi ACE-Step la respeta mucho mas que al final del texto
     if req.vocal_gender == "male":
-        parts.append("male vocals")
+        parts.append("male vocals, male singer, deep masculine voice")
     elif req.vocal_gender == "female":
-        parts.append("female vocals")
+        parts.append("female vocals, female singer, woman's voice")
+    parts.append((req.style or "").strip() or "pop")
     if req.other.strip():
         parts.append(req.other.strip())
     if req.exclude.strip():
@@ -54,9 +95,9 @@ def build_payload(req) -> dict:
     thinking = THINKING or req.max_mode
     payload = {
         "prompt": ", ".join(parts),
-        "lyrics": req.lyrics,
+        "lyrics": prepare_lyrics(req.lyrics),
         "audio_format": "wav",
-        "vocal_language": LANGUAGE,
+        "vocal_language": detect_language(req.lyrics),
         "thinking": thinking,
         "batch_size": 1,
         "inference_steps": 8,  # valor recomendado para los modelos turbo
