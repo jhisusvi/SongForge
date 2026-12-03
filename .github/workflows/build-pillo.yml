@@ -30,9 +30,10 @@ jobs:
         continue-on-error: true
         shell: pwsh
         run: |
+          $ver = (Select-String -Path PilloStudio/CMakeLists.txt -Pattern 'project\(PilloStudio VERSION ([0-9.]+)').Matches[0].Groups[1].Value
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
-          & $iscc "/DAppVersion=0.20.0" "/DBuildDir=$env:GITHUB_WORKSPACE\build-pillo\PilloStudio_artefacts\Release" "PilloStudio\installer\PilloStudio.iss"
+          & $iscc "/DAppVersion=$ver" "/DBuildDir=$env:GITHUB_WORKSPACE\build-pillo\PilloStudio_artefacts\Release" "PilloStudio\installer\PilloStudio.iss"
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Upload (instalador)
         if: steps.installer.outcome == 'success'
@@ -48,5 +49,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $ver = (Select-String -Path PilloStudio/CMakeLists.txt -Pattern 'project\(PilloStudio VERSION ([0-9.]+)').Matches[0].Groups[1].Value
           gh release delete pillo-latest --yes --cleanup-tag 2>&1 | Out-Null
-          gh release create pillo-latest installer-out/PilloStudio-Setup.exe --title "Pillo Studio (ultima version)" --notes "Instalador de Pillo Studio. Descargalo y ejecutalo; al instalar encima se conservan tus proyectos." --target ${{ github.sha }}
+          gh release create pillo-latest installer-out/PilloStudio-Setup.exe --title "Pillo Studio $ver" --notes "Instalador de Pillo Studio. Descargalo y ejecutalo; al instalar encima se conservan tus proyectos." --target ${{ github.sha }}

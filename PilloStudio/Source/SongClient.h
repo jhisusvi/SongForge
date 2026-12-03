@@ -11,6 +11,8 @@ struct SongRequest
     juce::String style, lyrics;
     double duration = 60.0;
     int vocal = 0;            // 0 auto, 1 hombre, 2 mujer
+    bool autoSeparate = false;   // al terminar: separar en voz/bateria/bajo/otros
+    bool autoVoice = false;      // ademas: cambiar la voz con la voz activa del modulo de Voces
 };
 
 // Habla con el servidor local de SongForge (127.0.0.1:8765): lo enciende si hace falta y genera.

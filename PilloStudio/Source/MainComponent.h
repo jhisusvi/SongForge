@@ -6,6 +6,7 @@
 #include "VoiceStudio.h"
 #include "ToolsUi.h"
 #include "DspTools.h"
+#include "Updater.h"
 
 // Una fila de pista: nombre, armar (R), silenciar (M), importar (+), volumen, reverb y forma de onda.
 // Raton sobre la onda: clic = mover el cursor, arrastrar = seleccionar tramo, Shift+arrastrar = mover el audio.
@@ -301,6 +302,7 @@ private:
     juce::TextEditor styleBox, lyricsBox;
     juce::Slider durSlider;
     juce::ComboBox voiceBox;
+    juce::ToggleButton sepToggle, voiceToggle;
     juce::TextButton genBtn { "Generar" };
 };
 
@@ -441,11 +443,16 @@ private:
     void closeWindowsFor (juce::AudioPluginInstance* p);
     void scanPlugins();
     bool startGeneration (const SongRequest& req, bool fromChat);
-    bool startSeparation (int track, bool fromChat);
+    bool startSeparation (int track, bool fromChat, std::function<void (int)> onVocals = {});
     bool startAudioToMidi (int track, bool fromChat);
     bool startVoiceConversion (int track, bool fromChat);
     void openVoices();
     VoiceStudio* ensureVoiceStudio();
+    void showUpdateMenu();
+    void checkUpdates (bool manual);
+    void promptRepo (bool thenCheck);
+    void installUpdate (updater::Settings s, updater::Info info);
+    bool updating = false;
     void showProblem (const juce::String& title, const juce::String& msg);
     std::unique_ptr<VoiceWindow> voiceWin;
     VoiceStudio* voiceStudio = nullptr;
@@ -471,7 +478,7 @@ private:
     juce::OwnedArray<TrackStrip> strips;
 
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
-    juce::TextButton metroBtn { "Metronomo" };
+    juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" };
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
     juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, voicesBtn { "Voces" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };

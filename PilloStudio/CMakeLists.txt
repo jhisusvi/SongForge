@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(PilloStudio VERSION 0.20.0)
+project(PilloStudio VERSION 0.21.0)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -30,7 +30,8 @@ target_sources(PilloStudio PRIVATE
 target_compile_definitions(PilloStudio PRIVATE
     JUCE_WEB_BROWSER=0
     JUCE_USE_CURL=0
-    JUCE_PLUGINHOST_VST3=1)
+    JUCE_PLUGINHOST_VST3=1
+    PILLO_VERSION=\"${PROJECT_VERSION}\")
 
 target_link_libraries(PilloStudio PRIVATE
     PilloAssets

@@ -1,6 +1,7 @@
 #include <juce_gui_extra/juce_gui_extra.h>
 #include "MainComponent.h"
 #include "Theme.h"
+#include "Updater.h"
 #include "BinaryData.h"
 #if JUCE_WINDOWS
  #include <shlobj.h>
@@ -10,7 +11,7 @@ class PilloStudioApp : public juce::JUCEApplication
 {
 public:
     const juce::String getApplicationName() override    { return "Pillo Studio"; }
-    const juce::String getApplicationVersion() override { return "0.1.0"; }
+    const juce::String getApplicationVersion() override { return PILLO_VERSION; }
     bool moreThanOneInstanceAllowed() override          { return false; }
 
     void initialise (const juce::String&) override

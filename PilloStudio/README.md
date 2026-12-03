@@ -44,3 +44,10 @@ Son disenos originales, no copias de plugins comerciales.
 - **Pillo Shape**: 4 ranuras de sonido en capas (cada una con nivel, envio a FX1, envio a FX2, mute y solo), mandos globales Attack/Decay/Release/Cutoff/FX1>FX2/Master, FX1 (delay sincronizado con el tempo) y FX2 (reverb). Cada ranura puede ser un sonido del Synth, un bajo o tu propio audio (arrastralo a la ranura).
 - **Pillo Synth** con manejo tipo "ROMpler": pantalla con categorias y 45 sonidos, Filter Modifier, Amp Modifier, Master Filter, Delay, Reverb, Output y arpegiador. El boton "Editar sonido" abre los controles internos.
 - Los mandos de todos los instrumentos internos tienen aspecto plateado nuevo.
+
+## v21
+- **Generar cancion**: dos casillas nuevas para encadenarlo todo: separar en voz/bateria/bajo/otros y cambiar la voz con la voz activa del modulo de Voces.
+- **Actualizaciones**: boton "Actualizar" arriba. La primera vez pide el repositorio de GitHub (usuario/nombre); despues Pillo avisa al abrir si hay version nueva, la descarga y la instala.
+- **Pillo Synth / Shape**: 93 sonidos en 11 categorias.
+- **Pillo Bass**: ventana nueva (diapason para probar, Equalizer de 4 bandas, compresor, chorus, delay, reverb, ruido de dedo, modo mono) y 9 sonidos.
+- **Pillo Sampler**: ventana nueva con la onda y marcadores de inicio/final que se arrastran, filtro LP/HP/BP, saturacion, LFO, ancho y pan.

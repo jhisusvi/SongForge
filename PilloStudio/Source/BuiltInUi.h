@@ -310,6 +310,309 @@ namespace builtin
 
     inline juce::AudioProcessorEditor* Base::createEditor() { return new Editor (*this); }
 
+
+    //==========================================================================
+    // Panel con titulo y rejilla de mandos (para Bass y Sampler)
+    class PanelBox : public juce::Component
+    {
+    public:
+        PanelBox (Base& b, const juce::String& t, std::vector<juce::String> ids, std::vector<juce::String> labels, juce::Component* host)
+            : title (t)
+        {
+            for (size_t i = 0; i < ids.size(); ++i)
+            {
+                auto* rp = b.apvts.getParameter (ids[i]);
+                if (rp == nullptr) continue;
+                if (dynamic_cast<juce::AudioParameterChoice*> (rp) != nullptr)
+                {
+                    auto c = std::make_unique<ComboCell> (b, ids[i]);
+                    addAndMakeVisible (c->box); combos.push_back (std::move (c)); order.push_back ({ &combos.back()->box, 1 });
+                }
+                else if (dynamic_cast<juce::AudioParameterBool*> (rp) != nullptr)
+                {
+                    auto l = std::make_unique<LedCell> (b, ids[i], labels[i]);
+                    addAndMakeVisible (l->btn); leds.push_back (std::move (l)); order.push_back ({ &leds.back()->btn, 2 });
+                }
+                else
+                {
+                    auto k = std::make_unique<Knob> (b, ids[i], labels[i], false);
+                    k->onReadout = [host] (const juce::String& t2) { if (auto* e = dynamic_cast<ReadoutHost*> (host)) e->setReadout (t2); };
+                    addAndMakeVisible (*k); knobs.push_back (std::move (k)); order.push_back ({ knobs.back().get(), 0 });
+                }
+            }
+        }
+        struct ReadoutHost { virtual ~ReadoutHost() = default; virtual void setReadout (const juce::String&) = 0; };
+
+        void paint (juce::Graphics& g) override
+        {
+            const auto r = getLocalBounds().toFloat();
+            g.setColour (theme::panel);
+            g.fillRoundedRectangle (r, 6.0f);
+            g.setColour (theme::line);
+            g.drawRoundedRectangle (r.reduced (0.5f), 6.0f, 1.0f);
+            g.setColour (theme::strong);
+            g.fillRoundedRectangle (6.0f, 5.0f, (float) juce::jmin (getWidth() - 12, 130), 17.0f, 3.0f);
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            g.drawText (title, 12, 5, 124, 17, juce::Justification::centredLeft);
+        }
+        void resized() override
+        {
+            // los mandos se reparten en una fila; combos y LEDs ocupan una celda mas baja
+            const int n = (int) order.size();
+            if (n == 0) return;
+            const int cw = (getWidth() - 12) / n;
+            for (int i = 0; i < n; ++i)
+            {
+                const int x = 6 + i * cw;
+                auto* c = order[(size_t) i].first;
+                if (order[(size_t) i].second == 0) c->setBounds (x, 28, cw, getHeight() - 32);
+                else if (order[(size_t) i].second == 1) c->setBounds (x + 2, 38, cw - 4, 26);
+                else c->setBounds (x + 2, 40, cw - 4, 22);
+            }
+        }
+    private:
+        juce::String title;
+        std::vector<std::unique_ptr<Knob>> knobs;
+        std::vector<std::unique_ptr<ComboCell>> combos;
+        std::vector<std::unique_ptr<LedCell>> leds;
+        std::vector<std::pair<juce::Component*, int>> order;
+    };
+
+    // Ventana del Bass: toque + sonidos arriba, mandos de sonido, ecualizador, niveles/efectos
+    class BassEditor : public juce::AudioProcessorEditor, public PanelBox::ReadoutHost
+    {
+    public:
+        explicit BassEditor (Bass& b)
+            : juce::AudioProcessorEditor (b), bass (b),
+              sound (b, "Sonido de la cuerda", { "style", "tone", "pluck", "decay", "vel", "noise", "mono", "sub" },
+                     { "", "brillo", "punto", "duracion", "velocidad", "ruido dedo", "mono", "sub" }, this),
+              eq (b, "Equalizer", { "low", "eqLoMid", "eqHiMid", "eqTreble" }, { "bass", "lo mid", "hi mid", "treble" }, this),
+              fx (b, "Efectos", { "drive", "comp", "chorus", "dlyMix", "rvbMix" }, { "overdrive", "comp", "chorus", "delay", "reverb" }, this),
+              out (b, "Output", { "vol" }, { "vol" }, this)
+        {
+            setLookAndFeel (&look);
+            for (int i = 0; i < bass.presetCount(); ++i) presetBox.addItem (bass.presetName (i), i + 1);
+            presetBox.setSelectedId (bass.getCurrentProgram() + 1, juce::dontSendNotification);
+            presetBox.onChange = [this] { bass.setCurrentProgram (presetBox.getSelectedId() - 1); };
+            addAndMakeVisible (presetBox);
+            for (auto* c : { (juce::Component*) &sound, (juce::Component*) &eq, (juce::Component*) &fx, (juce::Component*) &out }) addAndMakeVisible (c);
+            for (int i = 0; i < 24; ++i) keys.add (i);
+            readout.setColour (juce::Label::textColourId, theme::muted);
+            readout.setJustificationType (juce::Justification::centredRight);
+            addAndMakeVisible (readout);
+            setSize (900, 400);
+        }
+        ~BassEditor() override { setLookAndFeel (nullptr); }
+
+        void setReadout (const juce::String& t) override { readout.setText (t, juce::dontSendNotification); }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (theme::bg);
+            g.setColour (theme::strong);
+            g.setFont (juce::FontOptions (24.0f, juce::Font::bold));
+            g.drawText ("pillo bass", 14, 8, 200, 32, juce::Justification::centredLeft);
+            // diapason decorativo: 4 cuerdas, ilumina las notas que suenan por las teclas pulsadas con el raton
+            const auto fb = juce::Rectangle<float> (14.0f, 190.0f, (float) getWidth() - 28.0f, 92.0f);
+            g.setColour (juce::Colour (0xffd8d8d8));
+            g.fillRoundedRectangle (fb, 5.0f);
+            g.setColour (juce::Colour (0xff8a8a8a));
+            const int frets = 16;
+            for (int f = 0; f <= frets; ++f)
+                g.drawVerticalLine ((int) (fb.getX() + fb.getWidth() * (float) f / (float) frets), fb.getY(), fb.getBottom());
+            g.setColour (theme::strong);
+            for (int s = 0; s < 4; ++s)
+                g.drawHorizontalLine ((int) (fb.getY() + 12.0f + (float) s * 22.0f), fb.getX(), fb.getRight());
+            g.setColour (juce::Colour (0xff555555));
+            for (int f : { 3, 5, 7, 9, 12, 15 })
+                g.fillEllipse (fb.getX() + fb.getWidth() * ((float) f - 0.5f) / (float) frets - 4.0f, fb.getCentreY() - 4.0f, 8.0f, 8.0f);
+            if (pressedString >= 0)
+            {
+                g.setColour (juce::Colour (0xff1c1c1c));
+                g.fillEllipse (fb.getX() + fb.getWidth() * ((float) pressedFret + 0.5f) / (float) frets - 9.0f,
+                               fb.getY() + 12.0f + (float) pressedString * 22.0f - 9.0f, 18.0f, 18.0f);
+            }
+            g.setColour (theme::muted);
+            g.setFont (juce::FontOptions (11.0f));
+            g.drawText ("Pulsa en el diapason para tocar (cuerdas E A D G, trastes 0-15)", (int) fb.getX(), (int) fb.getBottom() + 4, 500, 16, juce::Justification::centredLeft);
+        }
+
+        void resized() override
+        {
+            presetBox.setBounds (getWidth() - 250, 12, 236, 26);
+            readout.setBounds (230, 12, getWidth() - 500, 26);
+            sound.setBounds (10, 50, 520, 130);
+            eq.setBounds (536, 50, 250, 130);
+            out.setBounds (792, 50, 98, 130);
+            fx.setBounds (10, 304, 520, 90);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            const auto fb = juce::Rectangle<int> (14, 190, getWidth() - 28, 92);
+            if (! fb.contains (e.getPosition())) return;
+            const int s = juce::jlimit (0, 3, (e.y - fb.getY()) / 23);
+            const int f = juce::jlimit (0, 15, (e.x - fb.getX()) * 16 / fb.getWidth());
+            static const int open[4] = { 43, 38, 33, 28 };          // G D A E (de arriba abajo, grave abajo)
+            pressedString = s; pressedFret = f; pressedNote = open[s] + f;
+            juce::MidiBuffer m;
+            m.addEvent (juce::MidiMessage::noteOn (1, pressedNote, 0.85f), 0);
+            pending = m;
+            sendNote (true);
+            repaint();
+        }
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            if (pressedNote >= 0) sendNote (false);
+            pressedString = -1; pressedNote = -1; repaint();
+        }
+
+    private:
+        // El editor no tiene acceso al motor: las notas de prueba se encolan en el propio instrumento
+        void sendNote (bool on)
+        {
+            bass.previewNote (pressedNote, on);
+        }
+        Bass& bass;
+        SilverLnF look;
+        PanelBox sound, eq, fx, out;
+        juce::ComboBox presetBox;
+        juce::Label readout;
+        juce::Array<int> keys;
+        juce::MidiBuffer pending;
+        int pressedString = -1, pressedFret = 0, pressedNote = -1;
+    };
+
+    inline juce::AudioProcessorEditor* Bass::createEditor() { return new BassEditor (*this); }
+
+    // Ventana del Sampler: onda con inicio/final arrastrables + paneles
+    class SamplerEditor : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget, public PanelBox::ReadoutHost
+    {
+    public:
+        explicit SamplerEditor (Sampler& s)
+            : juce::AudioProcessorEditor (s), sampler (s),
+              pitch (s, "Pitch", { "root", "tune", "fine", "keytrack" }, { "nota orig.", "tune", "fine", "teclado" }, this),
+              play (s, "Play", { "loop", "reverse", "start", "end" }, { "loop", "reverse", "inicio", "final" }, this),
+              filter (s, "Filter", { "fType", "cutoff", "res", "drive" }, { "", "cutoff", "res", "drive" }, this),
+              env (s, "ADSR", { "attack", "decay", "sustain", "release" }, { "attack", "decay", "sustain", "release" }, this),
+              lfo (s, "LFO", { "lfoRate", "lfoPitch", "lfoCut", "lfoAmp" }, { "rate", "pitch", "filter", "vol" }, this),
+              outp (s, "Output", { "width", "pan", "vel", "gain" }, { "width", "pan", "vel", "vol" }, this)
+        {
+            setLookAndFeel (&look);
+            for (auto* c : { (juce::Component*) &pitch, (juce::Component*) &play, (juce::Component*) &filter,
+                             (juce::Component*) &env, (juce::Component*) &lfo, (juce::Component*) &outp }) addAndMakeVisible (c);
+            loadBtn.setButtonText ("Cargar audio...");
+            loadBtn.onClick = [this]
+            {
+                chooser = std::make_unique<juce::FileChooser> ("Elige un audio", juce::File(), "*.wav;*.mp3;*.flac;*.aiff;*.ogg");
+                chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                      [this] (const juce::FileChooser& fc)
+                { if (fc.getResult() != juce::File()) { sampler.loadFile (fc.getResult()); repaint(); } });
+            };
+            addAndMakeVisible (loadBtn);
+            readout.setColour (juce::Label::textColourId, theme::muted);
+            readout.setJustificationType (juce::Justification::centredRight);
+            addAndMakeVisible (readout);
+            setSize (960, 560);
+        }
+        ~SamplerEditor() override { setLookAndFeel (nullptr); }
+        void setReadout (const juce::String& t) override { readout.setText (t, juce::dontSendNotification); }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (theme::bg);
+            g.setColour (theme::strong);
+            g.setFont (juce::FontOptions (24.0f, juce::Font::bold));
+            g.drawText ("pillo sampler", 14, 8, 240, 32, juce::Justification::centredLeft);
+            const auto r = waveR();
+            g.setColour (juce::Colour (0xff2a2c2e));
+            g.fillRoundedRectangle (r.toFloat(), 6.0f);
+            auto th = sampler.thumbnail();
+            const float st = sampler.apvts.getRawParameterValue ("start")->load(), en = sampler.apvts.getRawParameterValue ("end")->load();
+            if (th)
+            {
+                const int n = th->getNumSamples();
+                const float* d = th->getReadPointer (0);
+                const int x0 = r.getX() + (int) (st * (float) r.getWidth()), x1 = r.getX() + (int) (en * (float) r.getWidth());
+                g.setColour (juce::Colour (0xff484b4e));
+                g.fillRect (x0, r.getY(), juce::jmax (1, x1 - x0), r.getHeight());
+                for (int x = 0; x < r.getWidth() && n > 0; ++x)
+                {
+                    const int a = (int) ((juce::int64) x * n / r.getWidth()), b = juce::jmax (a + 1, (int) ((juce::int64) (x + 1) * n / r.getWidth()));
+                    float lo = 0.0f, hi = 0.0f;
+                    for (int i = a; i < b && i < n; i += juce::jmax (1, (b - a) / 16)) { lo = juce::jmin (lo, d[i]); hi = juce::jmax (hi, d[i]); }
+                    const bool inside = r.getX() + x >= x0 && r.getX() + x <= x1;
+                    g.setColour (inside ? juce::Colour (0xfff0f0f0) : juce::Colour (0xff8a8d90));
+                    const float mid = (float) r.getCentreY();
+                    g.drawVerticalLine (r.getX() + x, mid - hi * (float) r.getHeight() * 0.48f, mid - lo * (float) r.getHeight() * 0.48f + 1.0f);
+                }
+                g.setColour (juce::Colours::white);
+                g.fillRect (x0 - 1, r.getY(), 3, r.getHeight());
+                g.fillRect (x1 - 1, r.getY(), 3, r.getHeight());
+                g.setFont (12.0f);
+                g.setColour (juce::Colour (0xffb0b3b6));
+                g.drawText (sampler.fileLabel(), r.reduced (8, 4), juce::Justification::topLeft);
+            }
+            else
+            {
+                g.setColour (juce::Colour (0xffb0b3b6));
+                g.setFont (16.0f);
+                g.drawText (juce::String::fromUTF8 ("Arrastra aqu\xc3\xad un audio (o pulsa Cargar audio) y t\xc3\xb3" "calo con el teclado"), r, juce::Justification::centred);
+            }
+        }
+
+        void resized() override
+        {
+            loadBtn.setBounds (getWidth() - 150, 12, 136, 26);
+            readout.setBounds (270, 12, getWidth() - 440, 26);
+            const int y = 280, h = 130, w = getWidth() - 20;
+            pitch.setBounds (10, y, w * 28 / 100 - 4, h);
+            play.setBounds (10 + w * 28 / 100, y, w * 28 / 100 - 4, h);
+            filter.setBounds (10 + w * 56 / 100, y, w * 44 / 100, h);
+            env.setBounds (10, y + h + 8, w * 40 / 100 - 4, h);
+            lfo.setBounds (10 + w * 40 / 100, y + h + 8, w * 30 / 100 - 4, h);
+            outp.setBounds (10 + w * 70 / 100, y + h + 8, w * 30 / 100, h);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override { dragging = pick (e); mouseDrag (e); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (dragging < 0) return;
+            const auto r = waveR();
+            const float v = juce::jlimit (0.0f, 1.0f, (float) (e.x - r.getX()) / (float) r.getWidth());
+            auto* st = sampler.apvts.getParameter ("start");
+            auto* en = sampler.apvts.getParameter ("end");
+            if (dragging == 0) st->setValueNotifyingHost (juce::jmin (v, en->getValue() - 0.01f));
+            else en->setValueNotifyingHost (juce::jmax (v, st->getValue() + 0.01f));
+            repaint (waveR());
+        }
+        void mouseUp (const juce::MouseEvent&) override { dragging = -1; }
+
+        bool isInterestedInFileDrag (const juce::StringArray& f) override { return f.size() > 0; }
+        void filesDropped (const juce::StringArray& f, int, int) override { if (f.size() > 0) { sampler.loadFile (juce::File (f[0])); repaint(); } }
+
+    private:
+        juce::Rectangle<int> waveR() const { return { 10, 48, getWidth() - 20, 220 }; }
+        int pick (const juce::MouseEvent& e) const
+        {
+            const auto r = waveR();
+            if (! r.contains (e.getPosition())) return -1;
+            const float st = sampler.apvts.getRawParameterValue ("start")->load(), en = sampler.apvts.getRawParameterValue ("end")->load();
+            const float x = (float) (e.x - r.getX()) / (float) r.getWidth();
+            return std::abs (x - st) <= std::abs (x - en) ? 0 : 1;
+        }
+        Sampler& sampler;
+        SilverLnF look;
+        PanelBox pitch, play, filter, env, lfo, outp;
+        juce::TextButton loadBtn;
+        juce::Label readout;
+        std::unique_ptr<juce::FileChooser> chooser;
+        int dragging = -1;
+    };
+
+    inline juce::AudioProcessorEditor* Sampler::createEditor() { return new SamplerEditor (*this); }
+
     //==========================================================================
     // Pantalla de sonidos del Synth: categorias a la izquierda, sonidos a la derecha
     class PresetScreen : public juce::Component

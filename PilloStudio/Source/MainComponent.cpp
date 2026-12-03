@@ -1874,6 +1874,10 @@ SongPanel::SongPanel()
     voiceBox.addItem ("Hombre", 2);
     voiceBox.addItem ("Mujer", 3);
     voiceBox.setSelectedId (1, juce::dontSendNotification);
+    sepToggle.setButtonText (U ("Al terminar, separar en voz, bater\xc3\xad" "a, bajo y otros"));
+    voiceToggle.setButtonText (U ("Y cambiar la voz a la voz activa del m\xc3\xb3" "dulo de Voces"));
+    sepToggle.onClick = [this] { if (! sepToggle.getToggleState()) voiceToggle.setToggleState (false, juce::dontSendNotification); };
+    voiceToggle.onClick = [this] { if (voiceToggle.getToggleState()) sepToggle.setToggleState (true, juce::dontSendNotification); };
     status.setColour (juce::Label::textColourId, theme::muted);
     status.setText (U ("Se crear\xc3\xa1 un canal nuevo con la canci\xc3\xb3n."), juce::dontSendNotification);
 
@@ -1884,6 +1888,8 @@ SongPanel::SongPanel()
         r.lyrics = lyricsBox.getText();
         r.duration = durSlider.getValue();
         r.vocal = juce::jmax (0, voiceBox.getSelectedId() - 1);
+        r.autoSeparate = sepToggle.getToggleState();
+        r.autoVoice = voiceToggle.getToggleState();
         if (r.style.isEmpty())
         {
             setStatus (U ("Escribe un estilo primero."));
@@ -1895,7 +1901,7 @@ SongPanel::SongPanel()
     for (juce::Component* c : { (juce::Component*) &styleLbl, (juce::Component*) &lyricsLbl, (juce::Component*) &durLbl,
                                 (juce::Component*) &voiceLbl, (juce::Component*) &status, (juce::Component*) &styleBox,
                                 (juce::Component*) &lyricsBox, (juce::Component*) &durSlider, (juce::Component*) &voiceBox,
-                                (juce::Component*) &genBtn })
+                                (juce::Component*) &genBtn, (juce::Component*) &sepToggle, (juce::Component*) &voiceToggle })
         addAndMakeVisible (c);
 }
 
@@ -1912,7 +1918,10 @@ void SongPanel::resized()
     auto row2 = r.removeFromTop (30);
     voiceLbl.setBounds (row2.removeFromLeft (90));
     voiceBox.setBounds (row2.removeFromLeft (160));
-    r.removeFromTop (8);
+    r.removeFromTop (6);
+    sepToggle.setBounds (r.removeFromTop (24));
+    voiceToggle.setBounds (r.removeFromTop (24));
+    r.removeFromTop (6);
     lyricsLbl.setBounds (r.removeFromTop (22));
     auto bottom = r.removeFromBottom (60);
     genBtn.setBounds (bottom.removeFromTop (36));
@@ -1972,7 +1981,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -1988,6 +1997,11 @@ MainComponent::MainComponent()
     midiBtn.onClick   = [this] { showMidiMenu(); };
     mixerBtn.onClick  = [this] { openMixer(); };
     voicesBtn.onClick = [this] { openVoices(); };
+    updBtn.onClick    = [this] { showUpdateMenu(); };
+    {
+        juce::Component::SafePointer<MainComponent> sp (this);
+        juce::Timer::callAfterDelay (7000, [sp] { if (sp != nullptr) sp->checkUpdates (false); });
+    }
     mixBtn.onClick    = [this] { showMixMenu(); };
     saveBtn.onClick   = [this] { saveProject(); };
     openBtn.onClick   = [this] { openProject(); };
@@ -2355,7 +2369,7 @@ bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
             sp->setStatus (msg);
             if (sp->songWin != nullptr) sp->songWin->panel->setStatus (msg);
         },
-        [sp, fromChat, trackName] (juce::File file, juce::String err)
+        [sp, fromChat, trackName, doSep = req.autoSeparate, doVoice = req.autoVoice] (juce::File file, juce::String err)
         {
             if (sp == nullptr) return;
             auto finishMsg = [sp, fromChat] (const juce::String& m)
@@ -2385,6 +2399,24 @@ bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
             if (t < sp->strips.size()) sp->strips[t]->syncFromTrack();
             finishMsg (ok ? juce::String::fromUTF8 ("Listo, la canci\xc3\xb3n est\xc3\xa1 en el canal \"") + trackName + juce::String::fromUTF8 ("\". Dale a Play.")
                           : juce::String::fromUTF8 ("Se gener\xc3\xb3 pero no pude leer el archivo: ") + file.getFullPathName());
+            if (ok && doSep)
+                sp->startSeparation (t, fromChat, [sp, doVoice, fromChat] (int vocalsTrack)
+                {
+                    if (sp == nullptr || ! doVoice || vocalsTrack < 0) return;
+                    auto say = [sp, fromChat] (const juce::String& m) { sp->setStatus (m); if (fromChat) sp->chat.addLine ("Jhivi", m); };
+                    auto* vs = sp->ensureVoiceStudio();
+                    if (vs == nullptr || ! vs->hasUsableVoice())
+                    {
+                        say (U ("Separ\xc3\xa9 las pistas, pero no hay una voz activa. Elige o crea una en el m\xc3\xb3" "dulo de Voces y pulsa CONVERTIR."));
+                        return;
+                    }
+                    if (vs->convertTrack (vocalsTrack))
+                    {
+                        sp->engine.tracks[(size_t) vocalsTrack].mute = true;      // se oye la voz nueva, no la original
+                        sp->syncAll();
+                        say (U ("Cambiando la voz... el canal nuevo aparecer\xc3\xa1 cuando termine."));
+                    }
+                });
         });
     return true;
 }
@@ -2511,7 +2543,7 @@ bool MainComponent::startAudioToMidi (int track, bool fromChat)
     return true;
 }
 
-bool MainComponent::startSeparation (int track, bool fromChat)
+bool MainComponent::startSeparation (int track, bool fromChat, std::function<void (int)> onVocals)
 {
     if (track < 0 || track >= engine.getNumTracks()) return false;
     auto& src = engine.tracks[(size_t) track];
@@ -2533,7 +2565,7 @@ bool MainComponent::startSeparation (int track, bool fromChat)
 
     songClient.separate (wav,
         [sp] (juce::String msg) { if (sp != nullptr) sp->setStatus (msg); },
-        [sp, fromChat, baseName, wav] (std::map<juce::String, juce::File> files, juce::String err)
+        [sp, fromChat, baseName, wav, onVocals] (std::map<juce::String, juce::File> files, juce::String err)
         {
             if (sp == nullptr) return;
             wav.deleteFile();
@@ -2552,7 +2584,7 @@ bool MainComponent::startSeparation (int track, bool fromChat)
             static const Item items[] = { { "vocals", "voz" }, { "drums", "bater\xc3\xad" "a" }, { "bass", "bajo" }, { "other", "otros" } };
             auto& eng = sp->engine;
             const auto shortName = baseName.substring (0, 14);
-            int added = 0;
+            int added = 0, vocalsTrack = -1;
             for (auto& it : items)
             {
                 auto f = files.find (it.key);
@@ -2563,15 +2595,123 @@ bool MainComponent::startSeparation (int track, bool fromChat)
                 auto& tr = eng.tracks[(size_t) t];
                 tr.name = shortName + " - " + juce::String::fromUTF8 (it.label);
                 tr.armed = false; tr.solo = false; tr.mute = false;
-                if (eng.importFile (t, f->second)) ++added;
+                if (eng.importFile (t, f->second)) { ++added; if (juce::String (it.key) == "vocals") vocalsTrack = t; }
             }
             sp->syncStripCount();
             sp->syncAll();
             say (added > 0 ? juce::String (added) + juce::String::fromUTF8 (" pistas nuevas creadas a partir de \"") + baseName
                                  + juce::String::fromUTF8 ("\" (voz, bater\xc3\xad" "a, bajo, otros). Silencia el original para o\xc3\xadrlas por separado.")
                            : juce::String::fromUTF8 ("Se separ\xc3\xb3 el audio pero no quedaron canales libres."));
+            if (onVocals) onVocals (vocalsTrack);
         });
     return true;
+}
+
+void MainComponent::showUpdateMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, "Buscar actualizaciones ahora");
+    m.addItem (2, "Configurar repositorio de GitHub...");
+    m.addSeparator();
+    m.addItem (3, U ("Versi\xc3\xb3n instalada: ") + PILLO_VERSION, false, false);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&updBtn), [this] (int r)
+    {
+        if (r == 1) checkUpdates (true);
+        else if (r == 2) promptRepo (false);
+    });
+}
+
+void MainComponent::promptRepo (bool thenCheck)
+{
+    const auto cur = updater::load();
+    auto* aw = new juce::AlertWindow ("Actualizaciones de Pillo Studio",
+                                      U ("Escribe el repositorio de GitHub donde se publica Pillo (usuario/nombre). "
+                                         "Solo si el repositorio es privado, a\xc3\xb1""ade tambi\xc3\xa9n un token de acceso."),
+                                      juce::MessageBoxIconType::QuestionIcon, this);
+    aw->addTextEditor ("repo", cur.repo, "Repositorio (usuario/nombre)");
+    aw->addTextEditor ("token", cur.token, "Token (opcional)", true);
+    aw->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    aw->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> sp (this);
+    aw->enterModalState (true, juce::ModalCallbackFunction::create ([sp, aw, thenCheck] (int r)
+    {
+        if (sp == nullptr || r != 1) return;
+        updater::Settings s;
+        s.repo = updater::normaliseRepo (aw->getTextEditorContents ("repo"));
+        s.token = aw->getTextEditorContents ("token").trim();
+        if (s.repo.isEmpty())
+        {
+            sp->setStatus (U ("Ese repositorio no es v\xc3\xa1lido. Escribe algo como: usuario/SongForge"));
+            return;
+        }
+        updater::save (s);
+        sp->setStatus ("Repositorio guardado: " + s.repo);
+        if (thenCheck) sp->checkUpdates (true);
+    }), true);
+}
+
+void MainComponent::checkUpdates (bool manual)
+{
+    if (updating) return;
+    const auto s = updater::load();
+    if (s.repo.isEmpty())
+    {
+        if (manual) promptRepo (true);
+        return;
+    }
+    if (manual) setStatus ("Buscando actualizaciones...");
+    juce::Component::SafePointer<MainComponent> sp (this);
+    updater::check (s, [sp, s, manual] (updater::Info info)
+    {
+        if (sp == nullptr) return;
+        if (! info.ok)
+        {
+            if (manual) sp->showProblem ("Actualizaciones", info.error);
+            return;
+        }
+        if (! info.newer)
+        {
+            if (manual) sp->setStatus (U ("Pillo Studio est\xc3\xa1 al d\xc3\xad" "a (versi\xc3\xb3n ") + PILLO_VERSION + ").");
+            return;
+        }
+        sp->setStatus (U ("Hay una versi\xc3\xb3n nueva: ") + info.version);
+        juce::NativeMessageBox::showAsync (
+            juce::MessageBoxOptions().withIconType (juce::MessageBoxIconType::QuestionIcon)
+                .withTitle ("Actualizar Pillo Studio")
+                .withMessage (U ("Hay una versi\xc3\xb3n nueva de Pillo Studio: ") + info.version + U (" (tienes la ") + PILLO_VERSION
+                              + U (").\n\nSe descargar\xc3\xa1 y se instalar\xc3\xa1; Pillo se cerrar\xc3\xa1 y volver\xc3\xa1 a abrirse. "
+                                   "Guarda antes tu proyecto si no lo has hecho.\n\n\xc2\xbf" "Actualizar ahora?"))
+                .withButton ("Actualizar ahora").withButton (U ("M\xc3\xa1s tarde")),
+            juce::ModalCallbackFunction::create ([sp, s, info] (int r)
+            {
+                if (sp != nullptr && r == 0) sp->installUpdate (s, info);
+            }));
+    });
+}
+
+void MainComponent::installUpdate (updater::Settings s, updater::Info info)
+{
+    if (updating) return;
+    updating = true;
+    setStatus (U ("Descargando actualizaci\xc3\xb3n..."));
+    juce::Component::SafePointer<MainComponent> sp (this);
+    updater::download (s, info,
+        [sp] (juce::String m) { if (sp != nullptr) sp->setStatus (m); },
+        [sp] (juce::File f, juce::String err)
+        {
+            if (sp == nullptr) return;
+            sp->updating = false;
+            if (err.isNotEmpty())
+            {
+                sp->showProblem ("Actualizaciones", err);
+                return;
+            }
+            sp->setStatus (U ("Instalando... Pillo se reiniciar\xc3\xa1."));
+            if (juce::Process::openDocument (f.getFullPathName(), "/SILENT /CLOSEAPPLICATIONS /NORESTART"))
+                juce::JUCEApplication::quit();
+            else
+                sp->showProblem ("Actualizaciones", U ("No pude abrir el instalador. Est\xc3\xa1 en: ") + f.getFullPathName());
+        });
 }
 
 void MainComponent::openRoll (int track)
@@ -3587,6 +3727,7 @@ void MainComponent::resized()
     midiBtn.setBounds  (row.removeFromLeft (70).reduced (2));
     mixerBtn.setBounds (row.removeFromLeft (80).reduced (2));
     voicesBtn.setBounds (row.removeFromLeft (76).reduced (2));
+    updBtn.setBounds (row.removeFromLeft (90).reduced (2));
 
     auto row2 = top.removeFromTop (36);
     newBtn.setBounds    (row2.removeFromLeft (70).reduced (2));

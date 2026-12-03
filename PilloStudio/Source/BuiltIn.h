@@ -345,6 +345,8 @@ namespace builtin
     class Bass : public Base
     {
     public:
+        struct Preset { juce::String name; std::map<std::string, float> values; };
+
         Bass() : Base ("pillo:bass", "Pillo Bass", true,
                        BusesProperties().withOutput ("Out", juce::AudioChannelSet::stereo(), true), layout()) {}
 
@@ -355,36 +357,50 @@ namespace builtin
             l.add (fparam ("tone", "Brillo", 0.0f, 1.0f, 0.5f));
             l.add (fparam ("pluck", "Punto de ataque", 0.05f, 0.5f, 0.2f));
             l.add (fparam ("decay", "Duracion", 0.3f, 5.0f, 1.8f, 0.4f, "s"));
-            l.add (fparam ("sub", "Sub", 0.0f, 1.0f, 0.3f));
-            l.add (fparam ("drive", "Overdrive", 0.0f, 1.0f, 0.2f));
-            l.add (fparam ("low", "Graves", -9.0f, 9.0f, 2.0f, 0.5f, "dB"));
             l.add (fparam ("vel", "Velocidad", 0.0f, 1.0f, 0.7f));
+            l.add (fparam ("noise", "Ruido de dedo", 0.0f, 1.0f, 0.25f));
+            l.add (bparam ("mono", "Mono", false));
+            l.add (fparam ("sub", "Sub octava", 0.0f, 1.0f, 0.3f));
+            l.add (fparam ("drive", "Overdrive", 0.0f, 1.0f, 0.2f));
+            l.add (fparam ("comp", "Compresor", 0.0f, 1.0f, 0.3f));
+            l.add (fparam ("low", "EQ graves", -12.0f, 12.0f, 2.0f, 0.5f, "dB"));
+            l.add (fparam ("eqLoMid", "EQ medio bajo", -12.0f, 12.0f, 0.0f, 0.5f, "dB"));
+            l.add (fparam ("eqHiMid", "EQ medio alto", -12.0f, 12.0f, 0.0f, 0.5f, "dB"));
+            l.add (fparam ("eqTreble", "EQ agudos", -12.0f, 12.0f, 0.0f, 0.5f, "dB"));
+            l.add (fparam ("chorus", "Chorus", 0.0f, 1.0f, 0.0f));
+            l.add (fparam ("dlyMix", "Delay", 0.0f, 1.0f, 0.0f));
+            l.add (fparam ("rvbMix", "Reverb", 0.0f, 1.0f, 0.0f));
             l.add (fparam ("vol", "Volumen", -24.0f, 6.0f, -6.0f, 0.5f, "dB"));
             return l;
         }
 
-        int presetCount() const override { return 4; }
-        static constexpr int numPresets = 4;
-        static juce::String presetNameStatic (int i)
-        {
-            static const char* n[] = { "Dedo calido", "Pua brillante", "Slap seco", "Sub profundo" };
-            return n[juce::jlimit (0, 3, i)];
-        }
+        static constexpr int numPresets = 9;
+        int presetCount() const override { return numPresets; }
+        static juce::String presetNameStatic (int i) { return presets()[(size_t) juce::jlimit (0, numPresets - 1, i)].name; }
         juce::String presetName (int i) const override { return presetNameStatic (i); }
         void applyPreset (int i) override
         {
-            struct P { float style, tone, pluck, decay, sub, drive, low; };
-            static const P p[] = { { 0, 0.40f, 0.25f, 2.2f, 0.30f, 0.15f, 3 }, { 1, 0.75f, 0.12f, 1.6f, 0.10f, 0.30f, 0 },
-                                   { 2, 0.90f, 0.08f, 0.9f, 0.05f, 0.40f, -2 }, { 0, 0.20f, 0.30f, 3.0f, 0.80f, 0.20f, 5 } };
-            setParam ("style", p[i].style); setParam ("tone", p[i].tone); setParam ("pluck", p[i].pluck); setParam ("decay", p[i].decay);
-            setParam ("sub", p[i].sub); setParam ("drive", p[i].drive); setParam ("low", p[i].low);
+            for (auto* p : getParameters())
+                if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p)) rp->setValueNotifyingHost (rp->getDefaultValue());
+            for (auto& kv : presets()[(size_t) juce::jlimit (0, numPresets - 1, i)].values) setParam (kv.first.c_str(), kv.second);
+        }
+        juce::AudioProcessorEditor* createEditor() override;
+        // Nota de prueba desde la ventana (se toca en el siguiente bloque de audio)
+        void previewNote (int note, bool on)
+        {
+            const juce::ScopedLock sl (previewLock);
+            previewQueue.push_back ({ note, on });
         }
 
         void prepareToPlay (double sr, int) override
         {
             sampleRate = sr;
             for (auto& v : voices) { v.buf.assign ((size_t) (sr / 25.0) + 16, 0.0f); v.active = false; }
-            cachedLow = -100.0f;
+            cachedEq[0] = cachedEq[1] = cachedEq[2] = cachedEq[3] = -100.0f;
+            delay.prepare (sr, 3.0);
+            reverb.setSampleRate (sr); reverb.reset();
+            chorusBuf[0].assign ((size_t) (sr * 0.05) + 8, 0.0f); chorusBuf[1] = chorusBuf[0];
+            chW = 0; chPh = 0.0; compEnv = 0.0f;
         }
 
         void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer& midi) override
@@ -393,13 +409,12 @@ namespace builtin
             buf.clear();
             const int n = buf.getNumSamples();
             if (n == 0 || voices[0].buf.empty()) return;
-            const float lowDb = get ("low");
-            if (std::abs (lowDb - cachedLow) > 0.01f)
             {
-                cachedLow = lowDb;
-                lowF.setCoefficients (juce::IIRCoefficients::makeLowShelf (sampleRate, 95.0, 0.7, juce::Decibels::decibelsToGain (lowDb)));
+                const juce::ScopedLock sl (previewLock);
+                for (auto& q : previewQueue)
+                    midi.addEvent (q.second ? juce::MidiMessage::noteOn (1, q.first, 0.85f) : juce::MidiMessage::noteOff (1, q.first), 0);
+                previewQueue.clear();
             }
-            const float vol = juce::Decibels::decibelsToGain (get ("vol"));
             const float drive = get ("drive"), sub = get ("sub");
             auto* out = buf.getWritePointer (0);
 
@@ -424,11 +439,18 @@ namespace builtin
                         v.amp *= v.released ? 0.9992f : v.ampDecay;
                         v.subPh += v.subInc; if (v.subPh >= 1.0f) v.subPh -= 1.0f;
                         v.subAmp *= v.subDecay;
-                        s += (y * v.gain + std::sin (2.0f * (float) kPi * v.subPh) * sub * 0.5f * v.subAmp * v.vel) * v.amp;
+                        float nz = 0.0f;
+                        if (v.noiseAmp > 0.0005f)
+                        {
+                            v.nlp += 0.25f * ((rnd.nextFloat() * 2.0f - 1.0f) - v.nlp);
+                            nz = v.nlp * v.noiseAmp;
+                            v.noiseAmp *= v.noiseDecay;
+                        }
+                        s += (y * v.gain + nz + std::sin (2.0f * (float) kPi * v.subPh) * sub * 0.5f * v.subAmp * v.vel) * v.amp;
                         if (v.amp < 0.0008f || ++v.age > (int) (sampleRate * 12.0)) v.active = false;
                     }
                     if (drive > 0.001f) s = std::tanh (s * (1.0f + drive * 6.0f)) / (1.0f + drive * 1.2f);
-                    out[i] = lowF.processSingleSampleRaw (s) * vol;
+                    out[i] = s;
                 }
                 pos = upTo;
             };
@@ -442,7 +464,81 @@ namespace builtin
                 else if (m.isAllNotesOff() || m.isAllSoundOff()) for (auto& v : voices) v.active = false;
             }
             render (n);
-            if (buf.getNumChannels() > 1) buf.copyFrom (1, 0, buf, 0, 0, n);
+
+            // compresor
+            const float cmp = get ("comp");
+            if (cmp > 0.01f)
+            {
+                const float thr = juce::Decibels::decibelsToGain (-8.0f - cmp * 22.0f), ratio = 2.0f + cmp * 5.0f;
+                const float aA = std::exp (-1.0f / (0.004f * (float) sampleRate)), rA = std::exp (-1.0f / (0.12f * (float) sampleRate));
+                const float makeup = juce::Decibels::decibelsToGain (cmp * 9.0f);
+                for (int i = 0; i < n; ++i)
+                {
+                    const float a = std::abs (out[i]);
+                    compEnv = a > compEnv ? aA * compEnv + (1.0f - aA) * a : rA * compEnv + (1.0f - rA) * a;
+                    float g = 1.0f;
+                    if (compEnv > thr) g = std::pow (compEnv / thr, 1.0f / ratio - 1.0f);
+                    out[i] *= g * makeup;
+                }
+            }
+            // ecualizador de 4 bandas
+            const float eq[4] = { get ("low"), get ("eqLoMid"), get ("eqHiMid"), get ("eqTreble") };
+            for (int b = 0; b < 4; ++b)
+                if (std::abs (eq[b] - cachedEq[b]) > 0.01f)
+                {
+                    cachedEq[b] = eq[b];
+                    const double g = juce::Decibels::decibelsToGain (eq[b]);
+                    eqF[b].setCoefficients (b == 0 ? juce::IIRCoefficients::makeLowShelf (sampleRate, 100.0, 0.7, g)
+                                          : b == 1 ? juce::IIRCoefficients::makePeakFilter (sampleRate, 450.0, 0.8, g)
+                                          : b == 2 ? juce::IIRCoefficients::makePeakFilter (sampleRate, 1800.0, 0.8, g)
+                                                   : juce::IIRCoefficients::makeHighShelf (sampleRate, 4500.0, 0.7, g));
+                }
+            for (int b = 0; b < 4; ++b) eqF[b].processSamples (out, n);
+
+            auto* R = buf.getNumChannels() > 1 ? buf.getWritePointer (1) : nullptr;
+            if (R != nullptr) std::copy (out, out + n, R);
+            const float vol = juce::Decibels::decibelsToGain (get ("vol"));
+            if (R != nullptr && ! macro.noFx)
+            {
+                const float ch = get ("chorus"), dm = get ("dlyMix"), rm = get ("rvbMix");
+                if (ch > 0.01f)
+                {
+                    const int size = (int) chorusBuf[0].size();
+                    for (int i = 0; i < n; ++i)
+                    {
+                        chorusBuf[0][(size_t) chW] = out[i];
+                        chPh += 0.6 / sampleRate; if (chPh >= 1.0) chPh -= 1.0;
+                        const float d1 = (float) ((0.012 + 0.004 * std::sin (2.0 * kPi * chPh)) * sampleRate);
+                        const float d2 = (float) ((0.016 + 0.004 * std::sin (2.0 * kPi * (chPh + 0.5))) * sampleRate);
+                        auto tap = [&] (float d) { float rp = (float) chW - d; while (rp < 0.0f) rp += (float) size; const int a = (int) rp % size, b2 = (a + 1) % size; const float f = rp - std::floor (rp); return chorusBuf[0][(size_t) a] * (1.0f - f) + chorusBuf[0][(size_t) b2] * f; };
+                        out[i] += tap (d1) * ch * 0.7f; R[i] += tap (d2) * ch * 0.7f;
+                        chW = (chW + 1) % size;
+                    }
+                }
+                if (dm > 0.01f)
+                {
+                    const double bpm = juce::jlimit (30.0, 300.0, hostBpm().load());
+                    const float time = (float) juce::jmin ((double) delay.size - 4.0, 0.5 * 60.0 / bpm * sampleRate);
+                    const float lpA = 1.0f - std::exp (-2.0f * (float) kPi * 3500.0f / (float) sampleRate), hpA = 0.002f;
+                    for (int i = 0; i < n; ++i)
+                    {
+                        float wl, wr;
+                        delay.tick (out[i], R[i], time, 0.35f, 3, lpA, hpA, 0.0f, 0.0f, wl, wr);
+                        out[i] += wl * dm; R[i] += wr * dm;
+                    }
+                }
+                if (rm > 0.01f)
+                {
+                    if ((int) rvL.size() < n) { rvL.resize ((size_t) n); rvR.resize ((size_t) n); }
+                    std::copy (out, out + n, rvL.begin()); std::copy (R, R + n, rvR.begin());
+                    juce::Reverb::Parameters rp;
+                    rp.roomSize = 0.45f; rp.damping = 0.6f; rp.wetLevel = 0.33f; rp.dryLevel = 0.0f; rp.width = 1.0f; rp.freezeMode = 0.0f;
+                    reverb.setParameters (rp);
+                    reverb.processStereo (rvL.data(), rvR.data(), n);
+                    for (int i = 0; i < n; ++i) { out[i] += rvL[(size_t) i] * rm * 1.4f; R[i] += rvR[(size_t) i] * rm * 1.4f; }
+                }
+            }
+            buf.applyGain (vol);
         }
 
     private:
@@ -451,18 +547,58 @@ namespace builtin
             std::vector<float> buf;
             int w = 0, note = 0, age = 0;
             float len = 100.0f, lp = 0.0f, lpA = 0.6f, gLoop = 0.99f, amp = 0.0f, ampDecay = 1.0f, gain = 1.0f, vel = 1.0f;
-            float subPh = 0.0f, subInc = 0.0f, subAmp = 1.0f, subDecay = 1.0f;
+            float subPh = 0.0f, subInc = 0.0f, subAmp = 1.0f, subDecay = 1.0f, noiseAmp = 0.0f, noiseDecay = 0.999f, nlp = 0.0f;
             bool active = false, released = false;
         };
         Voice voices[4];
         int nextVoice = 0;
-        double sampleRate = 44100.0;
-        juce::IIRFilter lowF;
-        float cachedLow = -100.0f;
+        juce::CriticalSection previewLock;
+        std::vector<std::pair<int, bool>> previewQueue;
+        double sampleRate = 44100.0, chPh = 0.0;
+        juce::IIRFilter eqF[4];
+        float cachedEq[4] { -100.0f, -100.0f, -100.0f, -100.0f };
+        float compEnv = 0.0f;
+        StereoDelay delay;
+        juce::Reverb reverb;
+        std::vector<float> rvL, rvR, chorusBuf[2];
+        int chW = 0;
         juce::Random rnd;
+
+        static const std::vector<Preset>& presets()
+        {
+            static const std::vector<Preset> list = []
+            {
+                static const char* data =
+"Dedo calido|style=0;tone=0.4;pluck=0.25;decay=2.2;sub=0.3;drive=0.15;low=3;comp=0.35\n"
+"Pua brillante|style=1;tone=0.75;pluck=0.12;decay=1.6;sub=0.1;drive=0.3;low=0;eqHiMid=3;comp=0.4;noise=0.1\n"
+"Slap seco|style=2;tone=0.9;pluck=0.08;decay=0.9;sub=0.05;drive=0.4;low=-2;eqLoMid=-3;eqTreble=4;comp=0.55;noise=0.45\n"
+"Sub profundo|style=0;tone=0.2;pluck=0.3;decay=3;sub=0.8;drive=0.2;low=5;comp=0.4;noise=0.05\n"
+"Motown|style=0;tone=0.12;pluck=0.3;decay=1.4;sub=0.2;drive=0.05;low=4;eqHiMid=-3;eqTreble=-4;comp=0.5;noise=0.15\n"
+"Rock overdrive|style=1;tone=0.6;pluck=0.15;decay=1.8;sub=0.15;drive=0.6;low=2;eqLoMid=2;eqHiMid=2;comp=0.5;noise=0.2\n"
+"Funk comprimido|style=2;tone=0.8;pluck=0.1;decay=1.1;sub=0.1;drive=0.2;low=1;eqTreble=3;comp=0.75;noise=0.4;chorus=0.1\n"
+"Dub mono|style=0;tone=0.15;pluck=0.3;decay=3.5;sub=0.9;drive=0.1;low=6;comp=0.3;mono=1;dlyMix=0.2;noise=0\n"
+"Fretless suave|style=0;tone=0.3;pluck=0.35;decay=2.6;sub=0.2;drive=0.05;low=2;eqHiMid=2;chorus=0.35;rvbMix=0.1;comp=0.3;noise=0.1\n";
+                std::vector<Preset> out;
+                for (auto line : juce::StringArray::fromLines (juce::String (data)))
+                {
+                    auto parts = juce::StringArray::fromTokens (line, "|", "");
+                    if (parts.size() < 2) continue;
+                    Preset pr; pr.name = parts[0];
+                    for (auto kv : juce::StringArray::fromTokens (parts[1], ";", ""))
+                    {
+                        const int eq = kv.indexOfChar ('=');
+                        if (eq > 0) pr.values[kv.substring (0, eq).toStdString()] = kv.substring (eq + 1).getFloatValue();
+                    }
+                    out.push_back (std::move (pr));
+                }
+                return out;
+            }();
+            return list;
+        }
 
         void noteOn (int note, float velocity)
         {
+            if (get ("mono") > 0.5f) for (auto& c : voices) if (c.active) c.released = true;
             Voice* v = nullptr;
             for (auto& c : voices) if (! c.active) { v = &c; break; }
             if (v == nullptr) { v = &voices[nextVoice]; nextVoice = (nextVoice + 1) % 4; }
@@ -471,7 +607,9 @@ namespace builtin
             const float tone = juce::jlimit (0.0f, 1.0f, get ("tone") + std::log2 (macro.cut) * 0.08f), velS = get ("vel"), decay = get ("decay") * macro.dec;
             const float pluck = get ("pluck");
             const float vv = 1.0f - velS + velS * velocity;                      // 0..1 segun sensibilidad
-            v->note = note; v->vel = vv; v->age = 0; v->released = false; v->active = true; v->lp = 0.0f;
+            v->note = note; v->vel = vv; v->age = 0; v->released = false; v->active = true; v->lp = 0.0f; v->nlp = 0.0f;
+            v->noiseAmp = get ("noise") * (0.15f + 0.85f * vv) * (style == 2 ? 1.6f : 1.0f);
+            v->noiseDecay = std::exp (-1.0f / ((float) sampleRate * (style == 2 ? 0.02f : 0.03f)));
             const float styleBright = style == 0 ? 0.0f : (style == 1 ? 0.18f : 0.32f);
             const float bright = juce::jlimit (0.05f, 1.0f, 0.12f + tone * 0.55f + styleBright + vv * 0.12f);
             v->lpA = juce::jlimit (0.30f, 0.97f, 0.40f + tone * 0.45f + styleBright * 0.5f);
@@ -531,8 +669,16 @@ namespace builtin
             l.add (fparam ("decay", "Caida", 0.01f, 5.0f, 0.3f, 0.3f, "s"));
             l.add (fparam ("sustain", "Sostenido", 0.0f, 1.0f, 1.0f));
             l.add (fparam ("release", "Liberacion", 0.005f, 5.0f, 0.15f, 0.3f, "s"));
+            l.add (cparam ("fType", "Tipo filtro", juce::StringArray ("LP", "HP", "BP"), 0));
             l.add (fparam ("cutoff", "Filtro", 40.0f, 20000.0f, 20000.0f, 0.15f, "Hz"));
             l.add (fparam ("res", "Resonancia", 0.0f, 1.0f, 0.1f));
+            l.add (fparam ("drive", "Saturacion", 0.0f, 1.0f, 0.0f));
+            l.add (fparam ("lfoRate", "LFO velocidad", 0.1f, 15.0f, 4.0f, 0.3f, "Hz"));
+            l.add (fparam ("lfoPitch", "LFO tono", 0.0f, 1.0f, 0.0f));
+            l.add (fparam ("lfoCut", "LFO filtro", 0.0f, 1.0f, 0.0f));
+            l.add (fparam ("lfoAmp", "LFO volumen", 0.0f, 1.0f, 0.0f));
+            l.add (fparam ("width", "Ancho", 0.0f, 2.0f, 1.0f));
+            l.add (fparam ("pan", "Pan", -1.0f, 1.0f, 0.0f));
             l.add (fparam ("vel", "Sens. velocidad", 0.0f, 1.0f, 0.6f));
             l.add (fparam ("gain", "Volumen", -24.0f, 12.0f, 0.0f, 0.5f, "dB"));
             return l;
@@ -569,7 +715,8 @@ namespace builtin
         juce::String extraState() const override { auto s = current(); return s ? s->path : juce::String(); }
         void restoreExtra (const juce::String& p) override { if (p.isNotEmpty() && juce::File (p).existsAsFile()) loadFile (juce::File (p)); }
 
-        void prepareToPlay (double sr, int) override { sampleRate = sr; for (auto& v : voices) v.active = false; }
+        juce::AudioProcessorEditor* createEditor() override;
+        void prepareToPlay (double sr, int) override { sampleRate = sr; lfoPh = 0.0; for (auto& v : voices) v.active = false; }
 
         void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer& midi) override
         {
@@ -585,7 +732,11 @@ namespace builtin
             const bool loop = get ("loop") > 0.5f, rev = get ("reverse") > 0.5f, kt = get ("keytrack") > 0.5f;
             const float root = get ("root"), tune = get ("tune") + get ("fine") / 100.0f;
             const float velS = get ("vel"), gain = juce::Decibels::decibelsToGain (get ("gain"));
-            const float gF = svfG (get ("cutoff") * macro.cut, sampleRate), kF = svfK (get ("res"));
+            const float cutBase = get ("cutoff") * macro.cut, kF = svfK (get ("res"));
+            const int fType = (int) get ("fType");
+            const float drive = get ("drive"), lfoPitch = get ("lfoPitch"), lfoCut = get ("lfoCut"), lfoAmp = get ("lfoAmp"), lfoRate = get ("lfoRate");
+            const float width = get ("width"), panV = get ("pan");
+            const float pAng = (panV + 1.0f) * (float) kPi * 0.25f, pL = std::cos (pAng) * 1.41421356f, pR = std::sin (pAng) * 1.41421356f;
             juce::ADSR::Parameters ap;
             ap.attack = get ("attack") * macro.atk; ap.decay = get ("decay") * macro.dec; ap.sustain = get ("sustain"); ap.release = get ("release") * macro.rel;
             auto* L = buf.getWritePointer (0);
@@ -598,6 +749,11 @@ namespace builtin
             {
                 for (int i = pos; i < upTo; ++i)
                 {
+                    lfoPh += lfoRate / sampleRate; if (lfoPh >= 1.0) lfoPh -= 1.0;
+                    const float lfo = (float) std::sin (2.0 * kPi * lfoPh);
+                    const float gF = lfoCut > 0.001f ? svfG (cutBase * std::pow (2.0f, lfo * lfoCut * 3.0f), sampleRate) : svfG (cutBase, sampleRate);
+                    const double pm = lfoPitch > 0.001f ? std::pow (2.0, (double) (lfo * lfoPitch) * 2.0 / 12.0) : 1.0;
+                    const float am = 1.0f - lfoAmp * 0.5f * (1.0f + lfo);
                     float l = 0.0f, r = 0.0f;
                     for (auto& v : voices)
                     {
@@ -609,15 +765,26 @@ namespace builtin
                         const float fr = (float) (idx - std::floor (idx));
                         float a = sl[i0] + (sl[i1] - sl[i0]) * fr, b = sr[i0] + (sr[i1] - sr[i0]) * fr;
                         const float e = v.env.getNextSample();
-                        a = v.f[0].process (a, gF, kF);
-                        b = v.f[1].process (b, gF, kF);
-                        const float g = e * v.gain;
+                        if (drive > 0.001f)
+                        {
+                            const float dg = 1.0f + drive * 5.0f;
+                            a = std::tanh (a * dg) / (1.0f + drive * 0.8f); b = std::tanh (b * dg) / (1.0f + drive * 0.8f);
+                        }
+                        if (cutBase < 19000.0f || lfoCut > 0.001f)
+                        {
+                            float lp, bp, hp;
+                            v.f2[0].process (a, gF, kF, lp, bp, hp); a = fType == 0 ? lp : (fType == 1 ? hp : bp * kF);
+                            v.f2[1].process (b, gF, kF, lp, bp, hp); b = fType == 0 ? lp : (fType == 1 ? hp : bp * kF);
+                        }
+                        const float g = e * v.gain * am;
                         l += a * g; r += b * g;
-                        v.pos += v.rate;
+                        v.pos += v.rate * pm;
                         if (! v.env.isActive()) v.active = false;
                     }
-                    L[i] = l * gain;
-                    if (R) R[i] = r * gain;
+                    const float mid = (l + r) * 0.5f, side = (l - r) * 0.5f * width;
+                    l = mid + side; r = mid - side;
+                    L[i] = l * gain * pL;
+                    if (R) R[i] = r * gain * pR;
                 }
                 pos = upTo;
             };
@@ -639,7 +806,7 @@ namespace builtin
                     v->env.setSampleRate (sampleRate);
                     v->env.setParameters (ap);
                     v->env.noteOn();
-                    v->f[0].reset(); v->f[1].reset();
+                    v->f2[0].reset(); v->f2[1].reset();
                 }
                 else if (m.isNoteOff())
                 {
@@ -651,10 +818,10 @@ namespace builtin
         }
 
     private:
-        struct Voice { bool active = false, finished = false; int note = 0; double pos = 0.0, rate = 1.0; float gain = 1.0f; juce::ADSR env; Svf f[2]; };
+        struct Voice { bool active = false, finished = false; int note = 0; double pos = 0.0, rate = 1.0; float gain = 1.0f; juce::ADSR env; Svf2 f2[2]; };
         Voice voices[8];
         int nextVoice = 0;
-        double sampleRate = 44100.0;
+        double sampleRate = 44100.0, lfoPh = 0.0;
         mutable juce::SpinLock lock;
         std::shared_ptr<Sample> sample;
         std::shared_ptr<Sample> current() const { const juce::SpinLock::ScopedLockType sl (lock); return sample; }
@@ -1149,7 +1316,58 @@ namespace builtin
 "Arps|Azar Suave|waveA=0;waveB=1;mixB=0.5;semiB=12;cutoff=5000;decay=0.4;sustain=0;release=0.5;dlyMix=0.35;rvbMix=0.4;arpOn=1;arpRate=1;arpMode=3;arpOct=2;arpGate=0.6\n"
 "FX|Barrido|waveA=2;waveB=2;mixB=0.5;detB=20;unison=3;cutoff=400;res=0.5;envAmt=0.9;fAtk=2.5;fDecay=1;fSus=0.3;attack=1.5;sustain=0.8;release=2;rvbMix=0.5\n"
 "FX|Ambiente|waveA=1;waveB=0;mixB=0.6;semiB=7;cutoff=2500;attack=2.5;sustain=0.8;release=4;lfoCut=0.3;lfoRate=0.2;dlyMix=0.4;rvbMix=0.7;rvbDec=0.95\n"
-"FX|Impacto|waveA=3;waveB=2;mixB=0.5;semiB=-12;cutoff=2000;envAmt=-0.5;fDecay=0.8;attack=0.001;decay=1.8;sustain=0;release=1.5;drive=0.5;rvbMix=0.5;rvbDec=0.9\n";
+"FX|Impacto|waveA=3;waveB=2;mixB=0.5;semiB=-12;cutoff=2000;envAmt=-0.5;fDecay=0.8;attack=0.001;decay=1.8;sustain=0;release=1.5;drive=0.5;rvbMix=0.5;rvbDec=0.9\n"
+"Bajos|Wobble|waveA=2;waveB=2;mixB=0.6;detB=8;cutoff=500;res=0.55;envAmt=0;lfoCut=0.7;lfoRate=2;drive=0.3;sub=0.3;rvbMix=0\n"
+"Bajos|Pluck Grave|waveA=2;waveB=3;mixB=0.3;semiB=-12;cutoff=500;res=0.2;envAmt=0.7;fDecay=0.18;decay=0.35;sustain=0.1;release=0.15;sub=0.4;rvbMix=0\n"
+"Bajos|Moog Suave|waveA=2;waveB=3;mixB=0.5;semiB=-12;detB=6;cutoff=650;res=0.4;envAmt=0.45;fDecay=0.3;decay=0.4;sustain=0.5;release=0.12;rvbMix=0\n"
+"Bajos|Distorsionado|waveA=3;waveB=2;mixB=0.5;cutoff=1100;res=0.3;envAmt=0.3;drive=0.85;sub=0.3;decay=0.5;sustain=0.7;release=0.1;rvbMix=0\n"
+"Bajos|808 Largo|waveA=0;mixB=0;sub=0.7;cutoff=1000;envAmt=0;attack=0.003;decay=4;sustain=0.7;release=0.6;drive=0.5;rvbMix=0;vol=-5\n"
+"Leads|Hoover|waveA=2;waveB=2;mixB=0.9;detB=35;unison=5;uniDet=40;cutoff=3500;res=0.3;lfoPitch=0.5;lfoRate=4;drive=0.4;sustain=0.9;release=0.3;rvbMix=0.2\n"
+"Leads|Pulso Grueso|waveA=3;waveB=3;mixB=0.6;detB=14;unison=2;uniDet=12;cutoff=3000;res=0.3;envAmt=0.3;fDecay=0.4;sustain=0.8;release=0.25;dlyMix=0.2;rvbMix=0.2\n"
+"Leads|Flauta Sint|waveA=0;waveB=1;mixB=0.3;cutoff=5500;attack=0.06;sustain=0.9;release=0.3;lfoPitch=0.15;lfoRate=5.5;rvbMix=0.3\n"
+"Leads|Portamento Retro|waveA=2;waveB=3;mixB=0.4;cutoff=2800;res=0.45;envAmt=0.5;fDecay=0.35;sustain=0.7;release=0.2;dlyMix=0.25;drive=0.15\n"
+"Leads|EDM Brillante|waveA=2;waveB=2;mixB=0.8;detB=20;unison=5;uniDet=34;cutoff=10000;res=0.1;sustain=0.95;release=0.2;dlyMix=0.3;dlyTime=375;rvbMix=0.3;rvbDec=0.6\n"
+"Leads|Lead Suave|waveA=1;waveB=2;mixB=0.3;cutoff=4500;attack=0.03;sustain=0.9;release=0.5;lfoPitch=0.1;lfoRate=5;dlyMix=0.2;rvbMix=0.35\n"
+"Leads|Cristal Agudo|waveA=0;waveB=0;mixB=0.6;semiB=12;detB=5;cutoff=9000;attack=0.01;decay=0.6;sustain=0.7;release=0.8;dlyMix=0.3;rvbMix=0.4\n"
+"Pads|Nube|waveA=1;waveB=0;mixB=0.5;semiB=12;unison=5;uniDet=24;cutoff=3500;attack=2;decay=1;sustain=0.9;release=3;lfoCut=0.2;lfoRate=0.2;rvbMix=0.6;rvbDec=0.9\n"
+"Pads|Sierra Ancho|waveA=2;waveB=2;mixB=0.6;detB=15;unison=5;uniDet=28;cutoff=2200;res=0.2;attack=0.8;sustain=0.9;release=1.5;rvbMix=0.35\n"
+"Pads|Pulso Suave|waveA=3;waveB=1;mixB=0.5;unison=3;uniDet=14;cutoff=1600;res=0.2;attack=0.9;sustain=0.9;release=1.8;lfoCut=0.25;lfoRate=0.35;rvbMix=0.4\n"
+"Pads|Space|waveA=2;waveB=0;mixB=0.4;semiB=7;unison=4;uniDet=20;cutoff=1400;res=0.35;attack=2.5;sustain=0.9;release=4;lfoCut=0.4;lfoRate=0.15;dlyMix=0.4;rvbMix=0.7;rvbDec=0.95\n"
+"Pads|Madera|waveA=1;waveB=3;mixB=0.3;unison=2;uniDet=8;cutoff=2000;attack=0.35;decay=0.8;sustain=0.8;release=1.2;rvbMix=0.3\n"
+"Pads|Oscuro Lento|waveA=2;waveB=2;mixB=0.5;detB=12;unison=4;uniDet=22;cutoff=600;res=0.3;attack=2.2;sustain=0.9;release=3;lfoCut=0.35;lfoRate=0.12;rvbMix=0.55;rvbDec=0.9\n"
+"Plucks|Cuerda Corta|waveA=2;waveB=3;mixB=0.4;cutoff=2500;res=0.25;envAmt=0.6;fDecay=0.2;attack=0.001;decay=0.3;sustain=0;release=0.2;rvbMix=0.2\n"
+"Plucks|Harpa|waveA=1;waveB=0;mixB=0.5;semiB=12;cutoff=5500;attack=0.001;decay=0.9;sustain=0;release=1;rvbMix=0.4;rvbDec=0.7\n"
+"Plucks|Koto|waveA=2;waveB=0;mixB=0.4;semiB=12;cutoff=3500;envAmt=0.5;fDecay=0.12;attack=0.001;decay=0.6;sustain=0;release=0.5;dlyMix=0.2;rvbMix=0.3\n"
+"Plucks|Percusivo|waveA=3;waveB=0;mixB=0.4;cutoff=1200;envAmt=0.8;fDecay=0.08;attack=0.001;decay=0.15;sustain=0;release=0.1;rvbMix=0.15\n"
+"Plucks|Banjo Sint|waveA=2;waveB=3;mixB=0.3;detB=4;cutoff=3500;res=0.3;envAmt=0.7;fDecay=0.1;attack=0.001;decay=0.4;sustain=0;release=0.2;rvbMix=0.15\n"
+"Plucks|Cristal Corto|waveA=0;waveB=0;mixB=0.6;semiB=24;cutoff=12000;attack=0.001;decay=0.25;sustain=0;release=0.3;dlyMix=0.3;rvbMix=0.35\n"
+"Teclas|Piano Brillante|waveA=1;waveB=2;mixB=0.3;semiB=12;cutoff=4500;envAmt=0.5;fDecay=0.5;attack=0.002;decay=1.8;sustain=0.1;release=0.6;rvbMix=0.25\n"
+"Teclas|Wurlitzer|waveA=0;waveB=3;mixB=0.25;cutoff=3500;res=0.1;envAmt=0.3;fDecay=0.3;attack=0.002;decay=1.2;sustain=0.35;release=0.4;lfoPitch=0.03;drive=0.2;rvbMix=0.2\n"
+"Teclas|Clavicordio|waveA=2;waveB=2;mixB=0.3;detB=4;cutoff=2800;envAmt=0.6;fDecay=0.15;attack=0.001;decay=0.5;sustain=0.1;release=0.2;rvbMix=0.25\n"
+"Teclas|Organo Iglesia|waveA=0;waveB=0;mixB=0.8;semiB=12;sub=0.5;unison=2;uniDet=6;cutoff=7000;attack=0.04;decay=0.1;sustain=1;release=0.3;rvbMix=0.55;rvbDec=0.85\n"
+"Teclas|Piano Electrico 80s|waveA=0;waveB=1;mixB=0.5;semiB=12;detB=7;cutoff=5000;envAmt=0.35;fDecay=0.4;attack=0.002;decay=1.6;sustain=0.2;release=0.5;lfoPitch=0.06;lfoRate=5;dlyMix=0.15;rvbMix=0.3\n"
+"Arps|Sequencer Bajo|waveA=2;waveB=3;mixB=0.3;cutoff=1400;res=0.45;envAmt=0.7;fDecay=0.12;decay=0.15;sustain=0;release=0.1;arpOn=1;arpRate=2;arpMode=0;arpOct=1;arpGate=0.5;rvbMix=0.1\n"
+"Arps|Burbuja|waveA=0;waveB=0;mixB=0.5;semiB=12;cutoff=3500;envAmt=0.3;fDecay=0.1;decay=0.18;sustain=0;release=0.2;arpOn=1;arpRate=2;arpMode=2;arpOct=2;arpGate=0.4;dlyMix=0.3;rvbMix=0.2\n"
+"Arps|Euro Dance|waveA=2;waveB=2;mixB=0.6;detB=14;unison=3;cutoff=4000;res=0.3;envAmt=0.6;fDecay=0.12;decay=0.2;sustain=0.1;release=0.12;arpOn=1;arpRate=2;arpMode=0;arpOct=3;arpGate=0.55;dlyMix=0.25;rvbMix=0.2\n"
+"Arps|Lento Etereo|waveA=1;waveB=0;mixB=0.5;semiB=12;cutoff=6000;attack=0.02;decay=0.8;sustain=0.3;release=1.2;arpOn=1;arpRate=1;arpMode=2;arpOct=2;arpGate=0.8;dlyMix=0.4;rvbMix=0.5;rvbDec=0.8\n"
+"Arps|Cascada|waveA=3;waveB=0;mixB=0.4;semiB=12;cutoff=3200;envAmt=0.4;fDecay=0.15;decay=0.25;sustain=0;release=0.2;arpOn=1;arpRate=3;arpMode=1;arpOct=3;arpGate=0.5;dlyMix=0.3;rvbMix=0.3\n"
+"Brass|Trompetas|waveA=2;waveB=2;mixB=0.5;detB=7;unison=2;uniDet=8;cutoff=1600;res=0.15;envAmt=0.55;fAtk=0.08;fDecay=0.3;fSus=0.5;attack=0.05;sustain=0.9;release=0.2;rvbMix=0.2\n"
+"Brass|Metales Anchos|waveA=2;waveB=2;mixB=0.6;detB=10;unison=4;uniDet=14;cutoff=1900;res=0.15;envAmt=0.5;fAtk=0.1;fDecay=0.35;fSus=0.5;attack=0.06;sustain=0.9;release=0.25;rvbMix=0.25\n"
+"Brass|Stab|waveA=2;waveB=3;mixB=0.5;detB=8;unison=3;uniDet=12;cutoff=2200;envAmt=0.6;fDecay=0.15;attack=0.003;decay=0.25;sustain=0.1;release=0.15;rvbMix=0.2\n"
+"Brass|Trombon Suave|waveA=2;waveB=1;mixB=0.4;cutoff=1100;envAmt=0.4;fAtk=0.15;fDecay=0.4;fSus=0.5;attack=0.1;sustain=0.9;release=0.3;lfoPitch=0.06;rvbMix=0.25\n"
+"Coros|Ooh Sint|waveA=0;waveB=1;mixB=0.5;unison=4;uniDet=14;cutoff=2800;attack=0.5;decay=1;sustain=0.9;release=1.2;lfoPitch=0.05;lfoRate=5;rvbMix=0.4\n"
+"Coros|Aah Sint|waveA=2;waveB=1;mixB=0.4;unison=4;uniDet=16;cutoff=2000;res=0.25;attack=0.4;sustain=0.9;release=1;rvbMix=0.4\n"
+"Coros|Coro Oscuro|waveA=2;waveB=0;mixB=0.4;semiB=-12;unison=3;uniDet=12;cutoff=900;attack=0.8;sustain=0.9;release=1.8;rvbMix=0.5;rvbDec=0.8\n"
+"Coros|Angelical|waveA=0;waveB=0;mixB=0.6;semiB=12;detB=6;unison=3;uniDet=10;cutoff=6500;attack=1;decay=1;sustain=0.9;release=2.5;lfoPitch=0.08;lfoRate=5.5;rvbMix=0.6;rvbDec=0.9\n"
+"Percusion|Tom Sint|waveA=0;mixB=0;sub=0.3;cutoff=1500;envAmt=0.3;attack=0.001;decay=0.35;sustain=0;release=0.2;drive=0.2;rvbMix=0.1\n"
+"Percusion|Bongo|waveA=1;waveB=0;mixB=0.4;semiB=7;cutoff=3000;attack=0.001;decay=0.15;sustain=0;release=0.1;rvbMix=0.15\n"
+"Percusion|Madera Hueca|waveA=3;waveB=0;mixB=0.3;semiB=12;cutoff=2500;envAmt=0.4;fDecay=0.05;attack=0.001;decay=0.1;sustain=0;release=0.08;rvbMix=0.2\n"
+"Percusion|Cencerro|waveA=3;waveB=3;mixB=0.8;semiB=7;detB=0;cutoff=5000;res=0.2;attack=0.001;decay=0.35;sustain=0;release=0.25;rvbMix=0.2\n"
+"FX|Laser|waveA=2;mixB=0;cutoff=6000;res=0.5;envAmt=-0.9;fDecay=0.25;attack=0.001;decay=0.5;sustain=0;release=0.3;lfoPitch=0.9;lfoRate=8;rvbMix=0.2\n"
+"FX|Riser|waveA=2;waveB=2;mixB=0.5;detB=25;unison=5;uniDet=35;cutoff=300;res=0.4;envAmt=0.95;fAtk=4;fDecay=0.5;fSus=1;attack=3;sustain=1;release=0.6;rvbMix=0.4\n"
+"FX|Cuerda Rota|waveA=3;waveB=2;mixB=0.5;detB=30;cutoff=1800;res=0.6;lfoCut=0.8;lfoRate=7;drive=0.6;attack=0.2;sustain=0.8;release=0.8;rvbMix=0.4\n"
+"FX|Eco Espacial|waveA=1;waveB=0;mixB=0.5;semiB=19;cutoff=4000;attack=0.4;decay=1;sustain=0.5;release=3;dlyMix=0.7;dlyFb=0.7;dlyTime=450;rvbMix=0.7;rvbDec=0.95\n"
+"FX|Ruido Grave|waveA=3;waveB=2;mixB=0.8;detB=50;semiB=-24;unison=5;uniDet=50;cutoff=500;res=0.5;lfoCut=0.6;lfoRate=0.4;drive=0.7;attack=1.5;sustain=0.9;release=3;rvbMix=0.5\n";
                 std::vector<Preset> out;
                 for (auto line : juce::StringArray::fromLines (juce::String (data)))
                 {

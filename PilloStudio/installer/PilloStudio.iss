@@ -1,6 +1,6 @@
 ; Instalador de Pillo Studio (Inno Setup). Se compila en GitHub Actions.
 #ifndef AppVersion
-  #define AppVersion "0.20.0"
+  #define AppVersion "0.21.0"
 #endif
 #ifndef BuildDir
   #define BuildDir "..\..\build-pillo\PilloStudio_artefacts\Release"
@@ -39,4 +39,4 @@ Name: "{autoprograms}\Pillo Studio"; Filename: "{app}\Pillo Studio.exe"
 Name: "{autodesktop}\Pillo Studio"; Filename: "{app}\Pillo Studio.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\Pillo Studio.exe"; Description: "Abrir Pillo Studio"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Pillo Studio.exe"; Description: "Abrir Pillo Studio"; Flags: nowait postinstall
