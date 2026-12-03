@@ -294,6 +294,7 @@ static float autoValueAt (const std::vector<AutoPoint>& pts, double t)
 
 void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool running, bool blocking, bool useMaster)
 {
+    builtin::hostBpm().store (bpm.load());
     if (blocking)
         renderLock.enter();
     else if (! renderLock.tryEnter())

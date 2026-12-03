@@ -32,7 +32,7 @@ jobs:
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
-          & $iscc "/DAppVersion=0.19.1" "/DBuildDir=$env:GITHUB_WORKSPACE\build-pillo\PilloStudio_artefacts\Release" "PilloStudio\installer\PilloStudio.iss"
+          & $iscc "/DAppVersion=0.20.0" "/DBuildDir=$env:GITHUB_WORKSPACE\build-pillo\PilloStudio_artefacts\Release" "PilloStudio\installer\PilloStudio.iss"
           if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: Upload (instalador)
         if: steps.installer.outcome == 'success'

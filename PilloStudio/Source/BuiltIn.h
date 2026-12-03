@@ -50,6 +50,25 @@ namespace builtin
         return std::make_unique<juce::AudioParameterBool> (juce::ParameterID { id, 1 }, name, def);
     }
 
+    inline std::unique_ptr<juce::RangedAudioParameter> fmt (const char* id, const char* name, float lo, float hi, float def,
+                                                            std::function<juce::String (float)> f)
+    {
+        return std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name, juce::NormalisableRange<float> (lo, hi), def,
+                                                            juce::AudioParameterFloatAttributes().withStringFromValueFunction ([f] (float v, int) { return f (v); }));
+    }
+    inline std::unique_ptr<juce::RangedAudioParameter> lparam (const char* id, const char* name, int lo, int hi, int def, juce::StringArray labels)
+    {
+        return std::make_unique<juce::AudioParameterInt> (juce::ParameterID { id, 1 }, name, lo, hi, def,
+                                                          juce::AudioParameterIntAttributes().withStringFromValueFunction ([labels, lo] (int v, int)
+                                                          { return labels[juce::jlimit (0, labels.size() - 1, v - lo)]; }));
+    }
+    // parametro centrado (0.5 = sin cambio)
+    inline std::unique_ptr<juce::RangedAudioParameter> cent (const char* id, const char* name)
+    {
+        return fmt (id, name, 0.0f, 1.0f, 0.5f, [] (float v) { const int p = juce::roundToInt ((v - 0.5f) * 200.0f); return (p > 0 ? "+" : "") + juce::String (p) + " %"; });
+    }
+    inline std::atomic<double>& hostBpm() { static std::atomic<double> b { 120.0 }; return b; }
+
     // Filtro de estado variable (pasa-bajos de 12 dB), sin retardo en el lazo
     struct Svf
     {
@@ -68,6 +87,69 @@ namespace builtin
     };
     inline float svfG (double fc, double sr) { return (float) std::tan (kPi * juce::jlimit (10.0, sr * 0.45, fc) / sr); }
     inline float svfK (float res) { return 1.0f / (0.7f + juce::jlimit (0.0f, 1.0f, res) * 11.0f); }
+
+
+    // Filtro de estado variable con todas las salidas
+    struct Svf2
+    {
+        float ic1 = 0.0f, ic2 = 0.0f;
+        void process (float x, float g, float k, float& lp, float& bp, float& hp)
+        {
+            const float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+            const float v3 = x - ic2;
+            const float v1 = a1 * ic1 + a2 * v3;
+            const float v2 = ic2 + a2 * ic1 + a3 * v3;
+            ic1 = 2.0f * v1 - ic1;
+            ic2 = 2.0f * v2 - ic2;
+            lp = v2; bp = v1; hp = x - k * v1 - v2;
+        }
+        void reset() { ic1 = ic2 = 0.0f; }
+    };
+
+    // Delay estereo con 4 modos, filtros en la repeticion y modulacion
+    struct StereoDelay
+    {
+        std::vector<float> b[2];
+        int w = 0, size = 0;
+        float hp[2] {}, lp[2] {};
+        double ph = 0.0;
+        void prepare (double sr, double maxSec)
+        {
+            size = (int) (sr * maxSec) + 8;
+            b[0].assign ((size_t) size, 0.0f); b[1] = b[0];
+            w = 0; hp[0] = hp[1] = lp[0] = lp[1] = 0.0f; ph = 0.0;
+        }
+        // type: 0 mono, 1 estereo, 2 cruzado, 3 ping-pong
+        void tick (float inL, float inR, float time, float fb, int type, float lpA, float hpA, float modDepth, double modInc, float& wl, float& wr)
+        {
+            ph += modInc; if (ph >= 1.0) ph -= 1.0;
+            const float t = juce::jlimit (1.0f, (float) size - 3.0f, time + modDepth * (float) std::sin (2.0 * 3.14159265358979 * ph));
+            float rp = (float) w - t;
+            if (rp < 0.0f) rp += (float) size;
+            const int i0 = (int) rp % size, i1 = (i0 + 1) % size;
+            const float fr = rp - std::floor (rp);
+            float d[2];
+            for (int c = 0; c < 2; ++c)
+            {
+                float x = b[c][(size_t) i0] * (1.0f - fr) + b[c][(size_t) i1] * fr;
+                lp[c] += lpA * (x - lp[c]);
+                hp[c] += hpA * (lp[c] - hp[c]);
+                d[c] = lp[c] - hp[c];
+            }
+            const float m = (inL + inR) * 0.5f;
+            float wL, wR;
+            switch (type)
+            {
+                case 0:  wL = wR = m + fb * (d[0] + d[1]) * 0.5f; break;
+                case 1:  wL = inL + fb * d[0]; wR = inR + fb * d[1]; break;
+                case 2:  wL = inL + fb * d[1]; wR = inR + fb * d[0]; break;
+                default: wL = m + fb * d[1]; wR = fb * d[0]; break;
+            }
+            b[0][(size_t) w] = wL; b[1][(size_t) w] = wR;
+            w = (w + 1) % size;
+            wl = d[0]; wr = d[1];
+        }
+    };
 
     //==========================================================================
     class Editor;
@@ -152,167 +234,10 @@ namespace builtin
         juce::String id, title;
         bool isInst;
         int currentProgram = 0;
+        // Ajustes globales que puede imponer un contenedor (Pillo Shape)
+        struct Macro { float atk = 1.0f, dec = 1.0f, rel = 1.0f, cut = 1.0f; bool noFx = false; } macro;
         APVTS apvts;
     };
-
-    // Editor generico: un mando por parametro, preset, y arrastrar audio (sampler)
-    class Editor : public juce::AudioProcessorEditor, public juce::FileDragAndDropTarget
-    {
-    public:
-        explicit Editor (Base& b) : juce::AudioProcessorEditor (b), proc (b)
-        {
-            for (auto* p : proc.getParameters())
-            {
-                auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p);
-                if (rp == nullptr) continue;
-                auto lab = std::make_unique<juce::Label>();
-                lab->setText (rp->getName (20), juce::dontSendNotification);
-                lab->setJustificationType (juce::Justification::centred);
-                lab->setFont (juce::FontOptions (12.0f));
-                lab->setColour (juce::Label::textColourId, theme::muted);
-                addAndMakeVisible (*lab);
-                labels.push_back (std::move (lab));
-
-                if (dynamic_cast<juce::AudioParameterChoice*> (rp) != nullptr)
-                {
-                    auto c = std::make_unique<juce::ComboBox>();
-                    c->addItemList (static_cast<juce::AudioParameterChoice*> (rp)->choices, 1);
-                    addAndMakeVisible (*c);
-                    comboAtt.push_back (std::make_unique<APVTS::ComboBoxAttachment> (proc.apvts, rp->paramID, *c));
-                    cells.push_back (c.get());
-                    combos.push_back (std::move (c));
-                }
-                else if (dynamic_cast<juce::AudioParameterBool*> (rp) != nullptr)
-                {
-                    auto t = std::make_unique<juce::ToggleButton>();
-                    t->setButtonText ("On");
-                    addAndMakeVisible (*t);
-                    btnAtt.push_back (std::make_unique<APVTS::ButtonAttachment> (proc.apvts, rp->paramID, *t));
-                    cells.push_back (t.get());
-                    toggles.push_back (std::move (t));
-                }
-                else
-                {
-                    auto s = std::make_unique<juce::Slider> (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow);
-                    s->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 78, 16);
-                    s->setColour (juce::Slider::rotarySliderFillColourId, theme::strong);
-                    s->setColour (juce::Slider::thumbColourId, theme::strong);
-                    s->setColour (juce::Slider::textBoxTextColourId, theme::text);
-                    s->setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
-                    s->setDoubleClickReturnValue (true, (double) rp->convertFrom0to1 (rp->getDefaultValue()));
-                    addAndMakeVisible (*s);
-                    sliderAtt.push_back (std::make_unique<APVTS::SliderAttachment> (proc.apvts, rp->paramID, *s));
-                    cells.push_back (s.get());
-                    sliders.push_back (std::move (s));
-                }
-            }
-            if (proc.presetCount() > 0)
-            {
-                for (int i = 0; i < proc.presetCount(); ++i)
-                    presetBox.addItem (proc.presetName (i), i + 1);
-                presetBox.setSelectedId (proc.getCurrentProgram() + 1, juce::dontSendNotification);
-                presetBox.onChange = [this] { proc.setCurrentProgram (presetBox.getSelectedId() - 1); };
-                addAndMakeVisible (presetBox);
-            }
-            if (proc.canLoadFile())
-            {
-                loadBtn.setButtonText (juce::String::fromUTF8 ("Cargar audio..."));
-                loadBtn.onClick = [this]
-                {
-                    chooser = std::make_unique<juce::FileChooser> (juce::String::fromUTF8 ("Elige un audio"), juce::File(), "*.wav;*.mp3;*.flac;*.aiff;*.ogg");
-                    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                          [this] (const juce::FileChooser& fc)
-                    {
-                        if (fc.getResult() != juce::File()) { proc.loadFile (fc.getResult()); repaint(); }
-                    });
-                };
-                addAndMakeVisible (loadBtn);
-            }
-            const int cols = 8;
-            const int rows = ((int) cells.size() + cols - 1) / cols;
-            setSize (cols * cellW + 24, 56 + (proc.canLoadFile() ? 120 : 0) + rows * cellH + 16);
-        }
-
-        void paint (juce::Graphics& g) override
-        {
-            g.fillAll (theme::bg);
-            g.setColour (theme::strong);
-            g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-            g.drawText (proc.title, 14, 8, 220, 30, juce::Justification::centredLeft);
-            if (proc.canLoadFile())
-            {
-                const auto r = juce::Rectangle<int> (12, 56, getWidth() - 24, 108);
-                g.setColour (theme::waveBg);
-                g.fillRect (r);
-                g.setColour (theme::line);
-                g.drawRect (r);
-                if (auto th = proc.thumbnail())
-                {
-                    const int n = th->getNumSamples();
-                    g.setColour (theme::strong);
-                    for (int x = 0; x < r.getWidth() && n > 0; ++x)
-                    {
-                        const int a = (int) ((juce::int64) x * n / r.getWidth()), b = juce::jmax (a + 1, (int) ((juce::int64) (x + 1) * n / r.getWidth()));
-                        float lo = 0.0f, hi = 0.0f;
-                        const float* d = th->getReadPointer (0);
-                        for (int i = a; i < b && i < n; i += juce::jmax (1, (b - a) / 16)) { lo = juce::jmin (lo, d[i]); hi = juce::jmax (hi, d[i]); }
-                        const float mid = r.getCentreY();
-                        g.drawVerticalLine (r.getX() + x, mid - hi * r.getHeight() * 0.48f, mid - lo * r.getHeight() * 0.48f + 1.0f);
-                    }
-                    g.setColour (theme::muted);
-                    g.setFont (12.0f);
-                    g.drawText (proc.fileLabel(), r.reduced (6, 4), juce::Justification::topLeft);
-                }
-                else
-                {
-                    g.setColour (theme::muted);
-                    g.setFont (15.0f);
-                    g.drawText (juce::String::fromUTF8 ("Arrastra aqu\xc3\xad un audio (o pulsa Cargar audio) y t\xc3\xb3" "calo con el teclado"),
-                                r, juce::Justification::centred);
-                }
-            }
-        }
-
-        void resized() override
-        {
-            auto top = juce::Rectangle<int> (12, 10, getWidth() - 24, 28);
-            if (proc.presetCount() > 0) presetBox.setBounds (top.removeFromRight (220));
-            if (proc.canLoadFile()) { top.removeFromRight (8); loadBtn.setBounds (top.removeFromRight (130)); }
-            const int y0 = 52 + (proc.canLoadFile() ? 120 : 0);
-            const int cols = juce::jmax (1, (getWidth() - 16) / cellW);
-            for (size_t i = 0; i < cells.size(); ++i)
-            {
-                const int cx = 12 + (int) (i % (size_t) cols) * cellW, cy = y0 + (int) (i / (size_t) cols) * cellH;
-                labels[i]->setBounds (cx, cy, cellW - 4, 16);
-                auto* c = cells[i];
-                if (dynamic_cast<juce::Slider*> (c) != nullptr) c->setBounds (cx + 6, cy + 16, cellW - 16, cellH - 20);
-                else c->setBounds (cx + 4, cy + 28, cellW - 12, 26);
-            }
-        }
-
-        bool isInterestedInFileDrag (const juce::StringArray& files) override { return proc.canLoadFile() && files.size() > 0; }
-        void filesDropped (const juce::StringArray& files, int, int) override
-        {
-            if (files.size() > 0) { proc.loadFile (juce::File (files[0])); repaint(); }
-        }
-
-    private:
-        static constexpr int cellW = 96, cellH = 112;
-        Base& proc;
-        juce::ComboBox presetBox;
-        juce::TextButton loadBtn;
-        std::unique_ptr<juce::FileChooser> chooser;
-        std::vector<std::unique_ptr<juce::Label>> labels;
-        std::vector<juce::Component*> cells;
-        std::vector<std::unique_ptr<juce::Slider>> sliders;
-        std::vector<std::unique_ptr<juce::ComboBox>> combos;
-        std::vector<std::unique_ptr<juce::ToggleButton>> toggles;
-        std::vector<std::unique_ptr<APVTS::SliderAttachment>> sliderAtt;
-        std::vector<std::unique_ptr<APVTS::ComboBoxAttachment>> comboAtt;
-        std::vector<std::unique_ptr<APVTS::ButtonAttachment>> btnAtt;
-    };
-
-    inline juce::AudioProcessorEditor* Base::createEditor() { return new Editor (*this); }
 
     inline float midiToHz (float note) { return 440.0f * std::pow (2.0f, (note - 69.0f) / 12.0f); }
 
@@ -439,11 +364,13 @@ namespace builtin
         }
 
         int presetCount() const override { return 4; }
-        juce::String presetName (int i) const override
+        static constexpr int numPresets = 4;
+        static juce::String presetNameStatic (int i)
         {
             static const char* n[] = { "Dedo calido", "Pua brillante", "Slap seco", "Sub profundo" };
-            return n[i];
+            return n[juce::jlimit (0, 3, i)];
         }
+        juce::String presetName (int i) const override { return presetNameStatic (i); }
         void applyPreset (int i) override
         {
             struct P { float style, tone, pluck, decay, sub, drive, low; };
@@ -541,7 +468,7 @@ namespace builtin
             if (v == nullptr) { v = &voices[nextVoice]; nextVoice = (nextVoice + 1) % 4; }
             const float f = midiToHz ((float) note);
             const int style = (int) get ("style");
-            const float tone = get ("tone"), velS = get ("vel"), decay = get ("decay");
+            const float tone = juce::jlimit (0.0f, 1.0f, get ("tone") + std::log2 (macro.cut) * 0.08f), velS = get ("vel"), decay = get ("decay") * macro.dec;
             const float pluck = get ("pluck");
             const float vv = 1.0f - velS + velS * velocity;                      // 0..1 segun sensibilidad
             v->note = note; v->vel = vv; v->age = 0; v->released = false; v->active = true; v->lp = 0.0f;
@@ -658,9 +585,9 @@ namespace builtin
             const bool loop = get ("loop") > 0.5f, rev = get ("reverse") > 0.5f, kt = get ("keytrack") > 0.5f;
             const float root = get ("root"), tune = get ("tune") + get ("fine") / 100.0f;
             const float velS = get ("vel"), gain = juce::Decibels::decibelsToGain (get ("gain"));
-            const float gF = svfG (get ("cutoff"), sampleRate), kF = svfK (get ("res"));
+            const float gF = svfG (get ("cutoff") * macro.cut, sampleRate), kF = svfK (get ("res"));
             juce::ADSR::Parameters ap;
-            ap.attack = get ("attack"); ap.decay = get ("decay"); ap.sustain = get ("sustain"); ap.release = get ("release");
+            ap.attack = get ("attack") * macro.atk; ap.decay = get ("decay") * macro.dec; ap.sustain = get ("sustain"); ap.release = get ("release") * macro.rel;
             auto* L = buf.getWritePointer (0);
             auto* R = buf.getNumChannels() > 1 ? buf.getWritePointer (1) : nullptr;
             const float* sl = s->data.getReadPointer (0);
@@ -734,10 +661,12 @@ namespace builtin
     };
 
     //==========================================================================
-    // PILLO SYNTH
+    // PILLO SYNTH (manejo estilo "ROMpler": pantalla de sonidos + modificadores + efectos + arpegiador)
     class Synth : public Base
     {
     public:
+        struct Preset { juce::String cat, name; std::map<std::string, float> values; };
+
         Synth() : Base ("pillo:synth", "Pillo Synth", true,
                         BusesProperties().withOutput ("Out", juce::AudioChannelSet::stereo(), true), layout()) {}
 
@@ -756,7 +685,10 @@ namespace builtin
             l.add (fparam ("cutoff", "Filtro", 40.0f, 18000.0f, 8000.0f, 0.2f, "Hz"));
             l.add (fparam ("res", "Resonancia", 0.0f, 1.0f, 0.2f));
             l.add (fparam ("envAmt", "Cantidad env", -1.0f, 1.0f, 0.3f));
-            l.add (fparam ("fDecay", "Env filtro", 0.02f, 3.0f, 0.4f, 0.3f, "s"));
+            l.add (fparam ("fAtk", "Env filtro atk", 0.001f, 4.0f, 0.001f, 0.1f, "s"));
+            l.add (fparam ("fDecay", "Env filtro dec", 0.02f, 3.0f, 0.4f, 0.3f, "s"));
+            l.add (fparam ("fSus", "Env filtro sus", 0.0f, 1.0f, 0.0f));
+            l.add (fparam ("fRel", "Env filtro rel", 0.01f, 5.0f, 0.3f, 0.3f, "s"));
             l.add (fparam ("key", "Seguir teclado", 0.0f, 1.0f, 0.3f));
             l.add (fparam ("attack", "Ataque", 0.001f, 5.0f, 0.005f, 0.1f, "s"));
             l.add (fparam ("decay", "Caida", 0.01f, 5.0f, 0.4f, 0.3f, "s"));
@@ -766,33 +698,73 @@ namespace builtin
             l.add (fparam ("lfoCut", "LFO filtro", 0.0f, 1.0f, 0.0f));
             l.add (fparam ("lfoPitch", "LFO vibrato", 0.0f, 1.0f, 0.0f));
             l.add (fparam ("drive", "Saturacion", 0.0f, 1.0f, 0.0f));
-            l.add (fparam ("dlyMix", "Delay mezcla", 0.0f, 1.0f, 0.0f));
+            // modificadores (0.5 = sin cambio)
+            l.add (bparam ("fmOn", "Filter Mod", true));
+            l.add (cent ("fmCut", "Mod cutoff"));  l.add (cent ("fmRes", "Mod res"));  l.add (cent ("fmEnv", "Mod env"));
+            l.add (cent ("fmAtk", "Mod f-atk"));   l.add (cent ("fmDec", "Mod f-dec")); l.add (cent ("fmSus", "Mod f-sus")); l.add (cent ("fmRel", "Mod f-rel"));
+            l.add (bparam ("amOn", "Amp Mod", true));
+            l.add (fparam ("amPan", "Pan", -1.0f, 1.0f, 0.0f));
+            l.add (fparam ("amSpike", "Spike", 0.0f, 1.0f, 0.0f));
+            l.add (cent ("amSpread", "Spread"));
+            l.add (cent ("amAtk", "Mod atk"));  l.add (cent ("amDec", "Mod dec")); l.add (cent ("amSus", "Mod sus")); l.add (cent ("amRel", "Mod rel"));
+            // filtro maestro
+            l.add (bparam ("mfOn", "Master Filter", false));
+            l.add (cparam ("mfType", "Tipo", juce::StringArray ("LP", "HP", "BP", "Notch"), 0));
+            l.add (cparam ("mfSlope", "Pendiente", juce::StringArray ("6 dB", "12 dB", "24 dB"), 1));
+            l.add (fparam ("mfCut", "MF cutoff", 40.0f, 20000.0f, 8000.0f, 0.2f, "Hz"));
+            l.add (fparam ("mfRes", "MF res", 0.0f, 1.0f, 0.2f));
+            // delay
+            l.add (bparam ("dlyOn", "Delay", true));
+            l.add (cparam ("dlyType", "Delay tipo", juce::StringArray ("Mono", "Estereo", "Cruzado", "Ping-pong"), 3));
             l.add (fparam ("dlyTime", "Delay tiempo", 40.0f, 900.0f, 320.0f, 0.3f, "ms"));
-            l.add (fparam ("dlyFb", "Delay repeticion", 0.0f, 0.9f, 0.35f));
+            l.add (fparam ("dlyFb", "Delay f-back", 0.0f, 0.9f, 0.35f));
+            l.add (fparam ("dlyLo", "Delay lo-cut", 20.0f, 2000.0f, 20.0f, 0.1f, "Hz"));
+            l.add (fparam ("dlyHi", "Delay hi-cut", 500.0f, 20000.0f, 12000.0f, 0.3f, "Hz"));
+            l.add (fparam ("dlyMix", "Delay mezcla", 0.0f, 1.0f, 0.0f));
+            l.add (fparam ("dlyMod", "Delay mod", 0.0f, 1.0f, 0.0f));
+            // reverb
+            l.add (bparam ("rvbOn", "Reverb", true));
+            l.add (cparam ("rvbType", "Reverb tipo", juce::StringArray ("Room", "Hall", "Arena"), 1));
+            l.add (fparam ("rvbPre", "Pre-delay", 0.0f, 200.0f, 0.0f, 0.3f, "ms"));
+            l.add (fparam ("rvbDec", "Reverb decay", 0.0f, 1.0f, 0.5f));
+            l.add (fparam ("rvbLo", "Reverb lo-cut", 20.0f, 1000.0f, 20.0f, 0.1f, "Hz"));
+            l.add (fparam ("rvbHi", "Reverb hi-cut", 1000.0f, 20000.0f, 12000.0f, 0.3f, "Hz"));
             l.add (fparam ("rvbMix", "Reverb mezcla", 0.0f, 1.0f, 0.15f));
-            l.add (fparam ("rvbSize", "Reverb tamano", 0.0f, 1.0f, 0.5f));
+            // arpegiador
+            l.add (bparam ("arpOn", "Arp", false));
+            l.add (cparam ("arpRate", "Arp velocidad", juce::StringArray ("1/4", "1/8", "1/16", "1/32"), 2));
+            l.add (cparam ("arpMode", "Arp modo", juce::StringArray ("Arriba", "Abajo", "Sube-baja", "Azar"), 0));
+            l.add (iparam ("arpOct", "Arp octavas", 1, 3, 1));
+            l.add (fparam ("arpGate", "Arp gate", 0.1f, 1.0f, 0.6f));
             l.add (fparam ("vol", "Volumen", -24.0f, 6.0f, -6.0f, 0.5f, "dB"));
             return l;
         }
 
         int presetCount() const override { return (int) presets().size(); }
         juce::String presetName (int i) const override { return presets()[(size_t) i].name; }
+        juce::String presetCat (int i) const { return presets()[(size_t) i].cat; }
         void applyPreset (int i) override
         {
-            // primero valores por defecto, luego los del preset
             for (auto* p : getParameters())
                 if (auto* rp = dynamic_cast<juce::RangedAudioParameter*> (p)) rp->setValueNotifyingHost (rp->getDefaultValue());
             for (auto& kv : presets()[(size_t) i].values) setParam (kv.first.c_str(), kv.second);
         }
+        juce::AudioProcessorEditor* createEditor() override;
 
         void prepareToPlay (double sr, int) override
         {
             sampleRate = sr;
             for (auto& v : voices) v.active = false;
-            dly[0].assign ((size_t) (sr * 1.0) + 8, 0.0f); dly[1] = dly[0]; dw = 0;
+            delay.prepare (sr, 3.0);
             reverb.setSampleRate (sr);
             reverb.reset();
+            const int ps = (int) (sr * 0.25) + 8;
+            for (int c = 0; c < 2; ++c) { rvPre[c].assign ((size_t) ps, 0.0f); rvHp[c] = 0.0f; }
+            rvW = 0;
+            for (auto& st : mf) for (auto& s : st) s.reset();
+            mfOne[0] = mfOne[1] = 0.0f;
             lfoPh = 0.0;
+            held.clear(); sounding = -1; arpCounter = 0.0; arpIdx = 0;
         }
 
         void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer& midi) override
@@ -800,8 +772,14 @@ namespace builtin
             juce::ScopedNoDenormals nd;
             buf.clear();
             const int n = buf.getNumSamples();
-            if (n == 0 || dly[0].empty()) { midi.clear(); return; }
+            if (n == 0 || delay.size == 0) { midi.clear(); return; }
             P p = readParams();
+            if (p.arpOn) runArp (midi, n, p);
+            else
+            {
+                if (sounding >= 0) { midi.addEvent (juce::MidiMessage::noteOff (1, sounding), 0); sounding = -1; }
+                held.clear();
+            }
             auto* L = buf.getWritePointer (0);
             auto* R = buf.getNumChannels() > 1 ? buf.getWritePointer (1) : L;
 
@@ -826,48 +804,74 @@ namespace builtin
                 render (juce::jlimit (0, n, meta.samplePosition));
                 const auto m = meta.getMessage();
                 if (m.isNoteOn()) noteOn (m.getNoteNumber(), m.getFloatVelocity(), p);
-                else if (m.isNoteOff()) { for (auto& v : voices) if (v.active && v.note == m.getNoteNumber()) { v.amp.noteOff(); v.gate = false; } }
+                else if (m.isNoteOff()) { for (auto& v : voices) if (v.active && v.note == m.getNoteNumber() && v.gate) { v.amp.noteOff(); v.fenv.noteOff(); v.gate = false; } }
                 else if (m.isAllNotesOff() || m.isAllSoundOff()) for (auto& v : voices) v.active = false;
             }
             render (n);
+            if (macro.noFx) { applyPanVol (L, R, n, p); return; }
 
-            // efectos: delay y reverb, volumen
-            const int dsize = (int) dly[0].size();
-            const int dtime = juce::jlimit (1, dsize - 2, (int) (p.dlyTime * 0.001 * sampleRate));
-            juce::Reverb::Parameters rp;
-            rp.roomSize = 0.3f + 0.65f * p.rvbSize; rp.damping = 0.45f; rp.wetLevel = p.rvbMix * 0.5f; rp.dryLevel = 1.0f - p.rvbMix * 0.3f;
-            rp.width = 1.0f;
-            reverb.setParameters (rp);
-            for (int i = 0; i < n; ++i)
+            // filtro maestro
+            if (p.mfOn) masterFilter (L, R, n, p);
+            // saturacion
+            if (p.drive > 0.001f)
+                for (int i = 0; i < n; ++i)
+                {
+                    L[i] = std::tanh (L[i] * (1.0f + p.drive * 4.0f)) / (1.0f + p.drive * 0.9f);
+                    R[i] = std::tanh (R[i] * (1.0f + p.drive * 4.0f)) / (1.0f + p.drive * 0.9f);
+                }
+            // delay
+            if (p.dlyOn && p.dlyMix > 0.001f)
             {
-                float l = L[i], r = R[i];
-                if (p.drive > 0.001f)
+                const float lpA = 1.0f - std::exp (-2.0f * (float) kPi * p.dlyHi / (float) sampleRate);
+                const float hpA = 1.0f - std::exp (-2.0f * (float) kPi * p.dlyLo / (float) sampleRate);
+                const float time = (float) (p.dlyTime * 0.001 * sampleRate);
+                const float md = p.dlyMod * 0.004f * (float) sampleRate;
+                const double mi = 0.7 / sampleRate;
+                for (int i = 0; i < n; ++i)
                 {
-                    l = std::tanh (l * (1.0f + p.drive * 4.0f)) / (1.0f + p.drive * 0.9f);
-                    r = std::tanh (r * (1.0f + p.drive * 4.0f)) / (1.0f + p.drive * 0.9f);
+                    float wl, wr;
+                    delay.tick (L[i], R[i], time, p.dlyFb, p.dlyType, lpA, hpA, md, mi, wl, wr);
+                    L[i] += wl * p.dlyMix; R[i] += wr * p.dlyMix;
                 }
-                if (p.dlyMix > 0.001f)
-                {
-                    const int rd = (dw - dtime + dsize) % dsize;
-                    const float dl = dly[0][(size_t) rd], dr = dly[1][(size_t) rd];
-                    dly[0][(size_t) dw] = l + dr * p.dlyFb;           // repeticion cruzada (ping-pong)
-                    dly[1][(size_t) dw] = r + dl * p.dlyFb;
-                    l += dl * p.dlyMix; r += dr * p.dlyMix;
-                }
-                else { dly[0][(size_t) dw] = 0.0f; dly[1][(size_t) dw] = 0.0f; }
-                dw = (dw + 1) % dsize;
-                L[i] = l; R[i] = r;
             }
-            if (p.rvbMix > 0.001f && buf.getNumChannels() > 1) reverb.processStereo (L, R, n);
-            const float g = juce::Decibels::decibelsToGain (p.vol);
-            buf.applyGain (g);
+            // reverb
+            if (p.rvbOn && p.rvbMix > 0.001f && buf.getNumChannels() > 1)
+            {
+                if ((int) rvL.size() < n) { rvL.resize ((size_t) n); rvR.resize ((size_t) n); }
+                const int ps = (int) rvPre[0].size();
+                const int pd = juce::jlimit (0, ps - 2, (int) (p.rvbPre * 0.001 * sampleRate));
+                for (int i = 0; i < n; ++i)
+                {
+                    rvPre[0][(size_t) rvW] = L[i]; rvPre[1][(size_t) rvW] = R[i];
+                    const int rd = (rvW - pd + ps) % ps;
+                    rvL[(size_t) i] = rvPre[0][(size_t) rd]; rvR[(size_t) i] = rvPre[1][(size_t) rd];
+                    rvW = (rvW + 1) % ps;
+                }
+                static const float base[3] = { 0.40f, 0.68f, 0.88f };
+                juce::Reverb::Parameters rp;
+                rp.roomSize = juce::jlimit (0.0f, 0.98f, base[p.rvbType] * 0.6f + p.rvbDec * 0.4f);
+                rp.damping = juce::jlimit (0.0f, 1.0f, 1.0f - (p.rvbHi - 1000.0f) / 19000.0f);
+                rp.wetLevel = 0.33f; rp.dryLevel = 0.0f; rp.width = 1.0f; rp.freezeMode = 0.0f;
+                reverb.setParameters (rp);
+                reverb.processStereo (rvL.data(), rvR.data(), n);
+                const float hpA = 1.0f - std::exp (-2.0f * (float) kPi * p.rvbLo / (float) sampleRate);
+                for (int i = 0; i < n; ++i)
+                {
+                    rvHp[0] += hpA * (rvL[(size_t) i] - rvHp[0]); rvHp[1] += hpA * (rvR[(size_t) i] - rvHp[1]);
+                    L[i] += (rvL[(size_t) i] - rvHp[0]) * p.rvbMix * 1.6f;
+                    R[i] += (rvR[(size_t) i] - rvHp[1]) * p.rvbMix * 1.6f;
+                }
+            }
+            applyPanVol (L, R, n, p);
         }
 
     private:
         struct P
         {
-            int waveA, waveB, semiB, unison;
-            float mixB, detB, sub, uniDet, cutoff, res, envAmt, fDecay, key, lfoCut, lfoPitch, drive, dlyMix, dlyFb, rvbMix, rvbSize, vol;
+            int waveA, waveB, semiB, unison, mfType, mfSlope, dlyType, rvbType, arpRate, arpMode, arpOct;
+            bool mfOn, dlyOn, rvbOn, arpOn;
+            float mixB, detB, sub, uniDet, cutoff, res, envAmt, fAtk, fDecay, fSus, fRel, key, lfoCut, lfoPitch, drive;
+            float spike, spread, pan, mfCut, mfRes, dlyFb, dlyLo, dlyHi, dlyMix, dlyMod, rvbPre, rvbDec, rvbLo, rvbHi, rvbMix, arpGate, vol;
             double lfoRate, dlyTime;
             juce::ADSR::Parameters amp;
         };
@@ -875,31 +879,104 @@ namespace builtin
         {
             bool active = false, gate = false;
             int note = 0;
-            float vel = 1.0f, freq = 440.0f, fenv = 1.0f, fenvCoef = 0.999f;
+            float vel = 1.0f, freq = 440.0f;
             double phA[5] {}, phB[5] {}, phSub = 0.0;
-            juce::ADSR amp;
+            long long age = 0;
+            juce::ADSR amp, fenv;
             Svf f[2];
         };
-        struct Preset { juce::String name; std::map<std::string, float> values; };
+        struct Held { int note; float vel; };
 
         Voice voices[8];
         int nextVoice = 0;
         double sampleRate = 44100.0, lfoPh = 0.0;
-        std::vector<float> dly[2];
-        int dw = 0;
+        StereoDelay delay;
         juce::Reverb reverb;
+        std::vector<float> rvL, rvR, rvPre[2];
+        int rvW = 0;
+        float rvHp[2] {};
+        Svf2 mf[2][2];
+        float mfOne[2] {};
+        // arpegiador
+        std::vector<Held> held;
+        int sounding = -1, arpIdx = 0;
+        double arpCounter = 0.0, arpGateLeft = 0.0;
+        juce::Random rnd;
+
+        static float sc4 (float x) { return std::pow (4.0f, (x - 0.5f) * 2.0f); }
 
         P readParams() const
         {
             P p;
             p.waveA = (int) get ("waveA"); p.waveB = (int) get ("waveB"); p.semiB = (int) get ("semiB"); p.unison = (int) get ("unison");
             p.mixB = get ("mixB"); p.detB = get ("detB"); p.sub = get ("sub"); p.uniDet = get ("uniDet");
-            p.cutoff = get ("cutoff"); p.res = get ("res"); p.envAmt = get ("envAmt"); p.fDecay = get ("fDecay"); p.key = get ("key");
+            p.cutoff = get ("cutoff"); p.res = get ("res"); p.envAmt = get ("envAmt");
+            p.fAtk = get ("fAtk"); p.fDecay = get ("fDecay"); p.fSus = get ("fSus"); p.fRel = get ("fRel"); p.key = get ("key");
             p.lfoCut = get ("lfoCut"); p.lfoPitch = get ("lfoPitch"); p.drive = get ("drive");
-            p.dlyMix = get ("dlyMix"); p.dlyFb = get ("dlyFb"); p.rvbMix = get ("rvbMix"); p.rvbSize = get ("rvbSize");
-            p.vol = get ("vol"); p.lfoRate = get ("lfoRate"); p.dlyTime = get ("dlyTime");
+            p.lfoRate = get ("lfoRate");
             p.amp.attack = get ("attack"); p.amp.decay = get ("decay"); p.amp.sustain = get ("sustain"); p.amp.release = get ("release");
+            if (get ("fmOn") > 0.5f)
+            {
+                p.cutoff *= std::pow (2.0f, (get ("fmCut") - 0.5f) * 6.0f);
+                p.res = juce::jlimit (0.0f, 1.0f, p.res + (get ("fmRes") - 0.5f));
+                p.envAmt = juce::jlimit (-1.0f, 1.0f, p.envAmt + (get ("fmEnv") - 0.5f) * 2.0f);
+                p.fAtk *= sc4 (get ("fmAtk")); p.fDecay *= sc4 (get ("fmDec"));
+                p.fSus = juce::jlimit (0.0f, 1.0f, p.fSus + (get ("fmSus") - 0.5f)); p.fRel *= sc4 (get ("fmRel"));
+            }
+            p.spike = 0.0f; p.spread = 1.0f; p.pan = 0.0f;
+            if (get ("amOn") > 0.5f)
+            {
+                p.amp.attack *= sc4 (get ("amAtk")); p.amp.decay *= sc4 (get ("amDec"));
+                p.amp.sustain = juce::jlimit (0.0f, 1.0f, p.amp.sustain + (get ("amSus") - 0.5f)); p.amp.release *= sc4 (get ("amRel"));
+                p.spike = get ("amSpike"); p.spread = get ("amSpread") * 2.0f; p.pan = get ("amPan");
+            }
+            p.amp.attack *= macro.atk; p.amp.decay *= macro.dec; p.amp.release *= macro.rel; p.cutoff *= macro.cut;
+            p.cutoff = juce::jlimit (30.0f, 19000.0f, p.cutoff);
+            p.fAtk = juce::jmax (0.001f, p.fAtk); p.fDecay = juce::jmax (0.01f, p.fDecay); p.fRel = juce::jmax (0.01f, p.fRel);
+            p.mfOn = get ("mfOn") > 0.5f; p.mfType = (int) get ("mfType"); p.mfSlope = (int) get ("mfSlope");
+            p.mfCut = get ("mfCut"); p.mfRes = get ("mfRes");
+            p.dlyOn = get ("dlyOn") > 0.5f; p.dlyType = (int) get ("dlyType"); p.dlyTime = get ("dlyTime"); p.dlyFb = get ("dlyFb");
+            p.dlyLo = get ("dlyLo"); p.dlyHi = get ("dlyHi"); p.dlyMix = get ("dlyMix"); p.dlyMod = get ("dlyMod");
+            p.rvbOn = get ("rvbOn") > 0.5f; p.rvbType = juce::jlimit (0, 2, (int) get ("rvbType")); p.rvbPre = get ("rvbPre"); p.rvbDec = get ("rvbDec");
+            p.rvbLo = get ("rvbLo"); p.rvbHi = get ("rvbHi"); p.rvbMix = get ("rvbMix");
+            p.arpOn = get ("arpOn") > 0.5f; p.arpRate = (int) get ("arpRate"); p.arpMode = (int) get ("arpMode"); p.arpOct = (int) get ("arpOct");
+            p.arpGate = get ("arpGate");
+            p.vol = get ("vol");
             return p;
+        }
+
+        void applyPanVol (float* L, float* R, int n, const P& p)
+        {
+            const float ang = (p.pan + 1.0f) * (float) kPi * 0.25f;
+            const float g = juce::Decibels::decibelsToGain (p.vol);
+            const float gl = std::cos (ang) * 1.41421356f * g, gr = std::sin (ang) * 1.41421356f * g;
+            for (int i = 0; i < n; ++i) { L[i] *= gl; R[i] *= gr; }
+        }
+
+        void masterFilter (float* L, float* R, int n, const P& p)
+        {
+            const float g = svfG (p.mfCut, sampleRate), k = svfK (p.mfRes);
+            const float oneA = 1.0f - std::exp (-2.0f * (float) kPi * p.mfCut / (float) sampleRate);
+            float* ch[2] = { L, R };
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < n; ++i)
+                {
+                    float x = ch[c][i];
+                    if (p.mfSlope == 0 && p.mfType < 2)
+                    {
+                        mfOne[c] += oneA * (x - mfOne[c]);
+                        ch[c][i] = p.mfType == 0 ? mfOne[c] : x - mfOne[c];
+                        continue;
+                    }
+                    const int stages = p.mfSlope == 2 ? 2 : 1;
+                    for (int s = 0; s < stages; ++s)
+                    {
+                        float lp, bp, hp;
+                        mf[c][s].process (x, g, k, lp, bp, hp);
+                        x = p.mfType == 0 ? lp : (p.mfType == 1 ? hp : (p.mfType == 2 ? bp * k : lp + hp));
+                    }
+                    ch[c][i] = x;
+                }
         }
 
         void noteOn (int note, float vel, const P& p)
@@ -907,15 +984,14 @@ namespace builtin
             Voice* v = nullptr;
             for (auto& c : voices) if (! c.active) { v = &c; break; }
             if (v == nullptr) { v = &voices[nextVoice]; nextVoice = (nextVoice + 1) % 8; }
-            v->active = true; v->gate = true; v->note = note; v->vel = 0.35f + 0.65f * vel;
+            v->active = true; v->gate = true; v->note = note; v->vel = 0.35f + 0.65f * vel; v->age = 0;
             v->freq = midiToHz ((float) note);
-            v->fenv = 1.0f;
-            v->fenvCoef = std::exp (-1.0f / (juce::jmax (0.005f, p.fDecay) * (float) sampleRate));
             for (int u = 0; u < 5; ++u) { v->phA[u] = rnd.nextDouble(); v->phB[u] = rnd.nextDouble(); }
             v->phSub = 0.0;
-            v->amp.setSampleRate (sampleRate);
-            v->amp.setParameters (p.amp);
-            v->amp.noteOn();
+            v->amp.setSampleRate (sampleRate); v->amp.setParameters (p.amp); v->amp.noteOn();
+            v->fenv.setSampleRate (sampleRate);
+            v->fenv.setParameters ({ p.fAtk, p.fDecay, p.fSus, p.fRel });
+            v->fenv.noteOn();
             v->f[0].reset(); v->f[1].reset();
         }
 
@@ -942,11 +1018,12 @@ namespace builtin
             const float norm = 1.0f / std::sqrt ((float) nu);
             const double vib = std::pow (2.0, (double) (lfo * p.lfoPitch * 0.5f) / 12.0);
             const double fA = v.freq * vib, fB = v.freq * std::pow (2.0, (p.semiB + p.detB / 100.0) / 12.0) * vib;
-            // filtro (control cada 16 muestras)
-            const float fe = v.fenv;
+            float fe = 0.0f;
+            for (int k = 0; k < count; ++k) fe = v.fenv.getNextSample();
             double fc = p.cutoff * std::pow (2.0, (double) (p.envAmt * fe * 5.0f + lfo * p.lfoCut * 2.0f)
                                                     + (double) p.key * std::log2 ((double) v.freq / 261.63));
             const float g = svfG (fc, sampleRate), k = svfK (p.res);
+            const float spike = 1.0f + p.spike * 2.5f * std::exp (-(float) v.age / (0.03f * (float) sampleRate));
             for (int s = 0; s < count; ++s)
             {
                 float l = 0.0f, r = 0.0f;
@@ -958,56 +1035,379 @@ namespace builtin
                     v.phA[u] += dA; if (v.phA[u] >= 1.0) v.phA[u] -= 1.0;
                     v.phB[u] += dB; if (v.phB[u] >= 1.0) v.phB[u] -= 1.0;
                     const float o = osc (p.waveA, v.phA[u], dA) * (1.0f - p.mixB * 0.5f) + osc (p.waveB, v.phB[u], dB) * p.mixB * 0.7f;
-                    const float panL = 0.5f - 0.35f * spread, panR = 0.5f + 0.35f * spread;
+                    const float w = 0.35f * p.spread;
+                    const float panL = 0.5f - w * spread, panR = 0.5f + w * spread;
                     l += o * panL * 1.4f; r += o * panR * 1.4f;
                 }
                 v.phSub += fA / sampleRate * 0.5; if (v.phSub >= 1.0) v.phSub -= 1.0;
                 const float sb = (float) std::sin (2.0 * kPi * v.phSub) * p.sub;
                 l = (l * norm + sb) * 0.5f; r = (r * norm + sb) * 0.5f;
                 l = v.f[0].process (l, g, k); r = v.f[1].process (r, g, k);
-                const float e = v.amp.getNextSample() * v.vel;
+                const float e = v.amp.getNextSample() * v.vel * spike;
                 L[s] += l * e; R[s] += r * e;
-                v.fenv *= v.fenvCoef;
             }
+            v.age += count;
             if (! v.amp.isActive()) v.active = false;
         }
 
-        juce::Random rnd;
+        void runArp (juce::MidiBuffer& midi, int n, const P& p)
+        {
+            struct Ev { int pos; juce::MidiMessage m; };
+            std::vector<Ev> ev;
+            for (const auto meta : midi) ev.push_back ({ meta.samplePosition, meta.getMessage() });
+            juce::MidiBuffer out;
+            static const double beats[4] = { 1.0, 0.5, 0.25, 0.125 };
+            const double bpm = juce::jlimit (30.0, 300.0, hostBpm().load());
+            const double stepLen = juce::jmax (64.0, beats[juce::jlimit (0, 3, p.arpRate)] * 60.0 / bpm * sampleRate);
+            size_t e = 0;
+            for (int i = 0; i < n; ++i)
+            {
+                while (e < ev.size() && ev[e].pos <= i)
+                {
+                    const auto& m = ev[e++].m;
+                    if (m.isNoteOn()) held.push_back ({ m.getNoteNumber(), m.getFloatVelocity() });
+                    else if (m.isNoteOff())
+                        held.erase (std::remove_if (held.begin(), held.end(), [&] (const Held& h) { return h.note == m.getNoteNumber(); }), held.end());
+                    else if (m.isAllNotesOff() || m.isAllSoundOff()) held.clear();
+                }
+                if (held.empty())
+                {
+                    if (sounding >= 0) { out.addEvent (juce::MidiMessage::noteOff (1, sounding), i); sounding = -1; }
+                    arpCounter = 0.0; arpIdx = 0;
+                    continue;
+                }
+                if (sounding >= 0 && arpGateLeft <= 0.0) { out.addEvent (juce::MidiMessage::noteOff (1, sounding), i); sounding = -1; }
+                if (arpCounter <= 0.0)
+                {
+                    if (sounding >= 0) { out.addEvent (juce::MidiMessage::noteOff (1, sounding), i); sounding = -1; }
+                    std::vector<int> seq;
+                    std::vector<int> notes;
+                    for (auto& h : held) notes.push_back (h.note);
+                    std::sort (notes.begin(), notes.end());
+                    for (int o = 0; o < juce::jlimit (1, 3, p.arpOct); ++o)
+                        for (int nt : notes) if (nt + 12 * o <= 127) seq.push_back (nt + 12 * o);
+                    const int m = (int) seq.size();
+                    int idx = 0;
+                    if (p.arpMode == 0) idx = arpIdx++ % m;
+                    else if (p.arpMode == 1) idx = m - 1 - (arpIdx++ % m);
+                    else if (p.arpMode == 2) { const int cyc = juce::jmax (1, 2 * m - 2); const int k = arpIdx++ % cyc; idx = k < m ? k : cyc - k; }
+                    else idx = rnd.nextInt (m);
+                    sounding = seq[(size_t) juce::jlimit (0, m - 1, idx)];
+                    out.addEvent (juce::MidiMessage::noteOn (1, sounding, held.back().vel), i);
+                    arpGateLeft = p.arpGate * stepLen;
+                    arpCounter += stepLen;
+                }
+                arpCounter -= 1.0; arpGateLeft -= 1.0;
+            }
+            midi.swapWith (out);
+        }
 
         static const std::vector<Preset>& presets()
         {
             static const std::vector<Preset> list = []
             {
-                std::vector<Preset> p;
-                auto add = [&p] (const char* n, std::map<std::string, float> v) { p.push_back ({ juce::String::fromUTF8 (n), std::move (v) }); };
-                add ("Init", {});
-                add ("Bajo 808 Sub", { { "waveA", 0 }, { "mixB", 0 }, { "sub", 0.5f }, { "cutoff", 1400 }, { "res", 0.1f }, { "envAmt", 0 },
-                                       { "attack", 0.002f }, { "decay", 1.6f }, { "sustain", 0.5f }, { "release", 0.25f }, { "drive", 0.35f }, { "rvbMix", 0 }, { "vol", -4 } });
-                add ("Lead Sierra", { { "waveA", 2 }, { "waveB", 2 }, { "mixB", 0.6f }, { "detB", 12 }, { "unison", 3 }, { "uniDet", 16 }, { "cutoff", 5200 },
-                                      { "res", 0.3f }, { "envAmt", 0.35f }, { "fDecay", 0.5f }, { "sustain", 0.85f }, { "release", 0.25f }, { "dlyMix", 0.25f }, { "rvbMix", 0.2f } });
-                add ("Pad Calido", { { "waveA", 2 }, { "waveB", 1 }, { "mixB", 0.5f }, { "unison", 4 }, { "uniDet", 18 }, { "cutoff", 1900 }, { "res", 0.15f },
-                                     { "envAmt", 0.2f }, { "fDecay", 1.5f }, { "attack", 0.9f }, { "decay", 1.0f }, { "sustain", 0.9f }, { "release", 1.6f },
-                                     { "lfoCut", 0.12f }, { "lfoRate", 0.4f }, { "rvbMix", 0.35f }, { "rvbSize", 0.7f } });
-                add ("Pluck Dulce", { { "waveA", 3 }, { "waveB", 0 }, { "mixB", 0.4f }, { "semiB", 12 }, { "cutoff", 1500 }, { "res", 0.2f }, { "envAmt", 0.7f },
-                                      { "fDecay", 0.22f }, { "attack", 0.001f }, { "decay", 0.5f }, { "sustain", 0.0f }, { "release", 0.3f }, { "dlyMix", 0.3f }, { "rvbMix", 0.25f } });
-                add ("Teclas Electricas", { { "waveA", 0 }, { "waveB", 1 }, { "mixB", 0.35f }, { "semiB", 12 }, { "cutoff", 4500 }, { "envAmt", 0.25f },
-                                            { "fDecay", 0.35f }, { "decay", 1.2f }, { "sustain", 0.3f }, { "release", 0.4f }, { "lfoPitch", 0.05f }, { "rvbMix", 0.2f } });
-                add ("Cuerdas Anchas", { { "waveA", 2 }, { "waveB", 2 }, { "mixB", 0.5f }, { "detB", 10 }, { "unison", 5 }, { "uniDet", 22 }, { "cutoff", 3500 },
-                                         { "attack", 0.5f }, { "decay", 0.8f }, { "sustain", 0.9f }, { "release", 1.0f }, { "rvbMix", 0.3f }, { "rvbSize", 0.65f } });
-                add ("Arpegio Cristal", { { "waveA", 1 }, { "waveB", 0 }, { "mixB", 0.5f }, { "semiB", 12 }, { "cutoff", 7000 }, { "envAmt", 0.4f }, { "fDecay", 0.2f },
-                                          { "decay", 0.35f }, { "sustain", 0.0f }, { "release", 0.4f }, { "dlyMix", 0.4f }, { "dlyTime", 375 }, { "dlyFb", 0.5f },
-                                          { "rvbMix", 0.35f }, { "rvbSize", 0.7f } });
-                add ("Bajo Reese", { { "waveA", 2 }, { "waveB", 2 }, { "mixB", 0.8f }, { "detB", 22 }, { "unison", 2 }, { "uniDet", 14 }, { "cutoff", 700 },
-                                     { "res", 0.3f }, { "envAmt", 0.1f }, { "lfoCut", 0.3f }, { "lfoRate", 0.5f }, { "sub", 0.3f }, { "drive", 0.3f }, { "rvbMix", 0 } });
-                add ("Coro Etereo", { { "waveA", 0 }, { "waveB", 1 }, { "mixB", 0.5f }, { "semiB", 12 }, { "unison", 3 }, { "uniDet", 12 }, { "cutoff", 5000 },
-                                      { "attack", 1.2f }, { "decay", 1.0f }, { "sustain", 0.9f }, { "release", 2.5f }, { "lfoPitch", 0.1f }, { "lfoRate", 5 },
-                                      { "rvbMix", 0.6f }, { "rvbSize", 0.85f } });
-                return p;
+                static const char* data =
+"Bajos|Sub 808|waveA=0;mixB=0;sub=0.5;cutoff=1400;res=0.1;envAmt=0;attack=0.002;decay=1.6;sustain=0.5;release=0.25;drive=0.35;rvbMix=0;vol=-4\n"
+"Bajos|Reese|waveA=2;waveB=2;mixB=0.8;detB=22;unison=2;uniDet=14;cutoff=700;res=0.3;envAmt=0.1;lfoCut=0.3;lfoRate=0.5;sub=0.3;drive=0.3;rvbMix=0\n"
+"Bajos|Sierra Sucio|waveA=2;waveB=3;mixB=0.4;semiB=-12;cutoff=900;res=0.35;envAmt=0.5;fDecay=0.2;decay=0.4;sustain=0.7;release=0.15;drive=0.45;rvbMix=0\n"
+"Bajos|Funk Cuadrado|waveA=3;mixB=0;cutoff=800;res=0.3;envAmt=0.6;fDecay=0.15;decay=0.3;sustain=0.6;release=0.1;sub=0.2;rvbMix=0\n"
+"Bajos|Acid|waveA=2;mixB=0;cutoff=450;res=0.75;envAmt=0.85;fDecay=0.25;decay=0.3;sustain=0.4;release=0.08;drive=0.3;rvbMix=0\n"
+"Bajos|Seno Pulso|waveA=0;waveB=1;mixB=0.25;sub=0.3;cutoff=2500;envAmt=0;decay=0.5;sustain=0.7;release=0.2;rvbMix=0\n"
+"Leads|Sierra|waveA=2;waveB=2;mixB=0.6;detB=12;unison=3;uniDet=16;cutoff=5200;res=0.3;envAmt=0.35;fDecay=0.5;sustain=0.85;release=0.25;dlyMix=0.25;rvbMix=0.2\n"
+"Leads|Supersaw|waveA=2;waveB=2;mixB=0.7;detB=18;unison=5;uniDet=26;cutoff=8000;res=0.15;envAmt=0.2;fDecay=0.6;sustain=0.9;release=0.3;dlyMix=0.2;rvbMix=0.25\n"
+"Leads|Cuadrada 90s|waveA=3;waveB=3;mixB=0.5;detB=10;semiB=7;cutoff=4200;res=0.25;envAmt=0.4;fDecay=0.3;sustain=0.8;release=0.2;lfoPitch=0.05;dlyMix=0.15\n"
+"Leads|Triangulo Dulce|waveA=1;waveB=0;mixB=0.4;semiB=12;cutoff=6000;attack=0.02;sustain=0.9;release=0.4;lfoPitch=0.12;lfoRate=5;rvbMix=0.3\n"
+"Leads|Hardstyle|waveA=2;waveB=2;mixB=0.8;detB=25;unison=5;uniDet=30;cutoff=9000;res=0.2;drive=0.55;envAmt=0.1;sustain=0.9;release=0.15;rvbMix=0.15\n"
+"Leads|Electro|waveA=3;waveB=2;mixB=0.5;detB=6;cutoff=2200;res=0.5;envAmt=0.65;fDecay=0.25;decay=0.35;sustain=0.5;release=0.2;drive=0.2\n"
+"Leads|Vibrato Suave|waveA=2;waveB=1;mixB=0.4;cutoff=3800;attack=0.08;sustain=0.9;release=0.35;lfoPitch=0.25;lfoRate=5.5;rvbMix=0.3;dlyMix=0.2\n"
+"Leads|Trance Pluck|waveA=2;waveB=2;mixB=0.6;detB=14;unison=3;cutoff=3000;res=0.35;envAmt=0.7;fDecay=0.18;decay=0.25;sustain=0.15;release=0.2;dlyMix=0.3;dlyTime=375;rvbMix=0.3\n"
+"Pads|Calido|waveA=2;waveB=1;mixB=0.5;unison=4;uniDet=18;cutoff=1900;res=0.15;envAmt=0.2;fDecay=1.5;attack=0.9;decay=1;sustain=0.9;release=1.6;lfoCut=0.12;lfoRate=0.4;rvbMix=0.35;rvbDec=0.7\n"
+"Pads|Cristal|waveA=0;waveB=1;mixB=0.5;semiB=12;unison=3;uniDet=12;cutoff=6000;attack=0.7;decay=1;sustain=0.9;release=2;lfoPitch=0.05;lfoRate=4;rvbMix=0.45;rvbDec=0.8\n"
+"Pads|Oscuro|waveA=2;waveB=2;mixB=0.5;detB=9;unison=3;uniDet=20;cutoff=800;res=0.2;attack=1.2;decay=1;sustain=0.9;release=2.2;lfoCut=0.2;lfoRate=0.2;rvbMix=0.5;rvbDec=0.85\n"
+"Pads|Coro Etereo|waveA=0;waveB=1;mixB=0.5;semiB=12;unison=3;uniDet=12;cutoff=5000;attack=1.2;decay=1;sustain=0.9;release=2.5;lfoPitch=0.1;lfoRate=5;rvbMix=0.6;rvbDec=0.85\n"
+"Pads|Movimiento|waveA=2;waveB=3;mixB=0.4;unison=2;uniDet=14;cutoff=1500;res=0.3;attack=0.6;sustain=0.9;release=1.4;lfoCut=0.45;lfoRate=0.3;rvbMix=0.4\n"
+"Pads|Vidrio|waveA=0;waveB=0;mixB=0.6;semiB=19;detB=6;unison=2;uniDet=8;cutoff=7000;attack=0.4;decay=1.2;sustain=0.8;release=2;rvbMix=0.5;rvbDec=0.8;dlyMix=0.2\n"
+"Pads|Aire|waveA=1;waveB=2;mixB=0.3;unison=3;uniDet=16;cutoff=3000;res=0.3;attack=1.5;sustain=0.9;release=3;lfoCut=0.2;lfoRate=0.25;rvbMix=0.5\n"
+"Cuerdas|Anchas|waveA=2;waveB=2;mixB=0.5;detB=10;unison=5;uniDet=22;cutoff=3500;attack=0.5;decay=0.8;sustain=0.9;release=1;rvbMix=0.3;rvbDec=0.65\n"
+"Cuerdas|Lentas|waveA=2;waveB=1;mixB=0.4;unison=4;uniDet=15;cutoff=2600;attack=1.1;decay=1;sustain=0.9;release=1.8;lfoPitch=0.08;lfoRate=5;rvbMix=0.4\n"
+"Cuerdas|Staccato|waveA=2;waveB=2;mixB=0.5;unison=4;uniDet=14;cutoff=3800;res=0.1;attack=0.01;decay=0.25;sustain=0;release=0.2;rvbMix=0.3\n"
+"Plucks|Dulce|waveA=3;waveB=0;mixB=0.4;semiB=12;cutoff=1500;res=0.2;envAmt=0.7;fDecay=0.22;attack=0.001;decay=0.5;sustain=0;release=0.3;dlyMix=0.3;rvbMix=0.25\n"
+"Plucks|Marimba|waveA=0;waveB=1;mixB=0.3;semiB=12;cutoff=3000;envAmt=0.3;fDecay=0.2;attack=0.001;decay=0.35;sustain=0;release=0.25;rvbMix=0.2\n"
+"Plucks|Kalimba|waveA=0;waveB=0;mixB=0.5;semiB=19;cutoff=6000;attack=0.001;decay=0.5;sustain=0;release=0.5;rvbMix=0.3;dlyMix=0.15\n"
+"Plucks|Guitarra Sint|waveA=2;waveB=3;mixB=0.3;cutoff=2000;res=0.2;envAmt=0.6;fDecay=0.3;attack=0.001;decay=0.6;sustain=0;release=0.3;rvbMix=0.2\n"
+"Plucks|Pizzicato|waveA=2;mixB=0;cutoff=1800;envAmt=0.5;fDecay=0.12;attack=0.001;decay=0.18;sustain=0;release=0.15;rvbMix=0.2\n"
+"Plucks|Campana|waveA=0;waveB=0;mixB=0.6;semiB=19;detB=4;cutoff=9000;attack=0.001;decay=1.6;sustain=0;release=1.6;rvbMix=0.4;rvbDec=0.7\n"
+"Teclas|Electricas|waveA=0;waveB=1;mixB=0.35;semiB=12;cutoff=4500;envAmt=0.25;fDecay=0.35;decay=1.2;sustain=0.3;release=0.4;lfoPitch=0.05;rvbMix=0.2\n"
+"Teclas|Organo|waveA=0;waveB=0;mixB=0.7;semiB=12;sub=0.4;cutoff=9000;attack=0.005;decay=0.05;sustain=1;release=0.08;lfoPitch=0.05;lfoRate=6;rvbMix=0.15\n"
+"Teclas|Piano Sint|waveA=1;waveB=0;mixB=0.5;semiB=12;cutoff=3500;envAmt=0.4;fDecay=0.4;attack=0.002;decay=1.4;sustain=0.15;release=0.5;rvbMix=0.25\n"
+"Teclas|Clavi|waveA=3;waveB=2;mixB=0.3;cutoff=1800;res=0.3;envAmt=0.7;fDecay=0.12;attack=0.001;decay=0.3;sustain=0.1;release=0.1;rvbMix=0.1\n"
+"Teclas|Rhodes|waveA=0;waveB=1;mixB=0.3;semiB=12;detB=4;cutoff=3000;envAmt=0.2;fDecay=0.6;attack=0.003;decay=1.5;sustain=0.4;release=0.6;lfoPitch=0.04;lfoRate=4.5;rvbMix=0.3\n"
+"Arps|Cristal|waveA=1;waveB=0;mixB=0.5;semiB=12;cutoff=7000;envAmt=0.4;fDecay=0.2;decay=0.35;sustain=0;release=0.4;dlyMix=0.4;dlyTime=375;dlyFb=0.5;rvbMix=0.35;rvbDec=0.7;arpOn=1;arpRate=2;arpMode=0;arpOct=2\n"
+"Arps|Dance|waveA=2;waveB=2;mixB=0.5;detB=10;cutoff=3200;res=0.3;envAmt=0.6;fDecay=0.15;decay=0.2;sustain=0;release=0.15;dlyMix=0.25;rvbMix=0.2;arpOn=1;arpRate=2;arpMode=2;arpOct=2;arpGate=0.5\n"
+"Arps|Trance|waveA=2;waveB=3;mixB=0.4;unison=3;cutoff=2800;res=0.4;envAmt=0.7;fDecay=0.12;decay=0.15;sustain=0;release=0.1;dlyMix=0.3;rvbMix=0.25;arpOn=1;arpRate=3;arpMode=0;arpOct=3;arpGate=0.45\n"
+"Arps|Retro|waveA=3;waveB=3;mixB=0.4;semiB=12;cutoff=4000;envAmt=0.3;fDecay=0.15;decay=0.2;sustain=0.2;release=0.1;rvbMix=0.15;arpOn=1;arpRate=2;arpMode=1;arpOct=2;arpGate=0.7\n"
+"Arps|Azar Suave|waveA=0;waveB=1;mixB=0.5;semiB=12;cutoff=5000;decay=0.4;sustain=0;release=0.5;dlyMix=0.35;rvbMix=0.4;arpOn=1;arpRate=1;arpMode=3;arpOct=2;arpGate=0.6\n"
+"FX|Barrido|waveA=2;waveB=2;mixB=0.5;detB=20;unison=3;cutoff=400;res=0.5;envAmt=0.9;fAtk=2.5;fDecay=1;fSus=0.3;attack=1.5;sustain=0.8;release=2;rvbMix=0.5\n"
+"FX|Ambiente|waveA=1;waveB=0;mixB=0.6;semiB=7;cutoff=2500;attack=2.5;sustain=0.8;release=4;lfoCut=0.3;lfoRate=0.2;dlyMix=0.4;rvbMix=0.7;rvbDec=0.95\n"
+"FX|Impacto|waveA=3;waveB=2;mixB=0.5;semiB=-12;cutoff=2000;envAmt=-0.5;fDecay=0.8;attack=0.001;decay=1.8;sustain=0;release=1.5;drive=0.5;rvbMix=0.5;rvbDec=0.9\n";
+                std::vector<Preset> out;
+                for (auto line : juce::StringArray::fromLines (juce::String (data)))
+                {
+                    auto parts = juce::StringArray::fromTokens (line, "|", "");
+                    if (parts.size() < 3) continue;
+                    Preset pr;
+                    pr.cat = parts[0]; pr.name = parts[1];
+                    for (auto kv : juce::StringArray::fromTokens (parts[2], ";", ""))
+                    {
+                        const int eq = kv.indexOfChar ('=');
+                        if (eq > 0) pr.values[kv.substring (0, eq).toStdString()] = kv.substring (eq + 1).getFloatValue();
+                    }
+                    out.push_back (std::move (pr));
+                }
+                return out;
             }();
             return list;
         }
+    public:
+        static const std::vector<Preset>& allPresets() { return presets(); }
     };
 
+    //==========================================================================
+    // PILLO SHAPE: 4 ranuras de sonido en capas, con envios a FX1 (delay) y FX2 (reverb)
+    class Shape : public Base, private juce::AudioProcessorValueTreeState::Listener
+    {
+    public:
+        static constexpr int numSlots = 4;
+        static int synthCount() { return (int) Synth::allPresets().size(); }
+        static int samplerIndex() { return 1 + synthCount() + Bass::numPresets; }
+        static juce::StringArray soundNames()
+        {
+            juce::StringArray s;
+            s.add ("(vacio)");
+            for (auto& p : Synth::allPresets()) s.add (p.cat + ": " + p.name);
+            for (int i = 0; i < Bass::numPresets; ++i) s.add ("Bajo: " + Bass::presetNameStatic (i));
+            s.add ("Sampler: tu audio");
+            return s;
+        }
+        static const juce::StringArray& divLabels() { static const juce::StringArray d ("1/16", "1/8T", "1/8", "1/8.", "1/4", "1/2"); return d; }
+
+        Shape() : Base ("pillo:shape", "Pillo Shape", true,
+                        BusesProperties().withOutput ("Out", juce::AudioChannelSet::stereo(), true), layout())
+        {
+            for (auto& s : slots) { s.synth.macro.noFx = true; s.bass.macro.noFx = true; s.sampler.macro.noFx = true; }
+            for (int i = 1; i <= numSlots; ++i) apvts.addParameterListener ("s" + juce::String (i), this);
+            applyAllSlots();
+        }
+        ~Shape() override { for (int i = 1; i <= numSlots; ++i) apvts.removeParameterListener ("s" + juce::String (i), this); }
+
+        static Layout layout()
+        {
+            Layout l;
+            const auto names = soundNames();
+            // por defecto: ranura 1 = pad calido, ranura 2 = bajo sub 808, resto vacias
+            const int defs[numSlots] = { 1 + 14, 1, 0, 0 };
+            for (int i = 1; i <= numSlots; ++i)
+            {
+                const juce::String n (i);
+                l.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "s" + n, 1 }, "Sonido " + n, names, defs[i - 1]));
+                l.add (fmt (("lvl" + n).toRawUTF8(), ("Nivel " + n).toRawUTF8(), -60.0f, 6.0f, 0.0f, [] (float v) { return v <= -59.0f ? juce::String ("-inf") : juce::String (v, 1) + " dB"; }));
+                l.add (fparam (("fx1_" + n).toRawUTF8(), ("FX1 " + n).toRawUTF8(), 0.0f, 1.0f, 0.0f));
+                l.add (fparam (("fx2_" + n).toRawUTF8(), ("FX2 " + n).toRawUTF8(), 0.0f, 1.0f, 0.2f));
+                l.add (bparam (("mute" + n).toRawUTF8(), ("Mute " + n).toRawUTF8(), false));
+                l.add (bparam (("solo" + n).toRawUTF8(), ("Solo " + n).toRawUTF8(), false));
+            }
+            l.add (cent ("gAtk", "Attack")); l.add (cent ("gDec", "Decay")); l.add (cent ("gRel", "Release")); l.add (cent ("gCut", "Cutoff"));
+            l.add (fmt ("gRoute", "FX1>FX2", 0.0f, 1.0f, 0.0f, [] (float v) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; }));
+            l.add (fmt ("master", "Master", -24.0f, 6.0f, 0.0f, [] (float v) { return juce::String (v, 1) + " dB"; }));
+            l.add (bparam ("f1On", "FX1", true));
+            l.add (cparam ("f1Type", "FX1 tipo", juce::StringArray ("ST Delay BPM", "PingPong BPM", "Mono Delay BPM"), 0));
+            l.add (lparam ("f1Div", "Delay time", 0, 5, 2, divLabels()));
+            l.add (fmt ("f1Fb", "Feedback", 0.0f, 0.95f, 0.34f, [] (float v) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; }));
+            l.add (fmt ("f1Filt", "Filter", -1.0f, 1.0f, -0.2f, [] (float v) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; }));
+            l.add (bparam ("f2On", "FX2", true));
+            l.add (cparam ("f2Type", "FX2 tipo", juce::StringArray ("Hall", "Room", "Plate", "Arena"), 0));
+            l.add (fmt ("f2Size", "Size", 0.2f, 8.0f, 1.8f, [] (float v) { return juce::String (v, 1) + " s"; }));
+            l.add (fmt ("f2Dist", "Distance", 0.0f, 1.0f, 0.5f, [] (float v) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; }));
+            l.add (fmt ("f2Bright", "Brightness", 0.0f, 1.0f, 0.5f, [] (float v) { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; }));
+            return l;
+        }
+
+        juce::AudioProcessorEditor* createEditor() override;
+
+        bool loadSlotFile (int slot, const juce::File& f)
+        {
+            if (slot < 0 || slot >= numSlots) return false;
+            const bool ok = slots[(size_t) slot].sampler.loadFile (f);
+            if (ok)
+            {
+                setParam (("s" + juce::String (slot + 1)).toRawUTF8(), (float) samplerIndex());
+                applySlot (slot);
+            }
+            return ok;
+        }
+        juce::String slotFileName (int slot) const { return slots[(size_t) slot].sampler.fileLabel(); }
+        int slotKind (int slot) const { return slots[(size_t) slot].kind; }
+
+        juce::String extraState() const override
+        {
+            juce::StringArray a;
+            for (auto& s : slots) a.add (s.sampler.extraState());
+            return a.joinIntoString ("|");
+        }
+        void restoreExtra (const juce::String& t) override
+        {
+            auto a = juce::StringArray::fromTokens (t, "|", "");
+            for (int i = 0; i < numSlots && i < a.size(); ++i)
+                if (a[i].isNotEmpty()) slots[(size_t) i].sampler.restoreExtra (a[i]);
+            applyAllSlots();
+        }
+        void setStateInformation (const void* d, int size) override { Base::setStateInformation (d, size); applyAllSlots(); }
+
+        void prepareToPlay (double sr, int bs) override
+        {
+            sampleRate = sr;
+            for (auto& s : slots)
+            {
+                s.synth.prepareToPlay (sr, bs); s.bass.prepareToPlay (sr, bs); s.sampler.prepareToPlay (sr, bs);
+                s.buf.setSize (2, juce::jmax (bs, 16384));
+            }
+            const int cap = juce::jmax (bs, 16384);
+            for (auto* v : { &dryL, &dryR, &f1L, &f1R, &f2L, &f2R }) v->assign ((size_t) cap, 0.0f);
+            delay.prepare (sr, 3.0);
+            reverb.setSampleRate (sr); reverb.reset();
+            const int ps = (int) (sr * 0.25) + 8;
+            for (int c = 0; c < 2; ++c) preBuf[c].assign ((size_t) ps, 0.0f);
+            preW = 0;
+        }
+
+        void processBlock (juce::AudioBuffer<float>& buf, juce::MidiBuffer& midi) override
+        {
+            juce::ScopedNoDenormals nd;
+            buf.clear();
+            const int n = buf.getNumSamples();
+            if (n == 0 || delay.size == 0) return;
+            if ((int) dryL.size() < n) { for (auto* v : { &dryL, &dryR, &f1L, &f1R, &f2L, &f2R }) v->assign ((size_t) n, 0.0f); }
+            for (auto* v : { &dryL, &dryR, &f1L, &f1R, &f2L, &f2R }) std::fill (v->begin(), v->begin() + n, 0.0f);
+
+            const float mA = std::pow (4.0f, (get ("gAtk") - 0.5f) * 2.0f), mD = std::pow (4.0f, (get ("gDec") - 0.5f) * 2.0f),
+                        mR = std::pow (4.0f, (get ("gRel") - 0.5f) * 2.0f), mC = std::pow (2.0f, (get ("gCut") - 0.5f) * 6.0f);
+            bool anySolo = false;
+            for (int i = 1; i <= numSlots; ++i) if (get (("solo" + juce::String (i)).toRawUTF8()) > 0.5f) anySolo = true;
+
+            for (int i = 0; i < numSlots; ++i)
+            {
+                auto& s = slots[(size_t) i];
+                if (s.kind == 0) continue;
+                for (Base* b : { (Base*) &s.synth, (Base*) &s.bass, (Base*) &s.sampler })
+                { b->macro.atk = mA; b->macro.dec = mD; b->macro.rel = mR; b->macro.cut = mC; }
+                s.buf.setSize (2, n, false, false, true);
+                s.buf.clear();
+                juce::MidiBuffer m (midi);
+                Base* child = s.kind == 1 ? (Base*) &s.synth : (s.kind == 2 ? (Base*) &s.bass : (Base*) &s.sampler);
+                child->processBlock (s.buf, m);
+                const juce::String id (i + 1);
+                const bool muted = get (("mute" + id).toRawUTF8()) > 0.5f;
+                const bool solo = get (("solo" + id).toRawUTF8()) > 0.5f;
+                if (muted || (anySolo && ! solo)) continue;
+                const float lv = get (("lvl" + id).toRawUTF8());
+                const float g = lv <= -59.0f ? 0.0f : juce::Decibels::decibelsToGain (lv);
+                const float s1 = get (("fx1_" + id).toRawUTF8()) * g, s2 = get (("fx2_" + id).toRawUTF8()) * g;
+                const float* a = s.buf.getReadPointer (0);
+                const float* b = s.buf.getReadPointer (1);
+                for (int k = 0; k < n; ++k)
+                {
+                    dryL[(size_t) k] += a[k] * g; dryR[(size_t) k] += b[k] * g;
+                    f1L[(size_t) k] += a[k] * s1; f1R[(size_t) k] += b[k] * s1;
+                    f2L[(size_t) k] += a[k] * s2; f2R[(size_t) k] += b[k] * s2;
+                }
+            }
+
+            // FX1: delay sincronizado con el tempo
+            const float route = get ("gRoute");
+            if (get ("f1On") > 0.5f)
+            {
+                static const double beats[6] = { 0.25, 1.0 / 3.0, 0.5, 0.75, 1.0, 2.0 };
+                const double bpm = juce::jlimit (30.0, 300.0, hostBpm().load());
+                const float time = (float) juce::jmin ((double) delay.size - 4.0, beats[juce::jlimit (0, 5, (int) get ("f1Div"))] * 60.0 / bpm * sampleRate);
+                const float fl = get ("f1Filt");
+                const float hi = fl < 0.0f ? 1000.0f + (1.0f + fl) * 19000.0f : 20000.0f;
+                const float lo = fl > 0.0f ? 20.0f + fl * fl * 2000.0f : 20.0f;
+                const float lpA = 1.0f - std::exp (-2.0f * (float) kPi * hi / (float) sampleRate);
+                const float hpA = 1.0f - std::exp (-2.0f * (float) kPi * lo / (float) sampleRate);
+                static const int typeMap[3] = { 1, 3, 0 };
+                const int type = typeMap[juce::jlimit (0, 2, (int) get ("f1Type"))];
+                const float fb = get ("f1Fb");
+                for (int k = 0; k < n; ++k)
+                {
+                    float wl, wr;
+                    delay.tick (f1L[(size_t) k], f1R[(size_t) k], time, fb, type, lpA, hpA, 0.0f, 0.0f, wl, wr);
+                    dryL[(size_t) k] += wl; dryR[(size_t) k] += wr;
+                    f2L[(size_t) k] += wl * route; f2R[(size_t) k] += wr * route;
+                }
+            }
+            // FX2: reverb
+            if (get ("f2On") > 0.5f)
+            {
+                const float dist = get ("f2Dist");
+                const int ps = (int) preBuf[0].size();
+                const int pd = juce::jlimit (0, ps - 2, (int) (dist * 0.06 * sampleRate));
+                for (int k = 0; k < n; ++k)
+                {
+                    preBuf[0][(size_t) preW] = f2L[(size_t) k]; preBuf[1][(size_t) preW] = f2R[(size_t) k];
+                    const int rd = (preW - pd + ps) % ps;
+                    f2L[(size_t) k] = preBuf[0][(size_t) rd]; f2R[(size_t) k] = preBuf[1][(size_t) rd];
+                    preW = (preW + 1) % ps;
+                }
+                static const float base[4] = { 0.7f, 0.4f, 0.55f, 0.88f };
+                const int type = juce::jlimit (0, 3, (int) get ("f2Type"));
+                juce::Reverb::Parameters rp;
+                rp.roomSize = juce::jlimit (0.0f, 0.98f, base[type] * 0.4f + std::sqrt (get ("f2Size") / 8.0f) * 0.6f);
+                rp.damping = juce::jlimit (0.0f, 0.95f, (1.0f - get ("f2Bright")) * 0.9f);
+                rp.wetLevel = 0.33f; rp.dryLevel = 0.0f; rp.width = 1.0f; rp.freezeMode = 0.0f;
+                reverb.setParameters (rp);
+                reverb.processStereo (f2L.data(), f2R.data(), n);
+                const float ret = 0.4f + 0.9f * dist;
+                for (int k = 0; k < n; ++k) { dryL[(size_t) k] += f2L[(size_t) k] * ret; dryR[(size_t) k] += f2R[(size_t) k] * ret; }
+            }
+            const float mg = juce::Decibels::decibelsToGain (get ("master"));
+            auto* L = buf.getWritePointer (0);
+            auto* R = buf.getNumChannels() > 1 ? buf.getWritePointer (1) : L;
+            for (int k = 0; k < n; ++k) { L[k] = dryL[(size_t) k] * mg; if (R != L) R[k] = dryR[(size_t) k] * mg; }
+        }
+
+    private:
+        struct Slot { Synth synth; Bass bass; Sampler sampler; int kind = 0; juce::AudioBuffer<float> buf; };
+        Slot slots[numSlots];
+        double sampleRate = 44100.0;
+        StereoDelay delay;
+        juce::Reverb reverb;
+        std::vector<float> dryL, dryR, f1L, f1R, f2L, f2R, preBuf[2];
+        int preW = 0;
+
+        void parameterChanged (const juce::String& pid, float) override
+        {
+            if (pid.length() == 2 && pid[0] == 's') applySlot (pid.getTrailingIntValue() - 1);
+        }
+        void applyAllSlots() { for (int i = 0; i < numSlots; ++i) applySlot (i); }
+        void applySlot (int i)
+        {
+            if (i < 0 || i >= numSlots) return;
+            auto& s = slots[(size_t) i];
+            const int idx = (int) get (("s" + juce::String (i + 1)).toRawUTF8());
+            const int ns = synthCount();
+            if (idx <= 0) s.kind = 0;
+            else if (idx <= ns) { s.synth.setCurrentProgram (idx - 1); s.kind = 1; }
+            else if (idx <= ns + Bass::numPresets) { s.bass.setCurrentProgram (idx - ns - 1); s.kind = 2; }
+            else s.kind = 3;
+        }
+    };
+
+}
+
+#include "BuiltInUi.h"
+
+namespace builtin
+{
     //==========================================================================
     inline std::unique_ptr<juce::AudioPluginInstance> create (const juce::String& ident)
     {
@@ -1015,13 +1415,14 @@ namespace builtin
         if (ident == "pillo:bass")    return std::make_unique<Bass>();
         if (ident == "pillo:sampler") return std::make_unique<Sampler>();
         if (ident == "pillo:synth")   return std::make_unique<Synth>();
+        if (ident == "pillo:shape")   return std::make_unique<Shape>();
         return nullptr;
     }
 
     inline juce::Array<juce::PluginDescription> descriptions()
     {
         juce::Array<juce::PluginDescription> out;
-        for (const char* id : { "pillo:synth", "pillo:bass", "pillo:sampler", "pillo:tape" })
+        for (const char* id : { "pillo:synth", "pillo:shape", "pillo:bass", "pillo:sampler", "pillo:tape" })
             if (auto p = create (id))
             {
                 juce::PluginDescription d;

@@ -39,3 +39,8 @@ Aparecen en el menu de instrumentos y de efectos junto a tus VST3 (no hace falta
 - **Pillo Sampler**: arrastra un audio a su ventana y tocalo con el teclado (afinar, bucle, ADSR, filtro).
 - **Pillo Tape**: efecto de cinta (saturacion, velocidad, wow/flutter, ruido).
 Son disenos originales, no copias de plugins comerciales.
+
+## v20 - Pillo Shape y nuevo Pillo Synth
+- **Pillo Shape**: 4 ranuras de sonido en capas (cada una con nivel, envio a FX1, envio a FX2, mute y solo), mandos globales Attack/Decay/Release/Cutoff/FX1>FX2/Master, FX1 (delay sincronizado con el tempo) y FX2 (reverb). Cada ranura puede ser un sonido del Synth, un bajo o tu propio audio (arrastralo a la ranura).
+- **Pillo Synth** con manejo tipo "ROMpler": pantalla con categorias y 45 sonidos, Filter Modifier, Amp Modifier, Master Filter, Delay, Reverb, Output y arpegiador. El boton "Editar sonido" abre los controles internos.
+- Los mandos de todos los instrumentos internos tienen aspecto plateado nuevo.
