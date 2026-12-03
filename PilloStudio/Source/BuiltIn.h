@@ -29,7 +29,13 @@ namespace builtin
         r.setSkewForCentre (skew > 0.0f ? lo + (hi - lo) * skew : (lo + hi) * 0.5f);
         if (skew <= 0.0f || skew == 1.0f) r = juce::NormalisableRange<float> (lo, hi);
         return std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name, r, def,
-                                                            juce::AudioParameterFloatAttributes().withLabel (unit));
+                                                            juce::AudioParameterFloatAttributes()
+                                                                .withLabel (unit)
+                                                                .withStringFromValueFunction ([lo, hi] (float v, int)
+                                                                {
+                                                                    const float span = hi - lo;
+                                                                    return juce::String (v, span >= 1000.0f ? 0 : (span >= 60.0f ? 1 : 2));
+                                                                }));
     }
     inline std::unique_ptr<juce::RangedAudioParameter> cparam (const char* id, const char* name, juce::StringArray items, int def)
     {
@@ -291,7 +297,7 @@ namespace builtin
         }
 
     private:
-        static constexpr int cellW = 96, cellH = 104;
+        static constexpr int cellW = 96, cellH = 112;
         Base& proc;
         juce::ComboBox presetBox;
         juce::TextButton loadBtn;

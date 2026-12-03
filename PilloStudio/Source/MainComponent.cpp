@@ -2210,7 +2210,7 @@ void MainComponent::scanPlugins()
                 int n = 0;
                 for (auto& d : sp->engine.knownPlugins.getTypes())
                     if (! d.isInstrument) ++n;
-                sp->setStatus (juce::String (n) + " efectos VST3 disponibles (los instrumentos llegaran en la fase 2b).");
+                sp->setStatus (juce::String (n) + " efectos VST3 disponibles.");
             }
             else
                 sp->setStatus (msg);
