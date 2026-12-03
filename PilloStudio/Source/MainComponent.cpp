@@ -1024,6 +1024,200 @@ bool PianoRoll::keyPressed (const juce::KeyPress& k)
     return false;
 }
 
+
+//==============================================================================
+// Herramientas del piano roll
+void PianoRoll::undoLast()
+{
+    if (undoStack.empty()) return;
+    notes = undoStack.back();
+    undoStack.pop_back();
+    commit();
+}
+
+void PianoRoll::quantizeNotes (double step)
+{
+    if (notes.empty()) return;
+    const bool sel = anySelected();
+    pushUndo();
+    for (auto& n : notes)
+    {
+        if (sel && ! n.selected) continue;
+        n.start = juce::jmax (0.0, std::floor (n.start / step + 0.5) * step);
+        n.len = juce::jmax (step, std::floor (n.len / step + 0.5) * step);
+    }
+    commit();
+}
+
+void PianoRoll::transposeNotes (int semis)
+{
+    if (notes.empty()) return;
+    const bool sel = anySelected();
+    int lo = 127, hi = 0;
+    for (auto& n : notes) if (! sel || n.selected) { lo = juce::jmin (lo, n.pitch); hi = juce::jmax (hi, n.pitch); }
+    semis = juce::jlimit (-lo, 127 - hi, semis);
+    if (semis == 0) return;
+    pushUndo();
+    for (auto& n : notes) if (! sel || n.selected) n.pitch += semis;
+    commit();
+}
+
+void PianoRoll::legatoNotes()
+{
+    if (notes.empty()) return;
+    const bool sel = anySelected();
+    std::vector<int> idx;
+    for (int i = 0; i < (int) notes.size(); ++i) if (! sel || notes[(size_t) i].selected) idx.push_back (i);
+    std::sort (idx.begin(), idx.end(), [this] (int a, int b) { return notes[(size_t) a].start < notes[(size_t) b].start; });
+    pushUndo();
+    for (size_t k = 0; k < idx.size(); ++k)
+    {
+        auto& n = notes[(size_t) idx[k]];
+        for (size_t j = k + 1; j < idx.size(); ++j)
+        {
+            const double ns = notes[(size_t) idx[j]].start;
+            if (ns > n.start + 0.001) { n.len = ns - n.start; break; }
+        }
+    }
+    commit();
+}
+
+void PianoRoll::humanizeNotes()
+{
+    if (notes.empty()) return;
+    const bool sel = anySelected();
+    juce::Random r;
+    pushUndo();
+    for (auto& n : notes)
+    {
+        if (sel && ! n.selected) continue;
+        n.start = juce::jmax (0.0, n.start + (r.nextDouble() - 0.5) * 0.06);
+        n.vel = juce::jlimit (1, 127, n.vel + r.nextInt (17) - 8);
+    }
+    commit();
+}
+
+void PianoRoll::reverseNotes()
+{
+    if (notes.empty()) return;
+    const bool sel = anySelected();
+    double lo = 1.0e9, hi = 0.0;
+    for (auto& n : notes) if (! sel || n.selected) { lo = juce::jmin (lo, n.start); hi = juce::jmax (hi, n.start + n.len); }
+    pushUndo();
+    for (auto& n : notes) if (! sel || n.selected) n.start = lo + (hi - (n.start + n.len));
+    commit();
+}
+
+void PianoRoll::sendToTrack (int dst, bool move)
+{
+    if (dst < 0 || dst >= engine.getNumTracks() || dst == track || notes.empty()) return;
+    const bool sel = anySelected();
+    auto target = engine.getNotes (dst);
+    for (auto n : notes)
+    {
+        if (sel && ! n.selected) continue;
+        n.selected = false;
+        target.push_back (n);
+    }
+    engine.setNotes (dst, target);
+    if (move)
+    {
+        pushUndo();
+        notes.erase (std::remove_if (notes.begin(), notes.end(), [sel] (const Note& n) { return ! sel || n.selected; }), notes.end());
+        commit();
+    }
+}
+
+PianoRollHost::PianoRollHost (Engine& e, int trackIndex) : engine (e), track (trackIndex), roll (e, trackIndex)
+{
+    addAndMakeVisible (roll);
+    addBtn ("Todo", [this] { roll.selectAll(); }, "Seleccionar todas las notas (Ctrl+A)");
+    addBtn ("Copiar", [this] { roll.copyNotes (false); }, "Copiar las notas seleccionadas (Ctrl+C). Se pueden pegar en otro canal");
+    addBtn ("Cortar", [this] { roll.copyNotes (true); }, "Cortar (Ctrl+X)");
+    addBtn ("Pegar", [this] { roll.pasteAtCursor(); }, "Pegar en la posicion de reproduccion (Ctrl+V)");
+    addBtn ("Duplicar", [this] { roll.duplicateNotes(); }, "Duplicar a continuacion (Ctrl+D)");
+    addBtn ("Borrar", [this] { roll.deleteNotes(); }, "Borrar las seleccionadas (Supr)");
+    addBtn ("Deshacer", [this] { roll.undoLast(); }, "Deshacer (Ctrl+Z)");
+    addBtn ("Cuantizar", [this]
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "1/4 (negra)"); m.addItem (2, "1/8 (corchea)"); m.addItem (3, "1/16 (semicorchea)"); m.addItem (4, "1/32");
+        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int r)
+        {
+            static const double st[] = { 1.0, 0.5, 0.25, 0.125 };
+            if (r > 0) roll.quantizeNotes (st[r - 1]);
+        });
+    }, "Ajusta las notas a la rejilla elegida");
+    addBtn ("Transponer", [this]
+    {
+        juce::PopupMenu m;
+        m.addItem (1, "+1 semitono"); m.addItem (2, "-1 semitono"); m.addItem (3, "+1 octava"); m.addItem (4, "-1 octava");
+        m.addItem (5, "+7 (quinta)"); m.addItem (6, "-7 (quinta)");
+        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int r)
+        {
+            static const int st[] = { 1, -1, 12, -12, 7, -7 };
+            if (r > 0) roll.transposeNotes (st[r - 1]);
+        });
+    }, "Sube o baja las notas");
+    addBtn ("Legato", [this] { roll.legatoNotes(); }, "Cada nota dura hasta la siguiente");
+    addBtn ("Humanizar", [this] { roll.humanizeNotes(); }, "Variacion pequena de tiempo y fuerza");
+    addBtn ("Invertir", [this] { roll.reverseNotes(); }, "La melodia suena al reves");
+    addBtn ("Rejilla", [this]
+    {
+        juce::PopupMenu m;
+        const double cur = roll.getGrid();
+        m.addItem (1, "1/4", true, std::abs (cur - 1.0) < 1e-6); m.addItem (2, "1/8", true, std::abs (cur - 0.5) < 1e-6);
+        m.addItem (3, "1/16", true, std::abs (cur - 0.25) < 1e-6); m.addItem (4, "1/32", true, std::abs (cur - 0.125) < 1e-6);
+        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int r)
+        {
+            static const double st[] = { 1.0, 0.5, 0.25, 0.125 };
+            if (r > 0) roll.setGrid (st[r - 1]);
+        });
+    }, "Tamano del ajuste al colocar notas");
+    addBtn ("Copiar a canal", [this] { sendMenu (false); }, "Copia la melodia (la seleccion, o todo) a otro canal");
+    addBtn ("Mover a canal", [this] { sendMenu (true); }, "Mueve la melodia a otro canal");
+}
+
+void PianoRollHost::addBtn (const juce::String& text, std::function<void()> fn, const juce::String& tip)
+{
+    auto* b = buttons.add (new juce::TextButton (text));
+    b->setTooltip (tip);
+    b->setWantsKeyboardFocus (false);
+    b->setMouseClickGrabsKeyboardFocus (false);
+    b->onClick = [this, fn] { fn(); roll.grabKeyboardFocus(); };
+    addAndMakeVisible (b);
+}
+
+void PianoRollHost::sendMenu (bool move)
+{
+    juce::PopupMenu m;
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+        if (i != track)
+            m.addItem (i + 1, juce::String (i + 1) + ". " + engine.tracks[(size_t) i].name);
+    if (m.getNumItems() == 0) return;
+    m.showMenuAsync (juce::PopupMenu::Options(), [this, move] (int r)
+    {
+        if (r > 0) roll.sendToTrack (r - 1, move);
+    });
+}
+
+void PianoRollHost::resized()
+{
+    auto r = getLocalBounds();
+    auto bar = r.removeFromTop (toolH).reduced (4, 3);
+    roll.setBounds (r);
+    const int rowHt = bar.getHeight() / 2;
+    int x = bar.getX(), row = 0;
+    for (int i = 0; i < buttons.size(); ++i)
+    {
+        if (i == 7) { row = 1; x = bar.getX(); }      // 1a fila: edicion; 2a fila: herramientas
+        auto* b = buttons[i];
+        const int w = b->getBestWidthForHeight (rowHt - 2) + 6;
+        b->setBounds (x, bar.getY() + row * rowHt, w, rowHt - 2);
+        x += w + 4;
+    }
+}
+
 //==============================================================================
 // Mixer
 namespace

@@ -104,6 +104,23 @@ public:
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool keyPressed (const juce::KeyPress&) override;
 
+    // Herramientas (las usa la barra superior). Sin seleccion actuan sobre TODAS las notas.
+    bool anySelected() const { for (auto& n : notes) if (n.selected) return true; return false; }
+    void selectAll() { for (auto& n : notes) n.selected = true; }
+    void copyNotes (bool cut) { copySelected (cut); }
+    void pasteAtCursor() { paste (juce::jmax (0.0, snap (engine.getPositionSeconds() * engine.bpm.load() / 60.0))); }
+    void duplicateNotes() { duplicateSelected(); }
+    void deleteNotes() { deleteSelected(); }
+    void undoLast();
+    void quantizeNotes (double step);
+    void transposeNotes (int semitones);
+    void legatoNotes();
+    void humanizeNotes();
+    void reverseNotes();
+    void sendToTrack (int dst, bool move);
+    void setGrid (double step) { gridStep = step; repaint(); }
+    double getGrid() const { return gridStep; }
+
 private:
     enum class Mode { none, move, resize, keyAudition, seek, marquee, velEdit };
 
@@ -130,7 +147,8 @@ private:
     juce::Rectangle<float> noteRect (const Note& n) const;
     int hitTest (juce::Point<int> p) const;
     int velHit (juce::Point<int> p) const;
-    static double snap (double b) { return std::floor (b * 4.0 + 0.5) / 4.0; }
+    static inline double gridStep = 0.25;
+    static double snap (double b) { return std::floor (b / gridStep + 0.5) * gridStep; }
     int velFromY (int y) const;
 
     Engine& engine;
@@ -263,6 +281,23 @@ private:
     std::function<void (juce::String, bool)> report;
 };
 
+// Piano roll + barra de herramientas
+class PianoRollHost : public juce::Component
+{
+public:
+    PianoRollHost (Engine& e, int trackIndex);
+    void resized() override;
+    void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xffe8e8e8)); }
+private:
+    void addBtn (const juce::String& text, std::function<void()> fn, const juce::String& tip);
+    void sendMenu (bool move);
+    Engine& engine;
+    int track;
+    PianoRoll roll;
+    juce::OwnedArray<juce::TextButton> buttons;
+    static constexpr int toolH = 62;
+};
+
 class PianoRollWindow : public juce::DocumentWindow
 {
 public:
@@ -271,9 +306,9 @@ public:
           track (trackIndex), onClose (std::move (onCloseFn))
     {
         setUsingNativeTitleBar (true);
-        setContentOwned (new PianoRoll (e, trackIndex), true);
+        setContentOwned (new PianoRollHost (e, trackIndex), true);
         setResizable (true, false);
-        setResizeLimits (520, 320, 3000, 2000);
+        setResizeLimits (860, 360, 3000, 2000);
         centreWithSize (1000, 560);
         setVisible (true);
     }
