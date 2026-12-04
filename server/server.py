@@ -180,6 +180,15 @@ def separate(req: SeparateRequest):
     return {"stems": stems}
 
 
+def _hf_env() -> dict:
+    """Entorno para Seed-VC: sin el descargador 'xet' de Hugging Face (en Windows falla con 'entity not found')."""
+    env = dict(os.environ)
+    env["HF_HUB_DISABLE_XET"] = "1"
+    env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
 class ConvertRequest(BaseModel):
     source: str          # audio con la voz a cambiar (mejor una voz aislada)
     target: str          # muestra limpia de la voz nueva (10-30 s)
@@ -210,7 +219,7 @@ def convert(req: ConvertRequest):
     if req.checkpoint and req.config:
         cmd += ["--checkpoint", req.checkpoint, "--config", req.config]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, creationflags=flags)
+    proc = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, creationflags=flags, env=_hf_env())
     try:
         with open(Path.home() / "SongForge" / "convert.log", "a", encoding="utf-8") as log:
             log.write(" ".join(cmd) + "\n" + proc.stdout + "\n" + proc.stderr + "\n")
@@ -218,7 +227,8 @@ def convert(req: ConvertRequest):
         pass
     wavs = sorted(out.glob("*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
     if proc.returncode != 0 or not wavs:
-        tail = (proc.stderr.strip().splitlines() or ["error desconocido"])[-1]
+        lines = [l.strip() for l in proc.stderr.strip().splitlines() if l.strip()] or ["error desconocido"]
+        tail = " | ".join(lines[-3:])
         raise HTTPException(status_code=500, detail="Fallo el cambio de voz: " + tail)
     return {"path": str(wavs[0])}
 
@@ -245,7 +255,7 @@ def _train_config(folder: Path, singing: bool):
 def _train_worker(cmd, folder, log_path):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
-        proc = subprocess.Popen(cmd, cwd=folder, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
+        proc = subprocess.Popen(cmd, cwd=folder, stdout=log, stderr=subprocess.STDOUT, creationflags=flags, env=_hf_env())
         TRAIN["proc"] = proc
         code = proc.wait()
     TRAIN["returncode"] = code
