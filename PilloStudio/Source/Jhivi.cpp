@@ -1,4 +1,5 @@
 #include "Jhivi.h"
+#include <algorithm>
 #include "Composer.h"
 
 namespace
@@ -97,6 +98,35 @@ juce::String Jhivi::handle (const juce::String& text)
         if (! found) { if (sub ("mayor")) minor = false; }
         int bars = sub ("16 compases") ? 16 : (sub ("4 compases") ? 4 : 8);
         return onMelody (root, minor, bars, ! sub ("sin acordes"));
+    }
+
+    // --- armonias (copias de la voz a otro tono, en canales nuevos) ---
+    if (onHarmonies && (sub ("armoni") || sub ("harmon")))
+    {
+        std::vector<int> semis;
+        for (auto& w : words)
+            if (w.startsWithChar ('+') || w.startsWithChar ('-'))
+            {
+                const int v = w.getIntValue();
+                if (v != 0 && std::abs (v) <= 12 && std::find (semis.begin(), semis.end(), v) == semis.end()) semis.push_back (v);
+            }
+        if (sub ("tercera")) semis.push_back (sub ("menor") ? 3 : 4);
+        if (sub ("quinta"))  semis.push_back (7);
+        if (sub ("sexta"))   semis.push_back (9);
+        if (sub ("octava"))  semis.push_back (sub ("baja") || sub ("grave") ? -12 : 12);
+        if (semis.empty()) semis = { 4, 7 };
+        if (semis.size() > 4) semis.resize (4);
+        int t = target;
+        if (t < 0 || t >= engine.getNumTracks() || engine.tracks[(size_t) t].length.load() <= 0 || engine.tracks[(size_t) t].isInstrument.load())
+        {
+            t = -1;
+            for (int i = engine.getNumTracks() - 1; i >= 0; --i)
+                if (engine.tracks[(size_t) i].length.load() > 0 && ! engine.tracks[(size_t) i].isInstrument.load()
+                    && normalise (engine.tracks[(size_t) i].name).contains ("voz")) { t = i; break; }
+        }
+        if (t < 0)
+            return U ("Dime de qu\xc3\xa9 canal quieres las armon\xc3\xad" "as, por ejemplo: \"haz armon\xc3\xad" "as del canal 4\".");
+        return onHarmonies (t, semis);
     }
 
     // --- cambiar la voz ---
@@ -476,6 +506,14 @@ juce::String Jhivi::applyActions (const juce::var& actions)
         else if (what == "separate" && onSeparate)
         {
             if (ok) line (onSeparate (t));
+        }
+        else if (what == "harmonies" && onHarmonies)
+        {
+            std::vector<int> semis;
+            if (auto* arr = a.getProperty ("semitones", {}).getArray())
+                for (auto& v : *arr) { const int s = (int) v; if (s != 0 && std::abs (s) <= 12 && semis.size() < 4) semis.push_back (s); }
+            if (semis.empty()) semis = { 4, 7 };
+            if (ok) line (onHarmonies (t, semis));
         }
         else if (what == "convert_voice" && onConvertVoice)
         {

@@ -2335,6 +2335,13 @@ MainComponent::MainComponent()
             return juce::String::fromUTF8 ("No puedo cambiar la voz ahora: el canal no tiene audio o hay otra tarea de IA en curso.");
         return juce::String::fromUTF8 ("Voy. Cambio la voz con la voz activa del m\xc3\xb3" "dulo de voces. Tarda unos minutos.");
     };
+    jhivi.onHarmonies = [this] (int t, std::vector<int> semis)
+    {
+        if (! startHarmonies (t, std::move (semis)))
+            return juce::String::fromUTF8 ("No puedo crear las armon\xc3\xad" "as: el canal no tiene audio, es un instrumento o no quedan canales.");
+        return juce::String::fromUTF8 ("Voy. Creo las armon\xc3\xad" "as de \"") + engine.tracks[(size_t) t].name
+               + juce::String::fromUTF8 ("\" en canales nuevos; en unos segundos aparecen en la playlist.");
+    };
     jhivi.onOpenRoll = [this] (int t)
     {
         if (! engine.tracks[(size_t) t].isInstrument.load())
@@ -2709,6 +2716,76 @@ bool MainComponent::startVoiceConversion (int track, bool fromChat)
         return true;
     }
     return vs->convertTrack (track);
+}
+
+// Armonias: copia del canal subida/bajada N semitonos, cada una en un canal nuevo
+bool MainComponent::startHarmonies (int track, std::vector<int> semis)
+{
+    if (track < 0 || track >= engine.getNumTracks() || semis.empty()) return false;
+    auto& src = engine.tracks[(size_t) track];
+    if (src.isInstrument.load() || src.length.load() <= 0) return false;
+    juce::AudioBuffer<float> copy;
+    int len = 0;
+    if (! engine.getAudioCopy (track, copy, len) || len <= 0) return false;
+    if (engine.getNumTracks() + (int) semis.size() > Engine::maxTracks) return false;
+    const double sr = engine.getSampleRate();
+    const auto baseName = src.name;
+    const float gain = src.gainDb.load() - 4.0f, rev = src.reverb.load(), pan0 = src.pan.load();
+    const auto dir = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("output");
+    dir.createDirectory();
+    setStatus (U ("Creando armon\xc3\xad" "as de ") + baseName + "...");
+    juce::Component::SafePointer<MainComponent> sp (this);
+    juce::Thread::launch ([sp, copy = std::move (copy), len, sr, semis, baseName, gain, rev, pan0, dir]
+    {
+        const juce::int64 stamp = juce::Time::currentTimeMillis();
+        std::vector<float> l ((size_t) len), r ((size_t) len);
+        for (int i = 0; i < len; ++i)
+        {
+            l[(size_t) i] = copy.getSample (0, i);
+            r[(size_t) i] = copy.getSample (copy.getNumChannels() > 1 ? 1 : 0, i);
+        }
+        int k = 0;
+        for (int st : semis)
+        {
+            std::vector<float> ol, orr;
+            dspcore::pitchShift (l, r, (double) st, ol, orr);
+            juce::AudioBuffer<float> out (2, len);
+            for (int i = 0; i < len; ++i) { out.setSample (0, i, ol[(size_t) i]); out.setSample (1, i, orr[(size_t) i]); }
+            auto wav = dir.getChildFile ("pillo_arm_" + juce::String (stamp) + "_" + juce::String (k) + ".wav");
+            bool wrote = false;
+            {
+                juce::WavAudioFormat fmt;
+                std::unique_ptr<juce::FileOutputStream> os (wav.createOutputStream());
+                if (os != nullptr)
+                    if (std::unique_ptr<juce::AudioFormatWriter> w { fmt.createWriterFor (os.get(), sr, 2, 24, {}, 0) })
+                    {
+                        os.release();
+                        wrote = w->writeFromAudioSampleBuffer (out, 0, len);
+                    }
+            }
+            const float pan = juce::jlimit (-1.0f, 1.0f, pan0 + (k % 2 == 0 ? -0.3f : 0.3f));
+            const auto label = baseName.substring (0, 12) + (st > 0 ? " +" : " ") + juce::String (st);
+            juce::MessageManager::callAsync ([sp, wav, wrote, label, gain, rev, pan]
+            {
+                if (sp == nullptr) return;
+                auto& eng = sp->engine;
+                if (! wrote || ! eng.addTrack()) { sp->setStatus (U ("No pude crear una de las armon\xc3\xad" "as.")); return; }
+                const int t = eng.getNumTracks() - 1;
+                eng.clearTrack (t);
+                auto& tr = eng.tracks[(size_t) t];
+                tr.name = label;
+                tr.armed = false; tr.solo = false; tr.mute = false;
+                const bool ok = eng.importFile (t, wav);
+                tr.gainDb = gain; tr.reverb = rev; tr.pan = pan;
+                sp->syncStripCount();
+                if (t < sp->strips.size()) sp->strips[t]->syncFromTrack();
+                sp->setStatus (ok ? U ("Armon\xc3\xad" "a creada: ") + label : U ("No pude leer la armon\xc3\xad" "a de ") + label);
+                if (ok) sp->chat.addLine ("Jhivi", U ("Listo: canal \"") + label + U ("\" creado (m\xc3\xa1s bajo y con paneo para que se note)."));
+            });
+            ++k;
+        }
+    });
+    return true;
 }
 
 bool MainComponent::startAudioToMidi (int track, bool fromChat, int cloneMode)
@@ -3342,6 +3419,7 @@ namespace
         "{\"do\":\"generate\",\"style\":\"hiphop 80s oscuro\",\"seconds\":60}  (crea una cancion con IA)\n"
         "{\"do\":\"separate\",\"track\":1}  (separa voz, bateria, bajo y otros)\n"
         "{\"do\":\"convert_voice\",\"track\":1}  (cambia la voz cantada de un canal por otra voz, pidiendo una muestra al usuario)\n"
+        "{\"do\":\"harmonies\",\"track\":1,\"semitones\":[4,7]}  (CREA armonias: copias del canal a otro tono, cada una en un canal nuevo. Los numeros son SEMITONOS, no volumen)\n"
         "{\"do\":\"open_roll\",\"track\":1}  (abre el piano roll de un canal MIDI o de instrumento)\n"
         "{\"do\":\"to_midi\",\"track\":1}  (saca las notas de un canal de audio y las abre en el piano roll)\n"
         "{\"do\":\"auto_mix\",\"mix\":true,\"master\":true,\"target\":-14}  (mezcla y master automaticos)\n"

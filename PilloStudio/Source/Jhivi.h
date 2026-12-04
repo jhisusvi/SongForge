@@ -32,6 +32,8 @@ public:
     std::function<juce::String (int rootPc, bool minor, int bars, bool withChords)> onMelody;
     // pone una letra y un estilo en el panel de Generar cancion
     std::function<juce::String (const juce::String& style, const juce::String& lyrics)> onLyrics;
+    // crea armonias: copias del canal subidas/bajadas los semitonos indicados, cada una en un canal nuevo
+    std::function<juce::String (int track, std::vector<int> semitones)> onHarmonies;
     // cambia la voz de un canal por otra (conversion de voz)
     std::function<juce::String (int track)> onConvertVoice;
 
