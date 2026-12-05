@@ -1449,6 +1449,21 @@ void PianoRollHost::showToolsMenu()
     m.addSeparator();
     m.addItem (41, "Copiar notas a otro canal...");
     m.addItem (42, "Mover notas a otro canal...");
+    m.addSeparator();
+    m.addItem (51, "Importar MIDI...");
+    m.addItem (52, "Exportar MIDI de este piano roll...");
+    m.addSeparator();
+    {
+        juce::PopupMenu snd;
+        const int cur = engine.tracks[(size_t) track].transpose.load();
+        static const int offs[] = { -24, -12, 0, 12, 24 };
+        static const char* nm[] = { "2 octavas m\xc3\xa1s graves", "1 octava m\xc3\xa1s grave", "Normal", "1 octava m\xc3\xa1s aguda", "2 octavas m\xc3\xa1s agudas" };
+        for (int i = 0; i < 5; ++i) snd.addItem (61 + i, U (nm[i]), true, cur == offs[i]);
+        snd.addSeparator();
+        snd.addItem (66, "Bajar 1 semitono");
+        snd.addItem (67, "Subir 1 semitono");
+        m.addSubMenu (U ("Sonido del canal (afinaci\xc3\xb3n al reproducir)") + (cur != 0 ? " [" + juce::String (cur > 0 ? "+" : "") + juce::String (cur) + "]" : juce::String()), snd);
+    }
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (icons[0]), [this] (int r)
     {
         static const double qs[] = { 1.0, 0.5, 0.25, 0.125 };
@@ -1466,6 +1481,19 @@ void PianoRollHost::showToolsMenu()
             case 9: roll.reverseNotes(); break;
             case 41: sendMenu (false); break;
             case 42: sendMenu (true); break;
+            case 51: if (importMidiFn) importMidiFn(); break;
+            case 52: if (exportMidiFn) exportMidiFn(); break;
+            case 61: case 62: case 63: case 64: case 65:
+            {
+                static const int offs2[] = { -24, -12, 0, 12, 24 };
+                engine.tracks[(size_t) track].transpose = offs2[r - 61];
+                engine.panic = true;
+                break;
+            }
+            case 66: case 67:
+                engine.tracks[(size_t) track].transpose = juce::jlimit (-48, 48, engine.tracks[(size_t) track].transpose.load() + (r == 66 ? -1 : 1));
+                engine.panic = true;
+                break;
             default:
                 if (r >= 11 && r <= 14) roll.quantizeNotes (qs[r - 11]);
                 else if (r >= 21 && r <= 26) roll.transposeNotes (ts[r - 21]);
@@ -3518,8 +3546,7 @@ void MainComponent::openRoll (int track)
     {
         juce::MessageManager::callAsync ([this] { rollWin.reset(); });
     });
-    rollWin->onImportMidi = [this] { importMidiDialog(); };
-    rollWin->onExportMidi = [this] { exportMidi(); };
+    rollWin->setMidiCallbacks ([this] { importMidiDialog(); }, [this] { exportMidi(); });
 }
 
 void MainComponent::addInstrumentTrack()

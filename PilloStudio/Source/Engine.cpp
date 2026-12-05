@@ -594,14 +594,14 @@ void Engine::renderInstrument (Track& t, float* l, float* r, int m, juce::int64 
             {
                 const juce::int64 ne = (juce::int64) ((n.start + n.len) * secPerBeat * sampleRate);
                 if (ne >= base && ne < base + m)
-                    midi.addEvent (juce::MidiMessage::noteOff (1, n.pitch), (int) (ne - base));
+                    midi.addEvent (juce::MidiMessage::noteOff (1, juce::jlimit (0, 127, n.pitch + t.transpose.load())), (int) (ne - base));
             }
             for (auto& n : t.notes)
             {
                 if (n.muted) continue;
                 const juce::int64 ns = (juce::int64) (n.start * secPerBeat * sampleRate);
                 if (ns >= base && ns < base + m)
-                    midi.addEvent (juce::MidiMessage::noteOn (1, n.pitch, (juce::uint8) juce::jlimit (1, 127, n.vel)), (int) (ns - base));
+                    midi.addEvent (juce::MidiMessage::noteOn (1, juce::jlimit (0, 127, n.pitch + t.transpose.load()), (juce::uint8) juce::jlimit (1, 127, n.vel)), (int) (ns - base));
             }
         }
     }
@@ -1110,6 +1110,7 @@ bool Engine::saveProject (const juce::File& file)
             o->setProperty ("inserts", fxArr);
         }
         o->setProperty ("colour", (juce::int64) t.colour.load());
+        o->setProperty ("transpose", t.transpose.load());
         juce::String rel;
         if (t.length.load() > 0)
         {
@@ -1165,6 +1166,7 @@ bool Engine::loadProject (const juce::File& file)
             t.reverb = (float) (double) o.getProperty ("reverb", 0.0);
             t.pan    = (float) (double) o.getProperty ("pan", 0.0);
             t.colour = (juce::uint32) (juce::int64) o.getProperty ("colour", (juce::int64) 0);
+            t.transpose = (int) o.getProperty ("transpose", 0);
             t.hpfOn = (bool) o.getProperty ("hpf", false);
             t.comp = (float) (double) o.getProperty ("comp", 0.0);
             for (int pn = 0; pn < 2; ++pn)
@@ -1471,6 +1473,7 @@ std::unique_ptr<juce::AudioPluginInstance> Engine::createPrepared (const juce::P
     if (inst->getBusCount (false) > 0) lay.getChannelSet (false, 0) = juce::AudioChannelSet::stereo();
     inst->setBusesLayout (lay);
     inst->setRateAndBufferSizeDetails (sampleRate, scratch.getNumSamples());
+    inst->setPlayHead (&head);
     if (state != nullptr && state->getSize() > 0)
         inst->setStateInformation (state->getData(), (int) state->getSize());
     inst->prepareToPlay (sampleRate, scratch.getNumSamples());

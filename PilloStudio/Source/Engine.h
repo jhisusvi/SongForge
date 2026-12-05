@@ -50,6 +50,7 @@ struct Track
     std::atomic<float> meterL { 0.0f }, meterR { 0.0f };   // pico desde la ultima lectura (la interfaz lo pone a 0)
     // Pista de instrumento (plugin VST3 + notas MIDI)
     std::atomic<bool> isInstrument { false };
+    std::atomic<int> transpose { 0 };                // semitonos al reproducir las notas de este canal
     std::unique_ptr<juce::AudioPluginInstance> instrument;
     juce::CriticalSection instLock;
     std::vector<Note> notes;
@@ -214,6 +215,27 @@ private:
     juce::AudioBuffer<float> fxBuf { 8, 16384 };
     std::atomic<bool> playing { false }, recording { false };
     std::atomic<juce::int64> pos { 0 };
+    // Informacion de transporte para los plugins (tempo, posicion): Vital y otros sincronizan LFO/delay con el BPM del proyecto
+    struct Head : public juce::AudioPlayHead
+    {
+        Engine& e;
+        explicit Head (Engine& en) : e (en) {}
+        juce::Optional<PositionInfo> getPosition() const override
+        {
+            PositionInfo i;
+            const double bpm = juce::jmax (30.0, e.bpm.load());
+            const juce::int64 p = e.pos.load();
+            const double secs = (double) p / juce::jmax (1.0, e.sampleRate);
+            i.setBpm (bpm);
+            i.setTimeSignature (juce::AudioPlayHead::TimeSignature { 4, 4 });
+            i.setTimeInSamples (p);
+            i.setTimeInSeconds (secs);
+            i.setPpqPosition (secs * bpm / 60.0);
+            i.setIsPlaying (e.playing.load());
+            i.setIsRecording (e.recording.load());
+            return i;
+        }
+    } head { *this };
     double sampleRate = 48000.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Engine)

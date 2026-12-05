@@ -171,3 +171,7 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 ### v38
 - Ventanas de plugins, piano roll y voces: ahora pertenecen a la ventana principal (no se quedan abiertas sobre otros programas ni se esconden detras de Pillo).
 - Piano roll: logo y titulo a la izquierda y las herramientas en la misma fila, despues del titulo.
+
+### v39
+- Piano roll: Importar/Exportar MIDI en el menu de la llave; "Sonido del canal" para subir/bajar octavas o semitonos al reproducir (se guarda en el proyecto).
+- Los plugins ahora reciben el tempo y la posicion del proyecto (como en un DAW), para que Vital sincronice igual que en FL Studio.

@@ -336,6 +336,7 @@ public:
     void resized() override;
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xffe8e8e8)); }
     juce::Component& getToolRow() { return toolRow; }
+    std::function<void()> importMidiFn, exportMidiFn;
 private:
     juce::Component toolRow;
     void showToolsMenu();
@@ -398,6 +399,11 @@ public:
     }
     int track;
     std::function<void()> onImportMidi, onExportMidi;
+    void setMidiCallbacks (std::function<void()> imp, std::function<void()> exp)
+    {
+        onImportMidi = imp; onExportMidi = exp;
+        if (host != nullptr) { host->importMidiFn = std::move (imp); host->exportMidiFn = std::move (exp); }
+    }
 private:
     PianoRollHost* host = nullptr;
     int toolsX = 240;
