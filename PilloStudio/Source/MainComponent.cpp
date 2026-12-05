@@ -2245,6 +2245,7 @@ MainComponent::MainComponent()
     voicesBtn.onClick = [this] { openVoices(); };
     updBtn.onClick    = [this] { showUpdateMenu(); };
     saveNowBtn.onClick = [this] { saveChangesNow(); };
+    addChildComponent (profilePic);
     profileBtn.onClick = [this] { showProfileMenu(); };
     updateProfileButton();
     {
@@ -4151,6 +4152,7 @@ void MainComponent::resized()
     voicesBtn.setBounds (row.removeFromLeft (76).reduced (2));
     updBtn.setBounds (row.removeFromLeft (90).reduced (2));
     saveNowBtn.setBounds (row.removeFromLeft (140).reduced (2));
+    if (profilePic.isVisible()) profilePic.setBounds (row.removeFromLeft (row.getHeight()).reduced (1));
     profileBtn.setBounds (row.removeFromLeft (170).reduced (2));
 
     auto row2 = top.removeFromTop (36);

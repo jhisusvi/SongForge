@@ -152,3 +152,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 
 ### v32
 - Boton "Perfiles" junto a Guardar cambios: perfiles de artista (voz activa, armonias, mezcla y cadena de efectos del canal). Se pueden crear todos los que quieras, aplicarlos, actualizarlos y borrarlos. Se guardan en ~/SongForge/artists.
+
+### v33
+- Perfiles: foto del artista (menu del perfil > Poner o cambiar la foto). Se ve junto al boton y en la lista.

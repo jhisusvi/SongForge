@@ -522,6 +522,7 @@ private:
 
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
     juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" }, saveNowBtn { "Guardar cambios" }, profileBtn { "Perfiles" };
+    juce::ImageComponent profilePic;
     void showProfileMenu();
     void updateProfileButton();
     juce::StringArray listProfiles() const;

@@ -17,6 +17,15 @@ juce::File profileFile (const juce::String& name)
     return artistsDir().getChildFile (juce::File::createLegalFileName (name) + ".json");
 }
 juce::File activeFile() { return artistsDir().getChildFile ("active.txt"); }
+juce::File photoFile (const juce::String& name) { return artistsDir().getChildFile (juce::File::createLegalFileName (name) + ".photo"); }
+juce::Image loadPhoto (const juce::String& name, int size)
+{
+    auto img = juce::ImageFileFormat::loadFrom (photoFile (name));
+    if (! img.isValid()) return {};
+    const int s = juce::jmin (img.getWidth(), img.getHeight());       // recorte cuadrado centrado
+    return img.getClippedImage ({ (img.getWidth() - s) / 2, (img.getHeight() - s) / 2, s, s })
+              .rescaled (size, size, juce::Graphics::highResamplingQuality);
+}
 }
 
 juce::StringArray MainComponent::listProfiles() const
@@ -159,6 +168,10 @@ void MainComponent::updateProfileButton()
 {
     const auto a = activeFile().loadFileAsString().trim();
     profileBtn.setButtonText (a.isEmpty() ? U ("Perfiles") : U ("Perfil: ") + a);
+    const auto img = a.isEmpty() ? juce::Image() : loadPhoto (a, 48);
+    profilePic.setImage (img);
+    const bool show = img.isValid();
+    if (show != profilePic.isVisible()) { profilePic.setVisible (show); resized(); }
 }
 
 void MainComponent::showProfileMenu()
@@ -178,8 +191,12 @@ void MainComponent::showProfileMenu()
         juce::PopupMenu sub;
         sub.addItem (100 + i * 10, U ("Aplicar al canal seleccionado (voz + mezcla + efectos)"), track >= 0);
         sub.addItem (101 + i * 10, U ("Usar solo la voz y las armon\xc3\xad" "as"));
+        sub.addItem (103 + i * 10, U ("Poner o cambiar la foto del artista..."));
         sub.addItem (102 + i * 10, U ("Borrar perfil"));
-        m.addSubMenu (names[i] + (names[i] == active ? U ("  (activo)") : juce::String()), sub);
+        std::unique_ptr<juce::Drawable> icon;
+        const auto ph = loadPhoto (names[i], 24);
+        if (ph.isValid()) { auto di = std::make_unique<juce::DrawableImage>(); di->setImage (ph); icon = std::move (di); }
+        m.addSubMenu (names[i] + (names[i] == active ? U ("  (activo)") : juce::String()), sub, true, std::move (icon));
     }
     if (names.isEmpty()) m.addItem (3, U ("(aun no hay perfiles)"), false);
 
@@ -215,9 +232,24 @@ void MainComponent::showProfileMenu()
             if (i < 0 || i >= names.size()) return;
             if (act == 0) sp->applyProfile (names[i], track, false);
             else if (act == 1) sp->applyProfile (names[i], track, true);
+            else if (act == 3)
+            {
+                const auto nm = names[i];
+                sp->chooser = std::make_unique<juce::FileChooser> (U ("Foto del artista"), juce::File::getSpecialLocation (juce::File::userPicturesDirectory), "*.png;*.jpg;*.jpeg;*.bmp;*.gif");
+                sp->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [sp, nm] (const juce::FileChooser& fc)
+                {
+                    const auto f = fc.getResult();
+                    if (sp == nullptr || f == juce::File()) return;
+                    if (! juce::ImageFileFormat::loadFrom (f).isValid()) { sp->setStatus (U ("Ese archivo no es una imagen.")); return; }
+                    f.copyFileTo (photoFile (nm));
+                    sp->updateProfileButton();
+                    sp->setStatus (U ("Foto guardada en el perfil \"") + nm + "\".");
+                });
+            }
             else
             {
                 profileFile (names[i]).deleteFile();
+                photoFile (names[i]).deleteFile();
                 if (active == names[i]) activeFile().deleteFile();
                 sp->updateProfileButton();
                 sp->setStatus (U ("Perfil borrado."));
