@@ -155,3 +155,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 
 ### v33
 - Perfiles: foto del artista (menu del perfil > Poner o cambiar la foto). Se ve junto al boton y en la lista.
+
+### v34
+- Generar cancion: nuevo selector "Artista". Al elegir un perfil, se separa la voz y se cambia a la voz de ese artista (y deja activas sus armonias).

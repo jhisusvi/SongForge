@@ -2120,6 +2120,17 @@ SongPanel::SongPanel()
     voiceBox.addItem ("Hombre", 2);
     voiceBox.addItem ("Mujer", 3);
     voiceBox.setSelectedId (1, juce::dontSendNotification);
+    profileLbl.setText ("Artista", juce::dontSendNotification);
+    profileBox.addItem (U ("Voz activa del m\xc3\xb3" "dulo de Voces"), 1);
+    profileBox.setSelectedId (1, juce::dontSendNotification);
+    profileBox.onChange = [this]
+    {
+        if (profileBox.getSelectedId() > 1)       // elegir un artista implica separar y cambiar la voz
+        {
+            sepToggle.setToggleState (true, juce::dontSendNotification);
+            voiceToggle.setToggleState (true, juce::dontSendNotification);
+        }
+    };
     sepToggle.setButtonText (U ("Al terminar, separar en voz, bater\xc3\xad" "a, bajo y otros"));
     voiceToggle.setButtonText (U ("Y cambiar la voz a la voz activa del m\xc3\xb3" "dulo de Voces"));
     sepToggle.onClick = [this] { if (! sepToggle.getToggleState()) voiceToggle.setToggleState (false, juce::dontSendNotification); };
@@ -2136,6 +2147,7 @@ SongPanel::SongPanel()
         r.vocal = juce::jmax (0, voiceBox.getSelectedId() - 1);
         r.autoSeparate = sepToggle.getToggleState();
         r.autoVoice = voiceToggle.getToggleState();
+        if (profileBox.getSelectedId() > 1) r.profile = profileBox.getText();
         if (r.style.isEmpty())
         {
             setStatus (U ("Escribe un estilo primero."));
@@ -2145,7 +2157,7 @@ SongPanel::SongPanel()
     };
 
     for (juce::Component* c : { (juce::Component*) &styleLbl, (juce::Component*) &lyricsLbl, (juce::Component*) &durLbl,
-                                (juce::Component*) &voiceLbl, (juce::Component*) &status, (juce::Component*) &styleBox,
+                                (juce::Component*) &voiceLbl, (juce::Component*) &profileLbl, (juce::Component*) &profileBox, (juce::Component*) &status, (juce::Component*) &styleBox,
                                 (juce::Component*) &lyricsBox, (juce::Component*) &durSlider, (juce::Component*) &voiceBox,
                                 (juce::Component*) &genBtn, (juce::Component*) &sepToggle, (juce::Component*) &voiceToggle })
         addAndMakeVisible (c);
@@ -2164,6 +2176,10 @@ void SongPanel::resized()
     auto row2 = r.removeFromTop (30);
     voiceLbl.setBounds (row2.removeFromLeft (90));
     voiceBox.setBounds (row2.removeFromLeft (160));
+    r.removeFromTop (6);
+    auto row3 = r.removeFromTop (30);
+    profileLbl.setBounds (row3.removeFromLeft (90));
+    profileBox.setBounds (row3.removeFromLeft (260));
     r.removeFromTop (6);
     sepToggle.setBounds (r.removeFromTop (24));
     voiceToggle.setBounds (r.removeFromTop (24));
@@ -2601,6 +2617,7 @@ void MainComponent::openSongPanel()
         songWin = std::make_unique<SongWindow>();
         songWin->panel->onGenerate = [this] (const SongRequest& r) { startGeneration (r, false); };
     }
+    songWin->panel->setProfiles (listProfiles(), activeProfileName());
     songWin->setVisible (true);
     songWin->toFront (true);
 }
@@ -2626,7 +2643,7 @@ bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
             sp->setStatus (msg);
             if (sp->songWin != nullptr) sp->songWin->panel->setStatus (msg);
         },
-        [sp, fromChat, trackName, doSep = req.autoSeparate, doVoice = req.autoVoice] (juce::File file, juce::String err)
+        [sp, fromChat, trackName, doSep = req.autoSeparate, doVoice = req.autoVoice, profile = req.profile] (juce::File file, juce::String err)
         {
             if (sp == nullptr) return;
             auto finishMsg = [sp, fromChat] (const juce::String& m)
@@ -2657,9 +2674,10 @@ bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
             finishMsg (ok ? juce::String::fromUTF8 ("Listo, la canci\xc3\xb3n est\xc3\xa1 en el canal \"") + trackName + juce::String::fromUTF8 ("\". Dale a Play.")
                           : juce::String::fromUTF8 ("Se gener\xc3\xb3 pero no pude leer el archivo: ") + file.getFullPathName());
             if (ok && doSep)
-                sp->startSeparation (t, fromChat, [sp, doVoice, fromChat] (int vocalsTrack)
+                sp->startSeparation (t, fromChat, [sp, doVoice, fromChat, profile] (int vocalsTrack)
                 {
                     if (sp == nullptr || ! doVoice || vocalsTrack < 0) return;
+                    if (profile.isNotEmpty()) sp->applyProfile (profile, -1, true);      // deja activa la voz y las armonias del artista
                     auto say = [sp, fromChat] (const juce::String& m) { sp->setStatus (m); if (fromChat) sp->chat.addLine ("Jhivi", m); };
                     auto* vs = sp->ensureVoiceStudio();
                     if (vs == nullptr || ! vs->hasUsableVoice())

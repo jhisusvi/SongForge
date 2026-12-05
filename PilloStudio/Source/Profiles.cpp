@@ -164,6 +164,8 @@ bool MainComponent::applyProfile (const juce::String& name, int track, bool voic
     return true;
 }
 
+juce::String MainComponent::activeProfileName() const { return activeFile().loadFileAsString().trim(); }
+
 void MainComponent::updateProfileButton()
 {
     const auto a = activeFile().loadFileAsString().trim();

@@ -12,6 +12,7 @@ struct SongRequest
     double duration = 60.0;
     int vocal = 0;            // 0 auto, 1 hombre, 2 mujer
     bool autoSeparate = false;   // al terminar: separar en voz/bateria/bajo/otros
+    juce::String profile;         // perfil de artista cuya voz se usa al cambiar la voz ("" = voz activa)
     bool autoVoice = false;      // ademas: cambiar la voz con la voz activa del modulo de Voces
 };
 

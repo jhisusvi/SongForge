@@ -333,8 +333,20 @@ public:
         if (style.isNotEmpty()) styleBox.setText (style);
         lyricsBox.setText (lyrics);
     }
+    void setProfiles (const juce::StringArray& names, const juce::String& active)
+    {
+        const auto cur = profileBox.getSelectedId() > 1 ? profileBox.getText() : active;
+        profileBox.clear (juce::dontSendNotification);
+        profileBox.addItem (juce::String::fromUTF8 ("Voz activa del m\xc3\xb3" "dulo de Voces"), 1);
+        for (int i = 0; i < names.size(); ++i) profileBox.addItem (names[i], 2 + i);
+        int id = 1;
+        for (int i = 0; i < names.size(); ++i) if (names[i] == cur) id = 2 + i;
+        profileBox.setSelectedId (id, juce::dontSendNotification);
+    }
     void resized() override;
 private:
+    juce::Label profileLbl;
+    juce::ComboBox profileBox;
     juce::Label styleLbl, lyricsLbl, durLbl, voiceLbl, status;
     juce::TextEditor styleBox, lyricsBox;
     juce::Slider durSlider;
@@ -353,7 +365,7 @@ public:
         setContentOwned (panel, true);
         setResizable (true, false);
         setResizeLimits (420, 380, 1200, 1000);
-        centreWithSize (560, 520);
+        centreWithSize (560, 560);
         setVisible (true);
     }
     void closeButtonPressed() override { setVisible (false); }    // se conserva el texto
@@ -523,6 +535,7 @@ private:
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
     juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" }, saveNowBtn { "Guardar cambios" }, profileBtn { "Perfiles" };
     juce::ImageComponent profilePic;
+    juce::String activeProfileName() const;
     void showProfileMenu();
     void updateProfileButton();
     juce::StringArray listProfiles() const;
