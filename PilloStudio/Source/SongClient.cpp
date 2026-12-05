@@ -223,6 +223,59 @@ void SongClient::convertVoice (const juce::File& source, const juce::File& refer
     });
 }
 
+void SongClient::speak (const juce::String& text, const juce::String& voiceName, int rate,
+                        std::function<void (juce::String)> onStatus,
+                        std::function<void (juce::File, juce::String)> onDone)
+{
+    bool expected = false;
+    if (! state->busy.compare_exchange_strong (expected, true))
+        return;
+    auto st = state;
+    juce::Thread::launch ([st, text, voiceName, rate, onStatus, onDone]
+    {
+        auto say = [onStatus] (const juce::String& m) { juce::MessageManager::callAsync ([onStatus, m] { onStatus (m); }); };
+        auto finish = [st, onDone] (const juce::File& f, const juce::String& err)
+        {
+            st->busy = false;
+            juce::MessageManager::callAsync ([onDone, f, err] { onDone (f, err); });
+        };
+        const auto err = ensureServer (*st, say);
+        if (err.isNotEmpty()) { finish ({}, err); return; }
+        say ("Generando la voz hablada...");
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("text", text);
+        obj->setProperty ("voice", voiceName);
+        obj->setProperty ("rate", rate);
+        juce::var reply;
+        if (callServer (*st, say, "/tts", juce::JSON::toString (juce::var (obj)), 5 * 60 * 1000, reply))
+        {
+            const auto path = reply["path"].toString();
+            if (path.isNotEmpty()) finish (juce::File (path), {});
+            else finish ({}, "Error del servidor: " + reply["detail"].toString());
+        }
+        else
+            finish ({}, "No pude hablar con el servidor local.");
+    });
+}
+
+void SongClient::ttsVoices (std::function<void (juce::StringArray)> onDone)
+{
+    auto st = state;
+    juce::Thread::launch ([st, onDone]
+    {
+        juce::StringArray out;
+        const auto err = ensureServer (*st, [] (const juce::String&) {});
+        if (err.isEmpty())
+        {
+            juce::var reply;
+            if (callServer (*st, [] (const juce::String&) {}, "/tts_voices", "{}", 40000, reply))
+                if (auto* arr = reply["voices"].getArray())
+                    for (auto& v : *arr) out.add (v.toString());
+        }
+        juce::MessageManager::callAsync ([onDone, out] { onDone (out); });
+    });
+}
+
 void SongClient::startTraining (const juce::String& name, const juce::File& datasetDir, int steps, bool singing,
                                 std::function<void (juce::String)> onStatus,
                                 std::function<void (juce::String)> onDone)

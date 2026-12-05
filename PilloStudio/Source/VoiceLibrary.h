@@ -9,6 +9,7 @@ struct VoiceModel
 {
     juce::String id, name, kind = "sample", sample, checkpoint, config;
     bool singing = true;
+    int pitch = 0, quality = 50;      // ajustes guardados con "Guardar cambios"
 };
 
 class VoiceLibrary
@@ -73,6 +74,7 @@ public:
             o->setProperty ("kind", v.kind);   o->setProperty ("sample", v.sample);
             o->setProperty ("checkpoint", v.checkpoint); o->setProperty ("config", v.config);
             o->setProperty ("singing", v.singing);
+            o->setProperty ("pitch", v.pitch);  o->setProperty ("quality", v.quality);
             arr.add (juce::var (o));
         }
         root->setProperty ("voices", arr);
@@ -92,6 +94,7 @@ public:
                 v.kind = o["kind"].toString();       v.sample = o["sample"].toString();
                 v.checkpoint = o["checkpoint"].toString(); v.config = o["config"].toString();
                 v.singing = (bool) o.getProperty ("singing", true);
+                v.pitch = (int) o.getProperty ("pitch", 0);  v.quality = (int) o.getProperty ("quality", 50);
                 if (v.id.isNotEmpty()) voices.add (v);
             }
         if (find (activeId) == nullptr)

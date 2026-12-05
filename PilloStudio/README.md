@@ -45,6 +45,12 @@ Son disenos originales, no copias de plugins comerciales.
 - **Pillo Synth** con manejo tipo "ROMpler": pantalla con categorias y 45 sonidos, Filter Modifier, Amp Modifier, Master Filter, Delay, Reverb, Output y arpegiador. El boton "Editar sonido" abre los controles internos.
 - Los mandos de todos los instrumentos internos tienen aspecto plateado nuevo.
 
+## v28
+- Modulo de voces: **Guardar cambios** (guarda transposicion, calidad y tipo de voz en cada voz).
+- **Voces mixtas**: hasta 4 voces con porcentaje cada una -> voz nueva.
+- **Texto a voz**: voces de Windows (servidor `/tts`), con opcion de pasarlas por una de tus voces.
+- **Armonias** configurables: hasta 4, con tono, volumen, pan, retraso y fino; modo rapido o con IA; plantillas y guardado de ajustes.
+
 ## v27
 - Cambio de voz: calidad por defecto 50 (rango hasta 100) para que suene menos robotico.
 

@@ -2670,6 +2670,7 @@ VoiceStudio* MainComponent::ensureVoiceStudio()
         juce::Component::SafePointer<MainComponent> sp (this);
         h.setStatus = [sp] (const juce::String& m) { if (sp != nullptr) sp->setStatus (m); };
         h.showProblem = [sp] (const juce::String& t, const juce::String& m) { if (sp != nullptr) sp->showProblem (t, m); };
+        h.syncChannels = [sp] { if (sp != nullptr) sp->syncAll(); };
         h.addChannel = [sp] (const juce::String& name, const juce::File& wav) -> int
         {
             if (sp == nullptr) return -1;

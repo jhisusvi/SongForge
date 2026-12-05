@@ -45,6 +45,13 @@ public:
                        std::function<void (juce::String)> onStatus,
                        std::function<void (juce::File, juce::String)> onDone);
 
+    // Texto a voz con las voces de Windows. onDone: archivo wav y error
+    void speak (const juce::String& text, const juce::String& voiceName, int rate,
+                std::function<void (juce::String)> onStatus,
+                std::function<void (juce::File, juce::String)> onDone);
+    // Lista de voces de Windows instaladas: "Nombre|es-ES"
+    void ttsVoices (std::function<void (juce::StringArray)> onDone);
+
     // Entrenamiento de una voz (el servidor lo hace en segundo plano; se consulta con trainStatus)
     void startTraining (const juce::String& name, const juce::File& datasetDir, int steps, bool singing,
                         std::function<void (juce::String)> onStatus,

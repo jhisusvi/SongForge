@@ -47,6 +47,13 @@ VoiceStudio::VoiceStudio (Engine& e, SongClient& sc, Hooks h) : engine (e), clie
     singToggle.setButtonText (T ("Voz cantada (sigue la melod\xc3\xad" "a)"));
     harmToggle.setButtonText (T ("Crear armon\xc3\xad" "as (+4 y +7 semitonos)"));
     for (auto* b : { &singToggle, &harmToggle }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
+    harmToggle.setVisible (false);
+    harmToggle.setToggleState (false, juce::dontSendNotification);
+    for (auto* b : { &mixBtn, &ttsBtn, &harmBtn, &saveBtn }) { b->setWantsKeyboardFocus (false); addAndMakeVisible (b); }
+    mixBtn.onClick = [this] { openMixDialog(); };
+    ttsBtn.onClick = [this] { openTtsDialog(); };
+    harmBtn.onClick = [this] { openHarmonyDialog(); };
+    saveBtn.onClick = [this] { saveChanges(); };
 
     logBox.setMultiLine (true);
     logBox.setReadOnly (true);
@@ -273,16 +280,25 @@ void VoiceStudio::runConversion (const juce::File& tempSrc, const juce::String& 
             if (err.isNotEmpty())
             {
                 sp->converting = false;
+                sp->harmApply.clear();
                 tempSrc.deleteFile();
                 sp->log ("ERROR: " + err);
                 sp->hooks.showProblem (T ("No pude cambiar la voz"), err + T ("\n\nDetalle en: ") + "%USERPROFILE%\\SongForge\\convert.log");
                 return;
             }
             juce::String suffix;
-            if (index > 0)
+            const bool harmMode = ! sp->harmApply.empty();
+            if (index > 0 || harmMode)
                 suffix = T (" arm ") + juce::String (shifts[index] > 0 ? "+" : "") + juce::String (shifts[index]);
             const auto chName = baseName.substring (0, 12) + " - " + voiceName.substring (0, 12) + suffix;
             const int ch = sp->hooks.addChannel ? sp->hooks.addChannel (chName, out) : -1;
+            if (harmMode && ch >= 0 && ch < sp->engine.getNumTracks() && index < sp->harmApply.size())
+            {
+                auto& tr = sp->engine.tracks[(size_t) ch];
+                tr.gainDb = sp->harmApply[index].gainDb;
+                tr.pan = sp->harmApply[index].pan;
+                if (sp->hooks.syncChannels) sp->hooks.syncChannels();
+            }
             sp->log (ch >= 0 ? T ("Listo: canal \"") + chName + "\"" : T ("Convertido, pero no pude crear el canal. Archivo: ") + out.getFullPathName());
             sp->refreshTracks();
             if (index + 1 < shifts.size())
@@ -290,6 +306,7 @@ void VoiceStudio::runConversion (const juce::File& tempSrc, const juce::String& 
             else
             {
                 sp->converting = false;
+                sp->harmApply.clear();
                 tempSrc.deleteFile();
                 sp->hooks.setStatus (T ("Cambio de voz terminado."));
             }
@@ -744,6 +761,9 @@ void VoiceStudio::selectedRowsChanged (int row)
     {
         library.activeId = library.voices[row].id;
         library.save();
+        pitchSlider.setValue (library.voices[row].pitch, juce::dontSendNotification);
+        qualitySlider.setValue (library.voices[row].quality, juce::dontSendNotification);
+        singToggle.setToggleState (library.voices[row].singing, juce::dontSendNotification);
         voiceList.repaint();
     }
 }
@@ -790,11 +810,22 @@ void VoiceStudio::resized()
     qualitySlider.setBounds (r.removeFromTop (26));
     r.removeFromTop (6);
     singToggle.setBounds (r.removeFromTop (26));
-    harmToggle.setBounds (r.removeFromTop (26));
     r.removeFromTop (8);
     convertBtn.setBounds (r.removeFromTop (44));
     r.removeFromTop (6);
-    testBtn.setBounds (r.removeFromTop (30));
+    {
+        auto row = r.removeFromTop (30);
+        testBtn.setBounds (row.removeFromLeft (row.getWidth() / 2).withTrimmedRight (3));
+        saveBtn.setBounds (row.withTrimmedLeft (3));
+    }
+    r.removeFromTop (6);
+    {
+        auto row = r.removeFromTop (30);
+        const int w = row.getWidth() / 3;
+        mixBtn.setBounds (row.removeFromLeft (w).withTrimmedRight (3));
+        ttsBtn.setBounds (row.removeFromLeft (w).withTrimmedRight (3));
+        harmBtn.setBounds (row);
+    }
     r.removeFromTop (10);
     logBox.setBounds (r);
 }

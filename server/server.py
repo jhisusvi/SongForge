@@ -233,6 +233,61 @@ def convert(req: ConvertRequest):
     return {"path": str(wavs[0])}
 
 
+
+# ---------------- texto a voz (voces de Windows; despues se puede pasar por Seed-VC) ----------------
+class TtsRequest(BaseModel):
+    text: str
+    voice: str = ""      # nombre de la voz de Windows (vacio = la predeterminada)
+    rate: int = 0        # -10 .. 10
+
+
+def _powershell(script: str, timeout: int = 120):
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                          capture_output=True, text=True, creationflags=flags, timeout=timeout, encoding="utf-8", errors="replace")
+
+
+@app.post("/tts_voices")
+def tts_voices():
+    script = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+              "$s.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object { $_.VoiceInfo.Name + '|' + $_.VoiceInfo.Culture.Name }")
+    try:
+        proc = _powershell(script, 30)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail="No pude listar las voces: " + str(exc))
+    voices = [l.strip() for l in proc.stdout.splitlines() if "|" in l]
+    return {"voices": voices}
+
+
+@app.post("/tts")
+def tts(req: TtsRequest):
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="No hay texto")
+    out = OUT_DIR / f"tts_{int(time.time() * 1000)}.wav"
+    txt = OUT_DIR / f"tts_{int(time.time() * 1000)}.txt"
+    txt.write_text(text, encoding="utf-8")
+    rate = max(-10, min(10, req.rate))
+    voice = req.voice.replace("'", "")
+    script = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+              + ("$s.SelectVoice('" + voice + "'); " if voice else "")
+              + f"$s.Rate = {rate}; $s.SetOutputToWaveFile('{out}'); "
+              + f"$s.Speak([System.IO.File]::ReadAllText('{txt}', [System.Text.Encoding]::UTF8)); $s.Dispose()")
+    try:
+        proc = _powershell(script, 300)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail="Fallo el texto a voz: " + str(exc))
+    finally:
+        try:
+            txt.unlink()
+        except OSError:
+            pass
+    if proc.returncode != 0 or not out.exists():
+        tail = (proc.stderr.strip().splitlines() or ["error desconocido"])[-1]
+        raise HTTPException(status_code=500, detail="Fallo el texto a voz: " + tail)
+    return {"path": str(out)}
+
+
 # ---------------- entrenamiento de voces (Seed-VC fine-tuning) ----------------
 TRAIN = {"running": False, "name": "", "proc": None, "returncode": None, "log": None, "started": 0.0, "steps": 0}
 TRAIN_LOCK = threading.Lock()

@@ -14,6 +14,7 @@ public:
     {
         std::function<int (const juce::String& name, const juce::File& wav)> addChannel;      // crea un canal con ese audio
         std::function<void (const juce::String&)> setStatus;
+        std::function<void()> syncChannels;                                                  // refresca los canales en pantalla
         std::function<void (const juce::String& title, const juce::String& msg)> showProblem;
     };
 
@@ -29,6 +30,28 @@ public:
     // Crea una voz a partir de una muestra (archivo) y la deja activa
     void addSampleVoice (const juce::File& sample, const juce::String& name);
 
+    // Ajuste de una armonia (hasta 4 a la vez)
+    struct HarmSetting
+    {
+        bool on = false;
+        int semis = 0;           // semitonos
+        float gainDb = -4.0f;    // volumen respecto al original
+        float pan = 0.0f;        // -1..1
+        int delayMs = 0;         // retraso para que suene mas natural
+        int detuneCents = 0;     // desafinado fino
+    };
+    static std::vector<HarmSetting> loadHarmony();
+    static void saveHarmony (const std::vector<HarmSetting>&);
+
+    void openMixDialog();       // voces mixtas (hasta 4 voces)
+    void openTtsDialog();       // texto a voz
+    void openHarmonyDialog();   // armonias con opciones
+    void saveChanges();         // guarda los ajustes de la voz activa
+
+    class MixPanel;
+    class TtsPanel;
+    class HarmPanel;
+
     void paint (juce::Graphics&) override;
     void resized() override;
     void visibilityChanged() override { if (isVisible()) refreshTracks(); }
@@ -42,6 +65,10 @@ private:
     juce::ListBox voiceList { "voces", this };
     juce::TextButton newSampleBtn { "+ Voz con una muestra" }, trainBtn { "+ Entrenar una voz" }, deleteBtn { "Borrar voz" },
                      stopTrainBtn { "Parar entrenamiento" }, convertBtn { "CONVERTIR" };
+    juce::TextButton mixBtn { "Voces mixtas..." }, ttsBtn { "Texto a voz..." }, harmBtn { "Armonias..." }, saveBtn { "Guardar cambios" };
+    std::vector<HarmSetting> harmApply;      // armonias en curso (modo IA)
+    void createHarmonies (int track, std::vector<HarmSetting> hs, int mode);   // mode 0 rapido, 1 con la voz activa (IA)
+    static bool buildWeightedReference (const juce::Array<juce::File>& files, const std::vector<float>& weights, const juce::File& dest);
     juce::TextButton testBtn { "Probar voz (10 s)" }, exportBtn { "Exportar voz" }, importBtn { "Importar voz" }, addSamplesBtn { "+ Muestras a esta voz" };
     double trainFrac = -1.0;
     int trainStep = 0, trainSteps = 0;
