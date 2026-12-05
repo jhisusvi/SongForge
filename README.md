@@ -139,3 +139,7 @@ No incluidas todavía (necesitan más trabajo): influencia del audio (requiere s
 
 Registros por si algo falla: `%USERPROFILE%\SongForge\server.log` y `acestep.log`.
 Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
+
+### v30
+- Pillo Key ahora manda la tonalidad automaticamente a todos los Pillo Tune abiertos (al detectar o cambiarla a mano).
+- Las ventanas de plugins, piano roll y voces se quedan por encima de Pillo al hacer clic en otro lugar (no tapan otros programas).

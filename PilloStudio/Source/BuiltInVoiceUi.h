@@ -338,10 +338,9 @@ public:
         sendBtn.setButtonText (juce::String::fromUTF8 ("Enviar a Pillo Tune"));
         sendBtn.onClick = [this]
         {
-            keyShare().root = (int) proc.get ("root");
-            keyShare().minor = (int) proc.get ("scale");
-            ++keyShare().serial;
-            status = juce::String::fromUTF8 ("Tonalidad enviada. En Pillo Tune activa \"Usar Pillo Key\".");
+            const int n = sendKeyToTunes ((int) proc.get ("root"), (int) proc.get ("scale"));
+            status = n > 0 ? juce::String::fromUTF8 ("Tonalidad enviada a ") + juce::String (n) + " Pillo Tune."
+                           : juce::String::fromUTF8 ("No hay ning\xc3\xban Pillo Tune cargado. Anade uno en un canal.");
             repaint();
         };
         addAndMakeVisible (sendBtn);
@@ -462,8 +461,20 @@ private:
     void timerCallback() override
     {
         if (proc.listening.load() && proc.analyzer.frames > 4) proc.commitResult();
+        // cualquier cambio de tonalidad (detectada o a mano) se manda solo a los Pillo Tune
+        const int r = (int) proc.get ("root"), mi = (int) proc.get ("scale");
+        if (r != lastRoot || mi != lastMinor)
+        {
+            if (lastRoot >= 0)
+            {
+                const int n = sendKeyToTunes (r, mi);
+                if (n > 0) status = juce::String::fromUTF8 ("Enviado a ") + juce::String (n) + " Pillo Tune.";
+            }
+            lastRoot = r; lastMinor = mi;
+        }
         repaint();
     }
+    int lastRoot = -1, lastMinor = -1;
     KeyFinder& proc;
     FaderLnF look;
     ComboCell rootBox, scaleBox;

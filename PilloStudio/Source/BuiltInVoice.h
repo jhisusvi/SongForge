@@ -219,6 +219,10 @@ private:
 };
 
 //==============================================================================
+class AutoTune;
+inline void registerTune (AutoTune* t, bool add);
+inline int sendKeyToTunes (int root, int minor);     // pone la tonalidad en todos los Pillo Tune abiertos; devuelve cuantos
+
 // PILLO KEY: detector de tonalidad (no cambia el sonido)
 class KeyFinder : public Base
 {
@@ -285,6 +289,7 @@ public:
         setParam ("root", (float) r);
         setParam ("scale", (float) mi);
         confidence = conf;
+        sendKeyToTunes (r, mi);
         return true;
     }
 
@@ -304,7 +309,8 @@ class AutoTune : public Base
 public:
     AutoTune() : Base ("pillo:tune", "Pillo Tune", false,
                        BusesProperties().withInput ("In", juce::AudioChannelSet::stereo(), true).withOutput ("Out", juce::AudioChannelSet::stereo(), true),
-                       layout()) {}
+                       layout()) { registerTune (this, true); }
+    ~AutoTune() override { registerTune (this, false); }
 
     static Layout layout()
     {
@@ -647,3 +653,28 @@ private:
     int dw = 0, bw = 0, lastBM = -1, lastTM = -1;
     float env = 0.0f, lastBass = -99.0f, lastTreb = -99.0f;
 };
+
+//==============================================================================
+// Lista de afinadores abiertos, para que Pillo Key les mande la tonalidad
+inline std::vector<AutoTune*>& tuneList() { static std::vector<AutoTune*> l; return l; }
+inline juce::CriticalSection& tuneLock() { static juce::CriticalSection c; return c; }
+inline void registerTune (AutoTune* t, bool add)
+{
+    const juce::ScopedLock sl (tuneLock());
+    auto& l = tuneList();
+    l.erase (std::remove (l.begin(), l.end(), t), l.end());
+    if (add) l.push_back (t);
+}
+inline int sendKeyToTunes (int root, int minor)
+{
+    keyShare().root = root;
+    keyShare().minor = minor;
+    ++keyShare().serial;
+    const juce::ScopedLock sl (tuneLock());
+    for (auto* t : tuneList())
+    {
+        t->setParam ("root", (float) root);
+        t->setParam ("scale", minor ? 2.0f : 1.0f);
+    }
+    return (int) tuneList().size();
+}

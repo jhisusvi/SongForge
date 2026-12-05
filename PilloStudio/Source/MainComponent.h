@@ -77,6 +77,7 @@ public:
         setContentOwned (ed, true);
         setResizable (ed->isResizable(), false);
         centreWithSize (getWidth(), getHeight());
+        setAlwaysOnTop (true);
         setVisible (true);
     }
     ~PluginWindow() override { clearContentComponent(); }
@@ -310,6 +311,7 @@ public:
         setResizable (true, false);
         setResizeLimits (860, 360, 3000, 2000);
         centreWithSize (1000, 560);
+        setAlwaysOnTop (true);
         setVisible (true);
     }
     void closeButtonPressed() override { if (onClose) onClose (this); }
@@ -495,6 +497,7 @@ private:
     bool updating = false;
     void showProblem (const juce::String& title, const juce::String& msg);
     std::unique_ptr<VoiceWindow> voiceWin;
+    bool lastForeground = true;
     VoiceStudio* voiceStudio = nullptr;
     void openSongPanel();
     void addInstrumentTrack();

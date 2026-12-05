@@ -113,6 +113,7 @@ public:
         setResizable (true, false);
         setResizeLimits (820, 520, 2000, 1400);
         centreWithSize (980, 620);
+        setAlwaysOnTop (true);
         setVisible (true);
     }
     void closeButtonPressed() override { setVisible (false); }

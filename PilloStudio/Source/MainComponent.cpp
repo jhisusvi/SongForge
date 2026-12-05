@@ -4000,6 +4000,17 @@ void MainComponent::showAudioSettings()
 
 void MainComponent::timerCallback()
 {
+    // las ventanas de plugins, piano roll y voces se quedan por encima de Pillo, pero no tapan otros programas
+    {
+        const bool fg = juce::Process::isForegroundProcess();
+        if (fg != lastForeground)
+        {
+            lastForeground = fg;
+            for (auto* w : pluginWindows) w->setAlwaysOnTop (fg);
+            if (rollWin != nullptr) rollWin->setAlwaysOnTop (fg);
+            if (voiceWin != nullptr) voiceWin->setAlwaysOnTop (fg);
+        }
+    }
     {
         const bool down = juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey);
         auto* fc = juce::Component::getCurrentlyFocusedComponent();
