@@ -739,6 +739,14 @@ void PianoRoll::paint (juce::Graphics& g)
         g.setColour (theme::strong);
         g.drawVerticalLine ((int) beatToX (posBeats), (float) rulerH, (float) gb);
     }
+    {   // cuadrito de zoom vertical (rueda del raton encima)
+        const auto zb = juce::Rectangle<float> ((float) getWidth() - (float) barH + 1.0f, 4.0f, (float) barH - 2.0f, (float) rulerH - 8.0f);
+        g.setColour (juce::Colour (0xffc8c8c8));
+        g.fillRoundedRectangle (zb, 3.0f);
+        g.setColour (theme::muted);
+        g.drawRoundedRectangle (zb, 3.0f, 1.0f);
+        g.fillEllipse (zb.getCentreX() - 1.5f, zb.getCentreY() - 1.5f, 3.0f, 3.0f);
+    }
 
     // carril de velocidad
     {
@@ -1082,8 +1090,35 @@ void PianoRoll::mouseUp (const juce::MouseEvent&)
     updateBars();
 }
 
+void PianoRoll::zoomVertical (double factor)
+{
+    const int cy = (rulerH + gridBottom()) / 2;
+    const double p = 127.0 - ((double) (cy - rulerH) + scrollY) / rowH;          // nota en el centro
+    rowH = juce::jlimit (8, 40, (int) std::lround (rowH * factor));
+    scrollY = (127.0 - p) * rowH - (double) (cy - rulerH);
+    clampScroll(); updateBars(); repaint();
+}
+
+void PianoRoll::zoomHorizontal (double factor, double anchorX)
+{
+    const double anchorBeat = xToBeat (anchorX);
+    beatW = juce::jlimit (16.0, 160.0, beatW * factor);
+    scrollX = anchorBeat * beatW - (anchorX - keyW);
+    clampScroll(); updateBars(); repaint();
+}
+
 void PianoRoll::mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
+    if (e.y < rulerH && e.x >= getWidth() - barH)                 // cuadrito de zoom vertical
+    {
+        zoomVertical (1.0 + w.deltaY * 0.6);
+        return;
+    }
+    if (e.y < rulerH && e.x >= keyW)                              // linea de tiempo: zoom horizontal
+    {
+        zoomHorizontal (1.0 + w.deltaY * 0.6, e.x);
+        return;
+    }
     if (e.mods.isCtrlDown() || e.mods.isCommandDown())
     {
         const double anchorBeat = xToBeat (e.x);
@@ -1235,112 +1270,203 @@ void PianoRoll::sendToTrack (int dst, bool move)
     }
 }
 
+void IconButton::paintButton (juce::Graphics& g, bool over, bool down)
+{
+    auto r = getLocalBounds().toFloat().reduced (1.5f);
+    const bool on = getToggleState();
+    if (on || down) { g.setColour (juce::Colour (0xff555555)); g.fillRoundedRectangle (r, 5.0f); }
+    else if (over)  { g.setColour (juce::Colour (0x18000000)); g.fillRoundedRectangle (r, 5.0f); }
+    const auto col = (on || down) ? juce::Colours::white : juce::Colour (0xff444444);
+    g.setColour (col);
+    auto c = r.reduced (r.getWidth() * 0.22f);
+    const float s = c.getWidth(), x = c.getX(), y = c.getY();
+    const juce::PathStrokeType st (2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    juce::Path p;
+    switch (icon)
+    {
+        case Icon::wrench:
+            p.startNewSubPath (x + s * 0.15f, y + s * 0.85f); p.lineTo (x + s * 0.62f, y + s * 0.38f);
+            g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.drawEllipse (x + s * 0.5f, y + s * 0.02f, s * 0.46f, s * 0.46f, 2.0f);
+            break;
+        case Icon::magnet:
+            p.startNewSubPath (x + s * 0.2f, y + s * 0.95f); p.lineTo (x + s * 0.2f, y + s * 0.45f);
+            p.addCentredArc (x + s * 0.5f, y + s * 0.45f, s * 0.3f, s * 0.35f, 0.0f, -juce::MathConstants<float>::halfPi * 2.0f, 0.0f, false);
+            p.lineTo (x + s * 0.8f, y + s * 0.95f);
+            g.strokePath (p, juce::PathStrokeType (3.2f, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+            break;
+        case Icon::stamp:
+            for (int i = 0; i < 3; ++i) g.fillEllipse (x + s * 0.3f, y + s * (0.05f + 0.32f * (float) i), s * 0.4f, s * 0.25f);
+            break;
+        case Icon::draw:
+            p.startNewSubPath (x + s * 0.15f, y + s * 0.9f); p.lineTo (x + s * 0.75f, y + s * 0.25f);
+            g.strokePath (p, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+            g.fillEllipse (x + s * 0.02f, y + s * 0.8f, s * 0.2f, s * 0.2f);
+            break;
+        case Icon::paint:
+            p.startNewSubPath (x + s * 0.3f, y + s * 0.65f); p.lineTo (x + s * 0.85f, y + s * 0.1f);
+            g.strokePath (p, juce::PathStrokeType (3.5f, juce::PathStrokeType::curved, juce::PathStrokeType::butt));
+            g.fillEllipse (x + s * 0.05f, y + s * 0.55f, s * 0.45f, s * 0.4f);
+            break;
+        case Icon::erase:
+            g.drawEllipse (x + s * 0.05f, y + s * 0.05f, s * 0.9f, s * 0.9f, 2.2f);
+            g.drawLine (x + s * 0.15f, y + s * 0.85f, x + s * 0.85f, y + s * 0.15f, 2.2f);
+            break;
+        case Icon::slice:
+            g.drawLine (x + s * 0.1f, y + s * 0.1f, x + s * 0.9f, y + s * 0.9f, 2.2f);
+            g.drawLine (x + s * 0.1f, y + s * 0.9f, x + s * 0.9f, y + s * 0.1f, 2.2f);
+            break;
+        case Icon::mute:
+            p.addTriangle (x + s * 0.05f, y + s * 0.38f, x + s * 0.4f, y + s * 0.38f, x + s * 0.4f, y + s * 0.62f);
+            p.addRectangle (x + s * 0.05f, y + s * 0.38f, s * 0.15f, s * 0.24f);
+            p.addTriangle (x + s * 0.4f, y + s * 0.15f, x + s * 0.4f, y + s * 0.85f, x + s * 0.05f, y + s * 0.5f);
+            g.fillPath (p);
+            g.drawLine (x + s * 0.55f, y + s * 0.3f, x + s * 0.95f, y + s * 0.7f, 2.0f);
+            g.drawLine (x + s * 0.55f, y + s * 0.7f, x + s * 0.95f, y + s * 0.3f, 2.0f);
+            break;
+        case Icon::select:
+        {
+            const float dash[] = { 3.0f, 2.5f };
+            juce::Path rp; rp.addRectangle (x + s * 0.05f, y + s * 0.15f, s * 0.9f, s * 0.7f);
+            juce::Path dp; juce::PathStrokeType (1.8f).createDashedStroke (dp, rp, dash, 2);
+            g.fillPath (dp);
+            break;
+        }
+        case Icon::zoom:
+            g.drawEllipse (x + s * 0.02f, y + s * 0.02f, s * 0.62f, s * 0.62f, 2.2f);
+            g.drawLine (x + s * 0.55f, y + s * 0.55f, x + s * 0.97f, y + s * 0.97f, 3.0f);
+            break;
+        case Icon::undo:
+            p.addCentredArc (x + s * 0.5f, y + s * 0.6f, s * 0.38f, s * 0.32f, 0.0f, -juce::MathConstants<float>::halfPi, juce::MathConstants<float>::pi, true);
+            g.strokePath (p, st);
+            g.fillPath ([&] { juce::Path t; t.addTriangle (x + s * 0.25f, y + s * 0.02f, x + s * 0.25f, y + s * 0.5f, x - s * 0.02f, y + s * 0.26f); return t; }());
+            break;
+    }
+}
+
+void NoteOverview::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xffdcdcdc));
+    const auto area = getLocalBounds().withTrimmedLeft (56).withTrimmedRight (14).reduced (0, 3);
+    g.setColour (juce::Colour (0xfff2f2f2));
+    g.fillRect (area);
+    const double total = juce::jmax (1.0, roll.allBeats());
+    const auto& nv = roll.noteList();
+    int lo = 127, hi = 0;
+    for (auto& n : nv) { lo = juce::jmin (lo, n.pitch); hi = juce::jmax (hi, n.pitch); }
+    if (hi < lo) { lo = 48; hi = 72; }
+    hi = juce::jmax (hi, lo + 12);
+    g.setColour (juce::Colour (0xff6ec6f0));
+    for (auto& n : nv)
+    {
+        const float x = (float) area.getX() + (float) (n.start / total) * (float) area.getWidth();
+        const float w = juce::jmax (1.5f, (float) (n.len / total) * (float) area.getWidth());
+        const float y = (float) area.getBottom() - 2.0f - (float) (n.pitch - lo) / (float) (hi - lo + 1) * ((float) area.getHeight() - 4.0f);
+        g.fillRect (x, y - 1.0f, w, 2.0f);
+    }
+    const float vx = (float) area.getX() + (float) (roll.viewStartBeat() / total) * (float) area.getWidth();
+    const float vw = juce::jmin ((float) area.getRight() - vx, (float) (roll.viewBeats() / total) * (float) area.getWidth());
+    g.setColour (juce::Colour (0x22000000));
+    g.fillRect (vx, (float) area.getY(), vw, (float) area.getHeight());
+    g.setColour (theme::muted);
+    g.drawRect (vx, (float) area.getY(), vw, (float) area.getHeight(), 1.5f);
+}
+
+void NoteOverview::move (const juce::MouseEvent& e)
+{
+    const auto area = getLocalBounds().withTrimmedLeft (56).withTrimmedRight (14);
+    const double total = roll.allBeats();
+    const double beat = (double) (e.x - area.getX()) / (double) juce::jmax (1, area.getWidth()) * total;
+    roll.setViewStartBeat (juce::jmax (0.0, beat - roll.viewBeats() * 0.5));
+}
+
 PianoRollHost::PianoRollHost (Engine& e, int trackIndex) : engine (e), track (trackIndex), roll (e, trackIndex)
 {
     addAndMakeVisible (roll);
-    addBtn ("Todo", [this] { roll.selectAll(); }, "Seleccionar todas las notas (Ctrl+A)");
-    addBtn ("Copiar", [this] { roll.copyNotes (false); }, "Copiar las notas seleccionadas (Ctrl+C). Se pueden pegar en otro canal");
-    addBtn ("Cortar", [this] { roll.copyNotes (true); }, "Cortar (Ctrl+X)");
-    addBtn ("Pegar", [this] { roll.pasteAtCursor(); }, "Pegar en la posicion de reproduccion (Ctrl+V)");
-    addBtn ("Duplicar", [this] { roll.duplicateNotes(); }, "Duplicar a continuacion (Ctrl+D)");
-    addBtn ("Borrar", [this] { roll.deleteNotes(); }, "Borrar las seleccionadas (Supr)");
-    addBtn ("Deshacer", [this] { roll.undoLast(); }, "Deshacer (Ctrl+Z)");
-    addBtn ("Cuantizar", [this]
+    addAndMakeVisible (overview);
+    addIcon (IconButton::Icon::wrench, U ("Men\xc3\xba de edici\xc3\xb3n: copiar, pegar, cuantizar, transponer, rejilla..."), [this] { showToolsMenu(); });
+    addIcon (IconButton::Icon::magnet, U ("Im\xc3\xa1n: las notas se ajustan a la rejilla (apagado = libre)"), [this]
     {
-        juce::PopupMenu m;
-        m.addItem (1, "1/4 (negra)"); m.addItem (2, "1/8 (corchea)"); m.addItem (3, "1/16 (semicorchea)"); m.addItem (4, "1/32");
-        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int r)
-        {
-            static const double st[] = { 1.0, 0.5, 0.25, 0.125 };
-            if (r > 0) roll.quantizeNotes (st[r - 1]);
-        });
-    }, "Ajusta las notas a la rejilla elegida");
-    addBtn ("Transponer", [this]
-    {
-        juce::PopupMenu m;
-        m.addItem (1, "+1 semitono"); m.addItem (2, "-1 semitono"); m.addItem (3, "+1 octava"); m.addItem (4, "-1 octava");
-        m.addItem (5, "+7 (quinta)"); m.addItem (6, "-7 (quinta)");
-        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int r)
-        {
-            static const int st[] = { 1, -1, 12, -12, 7, -7 };
-            if (r > 0) roll.transposeNotes (st[r - 1]);
-        });
-    }, "Sube o baja las notas");
-    addBtn ("Legato", [this] { roll.legatoNotes(); }, "Cada nota dura hasta la siguiente");
-    addBtn ("Humanizar", [this] { roll.humanizeNotes(); }, "Variacion pequena de tiempo y fuerza");
-    addBtn ("Invertir", [this] { roll.reverseNotes(); }, "La melodia suena al reves");
-    addBtn ("Rejilla", [this]
-    {
-        juce::PopupMenu m;
-        const double cur = roll.getGrid();
-        m.addItem (1, "1/4", true, std::abs (cur - 1.0) < 1e-6); m.addItem (2, "1/8", true, std::abs (cur - 0.5) < 1e-6);
-        m.addItem (3, "1/16", true, std::abs (cur - 0.25) < 1e-6); m.addItem (4, "1/32", true, std::abs (cur - 0.125) < 1e-6);
-        m.showMenuAsync (juce::PopupMenu::Options(), [this] (int r)
-        {
-            static const double st[] = { 1.0, 0.5, 0.25, 0.125 };
-            if (r > 0) roll.setGrid (st[r - 1]);
-        });
-    }, "Tamano del ajuste al colocar notas");
-    addBtn ("Copiar a canal", [this] { sendMenu (false); }, "Copia la melodia (la seleccion, o todo) a otro canal");
-    addBtn ("Mover a canal", [this] { sendMenu (true); }, "Mueve la melodia a otro canal");
-
-    // Herramientas como en FL Studio
-    addTool ("Dibujar", PianoRoll::Tool::draw, "Clic: crea una nota. Arrastra una nota para moverla o su borde derecho para alargarla");
-    addTool ("Pintar", PianoRoll::Tool::paint, "Arrastra para pintar muchas notas seguidas en la rejilla");
-    addTool ("Borrar", PianoRoll::Tool::erase, "Clic o arrastra sobre las notas para borrarlas");
-    addTool ("Cortar", PianoRoll::Tool::slice, "Clic sobre una nota para partirla en ese punto");
-    addTool ("Silenciar", PianoRoll::Tool::mute, "Clic sobre una nota para silenciarla o activarla");
-    addTool (juce::String::fromUTF8 ("Seleccionar"), PianoRoll::Tool::select, "Arrastra para seleccionar varias notas");
-    addTool ("Zoom", PianoRoll::Tool::zoom, "Clic: acercar. Clic derecho: alejar");
-    toolButtons[0]->setToggleState (true, juce::dontSendNotification);
-    snapBtn.setClickingTogglesState (true);
-    snapBtn.setToggleState (true, juce::dontSendNotification);
-    snapBtn.setTooltip ("Im\xc3\xa1n: las notas se ajustan a la rejilla. Apagado = colocar libremente");
-    snapBtn.setWantsKeyboardFocus (false);
-    snapBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff555555));
-    snapBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-    snapBtn.onClick = [this] { roll.setSnapOn (snapBtn.getToggleState()); roll.grabKeyboardFocus(); };
-    addAndMakeVisible (snapBtn);
-    stampBtn.setTooltip ("Sello de acordes: al dibujar una nota se crea el acorde completo");
-    stampBtn.setWantsKeyboardFocus (false);
-    stampBtn.onClick = [this]
+        roll.setSnapOn (icons[1]->getToggleState());
+    }, true);
+    icons[1]->setToggleState (true, juce::dontSendNotification);
+    addIcon (IconButton::Icon::stamp, "Sello de acordes: al dibujar una nota se crea el acorde", [this]
     {
         juce::PopupMenu m;
         static const char* names[] = { "No (una nota)", "Mayor", "Menor", "7", "Mayor 7", "Menor 7", "Sus4", "Quinta (power)", "Disminuido" };
         for (int i = 0; i < 9; ++i) m.addItem (i + 1, names[i], true, roll.getStampChord() == i);
-        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&stampBtn), [this] (int r)
-        {
-            static const char* names2[] = { "no", "Mayor", "Menor", "7", "Mayor 7", "Menor 7", "Sus4", "Quinta", "Dism." };
-            if (r <= 0) return;
-            roll.setStampChord (r - 1);
-            stampBtn.setButtonText (juce::String ("Acorde: ") + names2[r - 1]);
-            roll.grabKeyboardFocus();
-        });
-    };
-    addAndMakeVisible (stampBtn);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (icons[2]), [this] (int r) { if (r > 0) roll.setStampChord (r - 1); });
+    });
+    addIcon (IconButton::Icon::draw, "Dibujar: clic crea una nota; arrastra para mover o alargar", [this] { roll.setTool (PianoRoll::Tool::draw); }, true, true);
+    addIcon (IconButton::Icon::paint, "Pintar: arrastra para pintar notas seguidas", [this] { roll.setTool (PianoRoll::Tool::paint); }, true, true);
+    addIcon (IconButton::Icon::erase, "Borrar: clic o arrastra sobre las notas", [this] { roll.setTool (PianoRoll::Tool::erase); }, true, true);
+    addIcon (IconButton::Icon::slice, "Cortar: clic sobre una nota para partirla", [this] { roll.setTool (PianoRoll::Tool::slice); }, true, true);
+    addIcon (IconButton::Icon::mute, "Silenciar: clic sobre una nota para silenciarla o activarla", [this] { roll.setTool (PianoRoll::Tool::mute); }, true, true);
+    addIcon (IconButton::Icon::select, "Seleccionar: arrastra para marcar varias notas", [this] { roll.setTool (PianoRoll::Tool::select); }, true, true);
+    addIcon (IconButton::Icon::zoom, "Zoom: clic acerca, clic derecho aleja", [this] { roll.setTool (PianoRoll::Tool::zoom); }, true, true);
+    addIcon (IconButton::Icon::undo, "Deshacer (Ctrl+Z)", [this] { roll.undoLast(); });
+    icons[3]->setToggleState (true, juce::dontSendNotification);
 }
 
-void PianoRollHost::addTool (const juce::String& text, PianoRoll::Tool t, const juce::String& tip)
+void PianoRollHost::addIcon (IconButton::Icon icon, const juce::String& tip, std::function<void()> fn, bool toggle, bool radio)
 {
-    auto* b = toolButtons.add (new juce::TextButton (text));
-    b->setTooltip (tip);
-    b->setClickingTogglesState (true);
-    b->setRadioGroupId (4711);
-    b->setWantsKeyboardFocus (false);
-    b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff555555));
-    b->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-    b->onClick = [this, t] { roll.setTool (t); roll.grabKeyboardFocus(); };
-    addAndMakeVisible (b);
-}
-
-void PianoRollHost::addBtn (const juce::String& text, std::function<void()> fn, const juce::String& tip)
-{
-    auto* b = buttons.add (new juce::TextButton (text));
-    b->setTooltip (tip);
-    b->setWantsKeyboardFocus (false);
-    b->setMouseClickGrabsKeyboardFocus (false);
+    auto* b = icons.add (new IconButton (icon, tip));
+    if (toggle) b->setClickingTogglesState (true);
+    if (radio) b->setRadioGroupId (4711);
     b->onClick = [this, fn] { fn(); roll.grabKeyboardFocus(); };
     addAndMakeVisible (b);
+}
+
+void PianoRollHost::showToolsMenu()
+{
+    juce::PopupMenu m, q, t, grid;
+    m.addItem (1, "Seleccionar todo (Ctrl+A)");
+    m.addItem (2, "Copiar (Ctrl+C)");
+    m.addItem (3, "Cortar (Ctrl+X)");
+    m.addItem (4, "Pegar (Ctrl+V)");
+    m.addItem (5, "Duplicar (Ctrl+D)");
+    m.addItem (6, "Borrar (Supr)");
+    m.addSeparator();
+    q.addItem (11, "1/4 (negra)"); q.addItem (12, "1/8 (corchea)"); q.addItem (13, "1/16 (semicorchea)"); q.addItem (14, "1/32");
+    m.addSubMenu ("Cuantizar", q);
+    t.addItem (21, "+1 semitono"); t.addItem (22, "-1 semitono"); t.addItem (23, "+1 octava"); t.addItem (24, "-1 octava");
+    t.addItem (25, "+7 (quinta)"); t.addItem (26, "-7 (quinta)");
+    m.addSubMenu ("Transponer", t);
+    m.addItem (7, "Legato");
+    m.addItem (8, "Humanizar");
+    m.addItem (9, "Invertir");
+    m.addSeparator();
+    const double cur = roll.getGrid();
+    grid.addItem (31, "1/4", true, std::abs (cur - 1.0) < 1e-6); grid.addItem (32, "1/8", true, std::abs (cur - 0.5) < 1e-6);
+    grid.addItem (33, "1/16", true, std::abs (cur - 0.25) < 1e-6); grid.addItem (34, "1/32", true, std::abs (cur - 0.125) < 1e-6);
+    m.addSubMenu ("Rejilla", grid);
+    m.addSeparator();
+    m.addItem (41, "Copiar notas a otro canal...");
+    m.addItem (42, "Mover notas a otro canal...");
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (icons[0]), [this] (int r)
+    {
+        static const double qs[] = { 1.0, 0.5, 0.25, 0.125 };
+        static const int ts[] = { 1, -1, 12, -12, 7, -7 };
+        switch (r)
+        {
+            case 1: roll.selectAll(); break;
+            case 2: roll.copyNotes (false); break;
+            case 3: roll.copyNotes (true); break;
+            case 4: roll.pasteAtCursor(); break;
+            case 5: roll.duplicateNotes(); break;
+            case 6: roll.deleteNotes(); break;
+            case 7: roll.legatoNotes(); break;
+            case 8: roll.humanizeNotes(); break;
+            case 9: roll.reverseNotes(); break;
+            case 41: sendMenu (false); break;
+            case 42: sendMenu (true); break;
+            default:
+                if (r >= 11 && r <= 14) roll.quantizeNotes (qs[r - 11]);
+                else if (r >= 21 && r <= 26) roll.transposeNotes (ts[r - 21]);
+                else if (r >= 31 && r <= 34) roll.setGrid (qs[r - 31]);
+        }
+        roll.grabKeyboardFocus();
+    });
 }
 
 void PianoRollHost::sendMenu (bool move)
@@ -1359,28 +1485,14 @@ void PianoRollHost::sendMenu (bool move)
 void PianoRollHost::resized()
 {
     auto r = getLocalBounds();
-    auto bar = r.removeFromTop (toolH).reduced (4, 3);
+    auto bar = r.removeFromTop (toolH).reduced (6, 2);
+    overview.setBounds (r.removeFromTop (overviewH));
     roll.setBounds (r);
-    const int rowHt = bar.getHeight() / 3;
+    int x = bar.getX();
+    for (int i = 0; i < icons.size(); ++i)
     {
-        int tx = bar.getX();
-        for (auto* b : toolButtons)
-        {
-            const int w = b->getBestWidthForHeight (rowHt - 2) + 8;
-            b->setBounds (tx, bar.getY() + 2 * rowHt, w, rowHt - 2);
-            tx += w + 4;
-        }
-        snapBtn.setBounds (tx + 10, bar.getY() + 2 * rowHt, 70, rowHt - 2);
-        stampBtn.setBounds (tx + 86, bar.getY() + 2 * rowHt, 140, rowHt - 2);
-    }
-    int x = bar.getX(), row = 0;
-    for (int i = 0; i < buttons.size(); ++i)
-    {
-        if (i == 7) { row = 1; x = bar.getX(); }      // 1a fila: edicion; 2a fila: herramientas
-        auto* b = buttons[i];
-        const int w = b->getBestWidthForHeight (rowHt - 2) + 6;
-        b->setBounds (x, bar.getY() + row * rowHt, w, rowHt - 2);
-        x += w + 4;
+        icons[i]->setBounds (x, bar.getY(), bar.getHeight(), bar.getHeight());
+        x += bar.getHeight() + ((i == 2 || i == 9) ? 12 : 3);
     }
 }
 
@@ -2181,6 +2293,17 @@ void MainComponent::exportMidi()
         f.deleteFile();
         juce::FileOutputStream out (f);
         setStatus (out.openedOk() && mf.writeTo (out) ? "MIDI guardado: " + f.getFileName() : U ("No pude guardar el MIDI."));
+    });
+}
+
+void MainComponent::importMidiDialog()
+{
+    chooser = std::make_unique<juce::FileChooser> ("Elige un MIDI", juce::File(), "*.mid;*.midi");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this] (const juce::FileChooser& fc)
+    {
+        const auto f = fc.getResult();
+        if (f != juce::File()) importMidi (f);
     });
 }
 
@@ -3391,11 +3514,13 @@ void MainComponent::openRoll (int track)
         rollWin->toFront (true);
         return;
     }
-    rollWin = std::make_unique<PianoRollWindow> (engine, track, "Piano roll - " + engine.tracks[(size_t) track].name,
+    rollWin = std::make_unique<PianoRollWindow> (engine, track, "Piano roll - " + engine.tracks[(size_t) track].name, logo,
                                                  [this] (PianoRollWindow*)
     {
         juce::MessageManager::callAsync ([this] { rollWin.reset(); });
     });
+    rollWin->onImportMidi = [this] { importMidiDialog(); };
+    rollWin->onExportMidi = [this] { exportMidi(); };
 }
 
 void MainComponent::addInstrumentTrack()

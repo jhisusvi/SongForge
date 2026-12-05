@@ -164,3 +164,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 
 ### v36
 - Piano roll estilo FL Studio: herramientas Dibujar, Pintar, Borrar, Cortar, Silenciar, Seleccionar y Zoom; Iman (snap) on/off; sello de acordes; nombre de la nota dentro de cada nota; notas silenciadas (se guardan en el proyecto); notas en azul claro.
+
+### v37
+- Piano roll: barra de herramientas con iconos como FL Studio, vista general de notas sobre la linea de tiempo, zoom horizontal con la rueda sobre la linea de tiempo, cuadrito de zoom vertical (rueda), barra de titulo propia con el logo: doble clic en el logo = importar/exportar MIDI de ese piano roll.

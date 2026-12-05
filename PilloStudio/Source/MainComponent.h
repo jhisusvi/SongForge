@@ -119,6 +119,13 @@ public:
     void humanizeNotes();
     void reverseNotes();
     void sendToTrack (int dst, bool move);
+    double viewStartBeat() const { return scrollX / beatW; }
+    double viewBeats() const { return (double) juce::jmax (1, getWidth() - barH - keyW) / beatW; }
+    double allBeats() const { return totalBeats(); }
+    void setViewStartBeat (double b) { scrollX = b * beatW; clampScroll(); updateBars(); repaint(); }
+    const std::vector<Note>& noteList() const { return notes; }
+    void zoomVertical (double factor);
+    void zoomHorizontal (double factor, double anchorX);
     enum class Tool { draw, paint, erase, slice, mute, select, zoom };
     void setTool (Tool t) { tool = t; repaint(); }
     Tool getTool() const { return tool; }
@@ -132,7 +139,8 @@ public:
 private:
     enum class Mode { none, move, resize, keyAudition, seek, marquee, velEdit, painting, erasing };
 
-    static constexpr int keyW = 56, rulerH = 24, rowH = 16, barH = 14, velH = 70;
+    static constexpr int keyW = 56, rulerH = 24, barH = 14, velH = 70;
+    int rowH = 16;
 
     void timerCallback() override;
     void scrollBarMoved (juce::ScrollBar*, double newRangeStart) override;
@@ -295,6 +303,31 @@ private:
 };
 
 // Piano roll + barra de herramientas
+// Boton con icono dibujado (herramientas del piano roll, como en FL Studio)
+class IconButton : public juce::Button
+{
+public:
+    enum class Icon { wrench, magnet, stamp, draw, paint, erase, slice, mute, select, zoom, undo };
+    IconButton (Icon i, const juce::String& tip) : juce::Button (tip), icon (i) { setTooltip (tip); setWantsKeyboardFocus (false); }
+    void paintButton (juce::Graphics&, bool over, bool down) override;
+private:
+    Icon icon;
+};
+
+// Cuadro con todas las notas (vista general) encima de la linea de tiempo
+class NoteOverview : public juce::Component, private juce::Timer
+{
+public:
+    explicit NoteOverview (PianoRoll& r) : roll (r) { startTimerHz (12); }
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent& e) override { move (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { move (e); }
+private:
+    void timerCallback() override { repaint(); }
+    void move (const juce::MouseEvent& e);
+    PianoRoll& roll;
+};
+
 class PianoRollHost : public juce::Component
 {
 public:
@@ -302,35 +335,51 @@ public:
     void resized() override;
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xffe8e8e8)); }
 private:
-    void addBtn (const juce::String& text, std::function<void()> fn, const juce::String& tip);
+    void showToolsMenu();
     void sendMenu (bool move);
+    void addIcon (IconButton::Icon icon, const juce::String& tip, std::function<void()> fn, bool toggle = false, bool radio = false);
     Engine& engine;
     int track;
     PianoRoll roll;
-    juce::OwnedArray<juce::TextButton> buttons;
-    juce::OwnedArray<juce::TextButton> toolButtons;
-    juce::TextButton snapBtn { juce::String::fromUTF8 ("Im\xc3\xa1n") }, stampBtn { "Acorde: no" };
-    void addTool (const juce::String& text, PianoRoll::Tool t, const juce::String& tip);
-    static constexpr int toolH = 92;
+    NoteOverview overview { roll };
+    juce::OwnedArray<IconButton> icons;
+    static constexpr int toolH = 34, overviewH = 30;
 };
 
 class PianoRollWindow : public juce::DocumentWindow
 {
 public:
-    PianoRollWindow (Engine& e, int trackIndex, const juce::String& title, std::function<void (PianoRollWindow*)> onCloseFn)
+    PianoRollWindow (Engine& e, int trackIndex, const juce::String& title, const juce::Image& icon, std::function<void (PianoRollWindow*)> onCloseFn)
         : juce::DocumentWindow (title, juce::Colour (0xffe8e8e8), juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton),
           track (trackIndex), onClose (std::move (onCloseFn))
     {
-        setUsingNativeTitleBar (true);
+        setUsingNativeTitleBar (false);
+        setTitleBarHeight (34);
+        if (icon.isValid()) setIcon (icon);
         setContentOwned (new PianoRollHost (e, trackIndex), true);
         setResizable (true, false);
         setResizeLimits (860, 360, 3000, 2000);
-        centreWithSize (1000, 560);
+        centreWithSize (1000, 600);
         setAlwaysOnTop (true);
         setVisible (true);
     }
     void closeButtonPressed() override { if (onClose) onClose (this); }
+    // doble clic en el logo: importar / exportar el MIDI de este piano roll
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (e.getPosition().x < 44 && e.getPosition().y < getTitleBarHeight())
+        {
+            juce::PopupMenu m;
+            m.addItem (1, "Importar MIDI a este piano roll...");
+            m.addItem (2, "Exportar el MIDI de este piano roll...");
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (juce::Rectangle<int> (getScreenX() + 6, getScreenY() + 30, 1, 1)),
+                             [this] (int r) { if (r == 1 && onImportMidi) onImportMidi(); else if (r == 2 && onExportMidi) onExportMidi(); });
+            return;
+        }
+        juce::DocumentWindow::mouseDoubleClick (e);
+    }
     int track;
+    std::function<void()> onImportMidi, onExportMidi;
 private:
     std::function<void (PianoRollWindow*)> onClose;
 };
@@ -481,6 +530,7 @@ private:
     void importMidi (const juce::File& f);
     void exportMidi();
     void showMidiMenu();
+    void importMidiDialog();
     void showMixMenu();
     void openMixer();
     void pickEffect (int track, juce::Component* anchor);
