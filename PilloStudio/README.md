@@ -45,6 +45,9 @@ Son disenos originales, no copias de plugins comerciales.
 - **Pillo Synth** con manejo tipo "ROMpler": pantalla con categorias y 45 sonidos, Filter Modifier, Amp Modifier, Master Filter, Delay, Reverb, Output y arpegiador. El boton "Editar sonido" abre los controles internos.
 - Los mandos de todos los instrumentos internos tienen aspecto plateado nuevo.
 
+## v27
+- Cambio de voz: calidad por defecto 50 (rango hasta 100) para que suene menos robotico.
+
 ## v26
 - Jhivi crea armonias de verdad: "haz armonias del canal 4 en +4 y +7" copia la voz a otro tono, cada una en un canal nuevo.
 

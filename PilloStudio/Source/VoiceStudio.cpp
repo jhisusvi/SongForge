@@ -38,8 +38,8 @@ VoiceStudio::VoiceStudio (Engine& e, SongClient& sc, Hooks h) : engine (e), clie
     pitchSlider.setValue (0);
     pitchSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     pitchSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 50, 22);
-    qualitySlider.setRange (10, 60, 5);
-    qualitySlider.setValue (30);
+    qualitySlider.setRange (10, 100, 5);
+    qualitySlider.setValue (50);
     qualitySlider.setSliderStyle (juce::Slider::LinearHorizontal);
     qualitySlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 50, 22);
     for (auto* s : { &pitchSlider, &qualitySlider }) { s->setWantsKeyboardFocus (false); addAndMakeVisible (s); }
