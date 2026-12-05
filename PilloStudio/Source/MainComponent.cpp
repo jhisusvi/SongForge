@@ -3240,7 +3240,7 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         menu.addItem (9031, U ("Abrir el m\xc3\xb3" "dulo de voces..."));
     }
     if (! engine.tracks[(size_t) track].isInstrument.load())
-        menu.addItem (9040, U ("Cadena de voz para grabar (Gate + Tune + Vocal)"));
+        menu.addItem (9041, U ("Cadena de voz para grabar (Gate + Tune + Vocal)"));
     if (! engine.tracks[(size_t) track].isInstrument.load())
     {
         menu.addItem (9011, U ("Audio a MIDI (abrir notas en piano roll)"));
@@ -3271,7 +3271,7 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         if (r == 9070) { tuneTrack (track); return; }
         if (r == 9071) { fitTempoTrack (track); return; }
         if (r == 9031) { openVoices(); return; }
-        if (r == 9040) { addVoiceChain (track); return; }
+        if (r == 9041) { addVoiceChain (track); return; }
         if (r == 9030)
         {
             if (! startVoiceConversion (track, false))

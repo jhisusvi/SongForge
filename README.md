@@ -146,3 +146,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 
 ### v31
 - Playlist: arrastrar sobre el audio (o las notas) de un canal lo mueve adelante/atras sin Shift. Ctrl+arrastrar, o arrastrar fuera del audio, selecciona un rango. Un clic sin arrastrar sigue colocando el cursor.
+
+### v31.1
+- Arreglado: "Cadena de voz para grabar" chocaba con el id del filtro de graves y no cargaba los plugins.
