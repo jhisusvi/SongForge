@@ -1884,7 +1884,7 @@ void AutoMixer::run()
             if ((double) nWin >= 20.0)
                 tips.add (juce::String::fromUTF8 ("fade-out de 4 a 6 s en los \xc3\xbaltimos segundos"));
             if (hasLead)
-                tips.add (juce::String::fromUTF8 ("paneo suave en las armon\xc3\xadas o dobles"));
+                tips.add (juce::String::fromUTF8 ("paneo suave en las armon\xc3\xad" "as o dobles"));
             tips.add (juce::String::fromUTF8 ("filtro de agudos o volumen en la intro"));
             summary += juce::String::fromUTF8 (". Para una automatizaci\xc3\xb3n personalizada, abre el men\xc3\xba del canal > Automatizaci\xc3\xb3n. Ideas: ")
                        + tips.joinIntoString ("; ");
