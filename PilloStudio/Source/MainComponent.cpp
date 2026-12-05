@@ -3,6 +3,7 @@
 #include "Theme.h"
 #include "Loudness.h"
 #include "Composer.h"
+#include "BuiltIn.h"
 #include <BinaryData.h>
 
 namespace
@@ -1675,7 +1676,8 @@ void AutoMixer::run()
     engine.stop();
     const double sr = engine.getSampleRate();
 
-    struct Info { int idx; double lufs; Role role; };
+    juce::String addedFx;
+    struct Info { int idx; double lufs; Role role; bool chained; std::vector<float> env; };
     std::vector<Info> infos;
     const int nt = engine.getNumTracks();
     for (int i = 0; i < nt; ++i)
@@ -1684,19 +1686,76 @@ void AutoMixer::run()
         const bool has = t.length.load() > 0 || (t.isInstrument.load() && ! engine.getNotes (i).empty());
         if (! has)
             continue;
+        // Efectos propios de Pillo segun el papel del canal (solo en canales de audio y en los huecos libres)
+        bool chained = false;
+        if (mix && ! t.isInstrument.load() && t.length.load() > 0)
+        {
+            const auto role = roleOf (t.name);
+            auto has = [&] (const char* id)
+            {
+                for (int s = 0; s < Track::maxInserts; ++s)
+                    if (auto* p = engine.getInsert (i, s))
+                        if (p->getPluginDescription().fileOrIdentifier == id) return true;
+                return false;
+            };
+            auto addFx = [&] (const char* id, std::initializer_list<std::pair<const char*, float>> params) -> bool
+            {
+                if (has (id)) return false;
+                for (auto& d : engine.pluginTypes())
+                    if (d.fileOrIdentifier == id)
+                        for (int s = 0; s < Track::maxInserts; ++s)
+                            if (engine.getInsert (i, s) == nullptr)
+                            {
+                                if (engine.setInsert (i, s, d).isNotEmpty()) return false;
+                                if (auto* b = dynamic_cast<builtin::Base*> (engine.getInsert (i, s)))
+                                    for (auto& pr : params) b->setParam (pr.first, pr.second);
+                                return true;
+                            }
+                return false;
+            };
+            juce::String added;
+            if (role == roleVocal)
+            {
+                if (addFx ("pillo:gate", { { "amount", 30.0f } })) added += "Pillo Gate";
+                if (addFx ("pillo:vocal", { { "comp", 3.0f }, { "reverb", 1.5f } })) added += (added.isEmpty() ? "" : " + ") + juce::String ("Pillo Vocal");
+                chained = has ("pillo:vocal");
+            }
+            else if (role == roleBacking)
+            {
+                if (addFx ("pillo:vocal", { { "comp", 2.5f }, { "reverb", 2.5f } })) added += "Pillo Vocal";
+                chained = has ("pillo:vocal");
+            }
+            else if (role == roleDrums || role == roleBass || role == roleOther)
+            {
+                if (addFx ("pillo:tape", { { "drive", 3.0f }, { "mix", 0.5f }, { "hiss", 0.0f }, { "wow", 0.0f }, { "flutter", 0.0f } })) added += "Pillo Tape";
+            }
+            if (added.isNotEmpty()) addedFx += t.name + ": " + added + "; ";
+        }
         say ("Analizando " + t.name + "...");
         LoudnessMeter m;
         m.prepare (sr);
+        std::vector<double> winSum;            // energia por ventana de 1 s (para las automatizaciones)
+        juce::int64 done = 0;
         engine.renderOffline (i, false, [&] (const float* l, const float* r, int n)
         {
             if (threadShouldExit()) return false;
             m.process (l, r, n);
+            for (int k = 0; k < n; ++k)
+            {
+                const size_t w = (size_t) ((done + k) / (juce::int64) juce::jmax (1.0, sr));
+                if (w >= winSum.size()) winSum.resize (w + 1, 0.0);
+                winSum[w] += 0.5 * ((double) l[k] * l[k] + (double) r[k] * r[k]);
+            }
+            done += n;
             return true;
         });
+        std::vector<float> env (winSum.size());
+        for (size_t w = 0; w < winSum.size(); ++w)
+            env[w] = (float) juce::Decibels::gainToDecibels (std::sqrt (winSum[w] / juce::jmax (1.0, sr)), -100.0);
         if (threadShouldExit()) return;
         const double l = m.integrated();
         if (l > -90.0)
-            infos.push_back ({ i, l, roleOf (t.name) });
+            infos.push_back ({ i, l, roleOf (t.name), chained, std::move (env) });
     }
     if (infos.empty())
     {
@@ -1717,7 +1776,7 @@ void AutoMixer::run()
             t.mute = false;
             if (inf.role == roleBacking && std::abs (t.pan.load()) < 0.01f)
                 t.pan = (backCount++ % 2 == 0) ? -0.3f : 0.3f;
-            if (inf.role == roleVocal && t.reverb.load() < 0.01f)
+            if (inf.role == roleVocal && ! inf.chained && t.reverb.load() < 0.01f)
                 t.reverb = 0.12f;
             // limpieza de graves y compresor segun el papel del canal (sin tocar lo que el usuario ya puso)
             juce::String tone;
@@ -1725,11 +1784,113 @@ void AutoMixer::run()
             if (wantHpf && ! t.hpfOn.load()) { t.hpfOn = true; tone += " graves limpios"; }
             const float wantComp = inf.role == roleVocal ? 0.5f : inf.role == roleBacking ? 0.3f
                                  : inf.role == roleBass ? 0.4f : inf.role == roleDrums ? 0.3f : 0.0f;
-            if (wantComp > 0.0f && t.comp.load() < 0.01f) { t.comp = wantComp; tone += (tone.isEmpty() ? " " : ", ") + juce::String ("compresor"); }
+            if (wantComp > 0.0f && ! inf.chained && t.comp.load() < 0.01f) { t.comp = wantComp; tone += (tone.isEmpty() ? " " : ", ") + juce::String ("compresor"); }
             summary += t.name + " " + (diff >= 0 ? "+" : "") + juce::String (diff, 1) + " dB"
                        + (tone.isNotEmpty() ? " (" + tone.trim() + ")" : juce::String()) + ", ";
         }
         summary = summary.dropLastCharacters (2);
+
+        // Automatizaciones segun la cancion (no toca canales que ya tienen automatizacion propia)
+        {
+            size_t nWin = 0;
+            for (auto& inf : infos) nWin = juce::jmax (nWin, inf.env.size());
+            std::vector<double> mixPow (nWin, 0.0), leadPow (nWin, 0.0);
+            for (auto& inf : infos)
+                for (size_t w = 0; w < inf.env.size(); ++w)
+                {
+                    const double p = std::pow (10.0, inf.env[w] / 10.0);
+                    mixPow[w] += p;
+                    if (inf.role == roleVocal) leadPow[w] += p;
+                }
+            std::vector<float> mixDb (nWin), leadDb (nWin);
+            for (size_t w = 0; w < nWin; ++w)
+            {
+                mixDb[w] = (float) (10.0 * std::log10 (mixPow[w] + 1.0e-10));
+                leadDb[w] = (float) (10.0 * std::log10 (leadPow[w] + 1.0e-10));
+            }
+            auto avgActive = [] (const std::vector<float>& v, float floorDb)
+            {
+                double s = 0.0; int c = 0;
+                for (auto x : v) if (x > floorDb) { s += x; ++c; }
+                return c > 0 ? (float) (s / c) : -100.0f;
+            };
+            const float mixAvg = avgActive (mixDb, -60.0f), leadAvg = avgActive (leadDb, -60.0f);
+            const bool hasLead = leadAvg > -60.0f;
+            // secciones fuertes (coros): ventanas por encima del promedio del mix
+            std::vector<bool> loud (nWin, false);
+            int loudCount = 0;
+            for (size_t w = 0; w < nWin; ++w) { loud[w] = mixDb[w] > mixAvg + 1.5f; if (loud[w]) ++loudCount; }
+            auto smooth = [] (std::vector<float> v)
+            {
+                auto o = v;
+                for (size_t k = 0; k < v.size(); ++k)
+                {
+                    const float a = v[k > 0 ? k - 1 : k], b = v[k], c = v[k + 1 < v.size() ? k + 1 : k];
+                    o[k] = (a + 2.0f * b + c) * 0.25f;
+                }
+                return o;
+            };
+            auto toPoints = [] (const std::vector<float>& v)
+            {
+                std::vector<AutoPoint> pts;
+                for (size_t k = 0; k < v.size(); ++k)
+                {
+                    const float x = std::round (v[k] * 2.0f) / 2.0f;          // pasos de 0.5 dB
+                    const bool same = ! pts.empty() && std::abs (pts.back().v - x) < 0.01f
+                                      && (k + 1 >= v.size() || std::abs (std::round (v[k + 1] * 2.0f) / 2.0f - x) < 0.01f);
+                    if (! same) pts.push_back ({ (double) k + 0.5, x });
+                }
+                return pts;
+            };
+            int nAuto = 0;
+            juce::StringArray autoDone;
+            for (auto& inf : infos)
+            {
+                auto& t = engine.tracks[(size_t) inf.idx];
+                if (t.autoVolOn.load() || ! t.autoVol.empty() || inf.env.size() < 4) continue;
+                std::vector<float> v (inf.env.size(), 0.0f);
+                bool any = false;
+                if (inf.role == roleVocal)
+                {
+                    const float avg = avgActive (inf.env, -50.0f);
+                    for (size_t w = 0; w < v.size(); ++w)
+                        if (inf.env[w] > -50.0f) { v[w] = juce::jlimit (-3.0f, 3.0f, 0.5f * (avg - inf.env[w])); any = true; }
+                    if (any) autoDone.add (t.name + ": nivelado de la voz");
+                }
+                else if (inf.role == roleBacking)
+                {
+                    for (size_t w = 0; w < v.size() && w < loud.size(); ++w)
+                        if (loud[w] && inf.env[w] > -50.0f) { v[w] = 2.0f; any = true; }
+                    if (any && loudCount > 0) autoDone.add (t.name + ": +2 dB en las partes fuertes");
+                }
+                else if (hasLead && (inf.role == roleOther))
+                {
+                    for (size_t w = 0; w < v.size() && w < leadDb.size(); ++w)
+                        if (leadDb[w] > leadAvg - 10.0f) { v[w] = -1.5f; any = true; }
+                    if (any) autoDone.add (t.name + ": -1.5 dB cuando canta la voz");
+                }
+                if (! any) continue;
+                auto pts = toPoints (smooth (v));
+                if (pts.size() < 2) continue;
+                engine.setAutomation (inf.idx, false, std::move (pts), true);
+                ++nAuto;
+            }
+            if (nAuto > 0)
+                summary += juce::String::fromUTF8 (". Automatizaciones: ") + autoDone.joinIntoString ("; ");
+            // sugerencias para algo personalizado
+            juce::StringArray tips;
+            if (loudCount > 0 && loudCount < (int) nWin)
+                tips.add (juce::String::fromUTF8 ("hay ") + juce::String (loudCount) + juce::String::fromUTF8 (" s de partes fuertes (coros): puedes subir ah\xc3\xad el volumen del bajo o la bater\xc3\xad" "a"));
+            if ((double) nWin >= 20.0)
+                tips.add (juce::String::fromUTF8 ("fade-out de 4 a 6 s en los \xc3\xbaltimos segundos"));
+            if (hasLead)
+                tips.add (juce::String::fromUTF8 ("paneo suave en las armon\xc3\xadas o dobles"));
+            tips.add (juce::String::fromUTF8 ("filtro de agudos o volumen en la intro"));
+            summary += juce::String::fromUTF8 (". Para una automatizaci\xc3\xb3n personalizada, abre el men\xc3\xba del canal > Automatizaci\xc3\xb3n. Ideas: ")
+                       + tips.joinIntoString ("; ");
+        }
+        if (addedFx.isNotEmpty())
+            summary += juce::String::fromUTF8 (". Efectos a\xc3\xb1" "adidos: ") + addedFx.dropLastCharacters (2) + juce::String::fromUTF8 (" (los puedes quitar en el mixer)");
     }
 
     if (master)

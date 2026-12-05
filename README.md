@@ -158,3 +158,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 
 ### v34
 - Generar cancion: nuevo selector "Artista". Al elegir un perfil, se separa la voz y se cambia a la voz de ese artista (y deja activas sus armonias).
+
+### v35
+- Auto mezcla: anade efectos propios de Pillo segun el canal (Gate+Vocal en voces, Vocal en coros, Tape en bateria/bajo/otros), crea automatizaciones de volumen (nivelado de voz, coros mas fuertes en las partes fuertes, bajar acompanamiento cuando canta la voz) y da sugerencias para automatizaciones personalizadas. No toca canales que ya tienen automatizacion.
