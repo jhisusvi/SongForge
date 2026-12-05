@@ -161,3 +161,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 
 ### v35
 - Auto mezcla: anade efectos propios de Pillo segun el canal (Gate+Vocal en voces, Vocal en coros, Tape en bateria/bajo/otros), crea automatizaciones de volumen (nivelado de voz, coros mas fuertes en las partes fuertes, bajar acompanamiento cuando canta la voz) y da sugerencias para automatizaciones personalizadas. No toca canales que ya tienen automatizacion.
+
+### v36
+- Piano roll estilo FL Studio: herramientas Dibujar, Pintar, Borrar, Cortar, Silenciar, Seleccionar y Zoom; Iman (snap) on/off; sello de acordes; nombre de la nota dentro de cada nota; notas silenciadas (se guardan en el proyecto); notas en azul claro.

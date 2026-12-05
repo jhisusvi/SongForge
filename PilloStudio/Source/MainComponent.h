@@ -119,11 +119,18 @@ public:
     void humanizeNotes();
     void reverseNotes();
     void sendToTrack (int dst, bool move);
+    enum class Tool { draw, paint, erase, slice, mute, select, zoom };
+    void setTool (Tool t) { tool = t; repaint(); }
+    Tool getTool() const { return tool; }
+    void setSnapOn (bool b) { snapOn = b; }
+    bool isSnapOn() const { return snapOn; }
+    void setStampChord (int c) { stampChord = c; }
+    int getStampChord() const { return stampChord; }
     void setGrid (double step) { gridStep = step; repaint(); }
     double getGrid() const { return gridStep; }
 
 private:
-    enum class Mode { none, move, resize, keyAudition, seek, marquee, velEdit };
+    enum class Mode { none, move, resize, keyAudition, seek, marquee, velEdit, painting, erasing };
 
     static constexpr int keyW = 56, rulerH = 24, rowH = 16, barH = 14, velH = 70;
 
@@ -149,7 +156,12 @@ private:
     int hitTest (juce::Point<int> p) const;
     int velHit (juce::Point<int> p) const;
     static inline double gridStep = 0.25;
-    static double snap (double b) { return std::floor (b / gridStep + 0.5) * gridStep; }
+    static inline bool snapOn = true;
+    static inline int stampChord = 0;
+    static inline Tool tool = Tool::draw;
+    static double snap (double b) { return snapOn ? std::floor (b / gridStep + 0.5) * gridStep : b; }
+    static double snapDown (double b) { return snapOn ? std::floor (b / gridStep + 1.0e-9) * gridStep : b; }
+    void paintAt (const juce::MouseEvent& e);
     int velFromY (int y) const;
 
     Engine& engine;
@@ -296,7 +308,10 @@ private:
     int track;
     PianoRoll roll;
     juce::OwnedArray<juce::TextButton> buttons;
-    static constexpr int toolH = 62;
+    juce::OwnedArray<juce::TextButton> toolButtons;
+    juce::TextButton snapBtn { juce::String::fromUTF8 ("Im\xc3\xa1n") }, stampBtn { "Acorde: no" };
+    void addTool (const juce::String& text, PianoRoll::Tool t, const juce::String& tip);
+    static constexpr int toolH = 92;
 };
 
 class PianoRollWindow : public juce::DocumentWindow

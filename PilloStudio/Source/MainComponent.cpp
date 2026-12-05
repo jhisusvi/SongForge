@@ -710,14 +710,21 @@ void PianoRoll::paint (juce::Graphics& g)
         }
 
         const auto tc = engine.tracks[(size_t) track].colour.load();
-        const juce::Colour nc = tc == 0 ? juce::Colour (0xff555555) : juce::Colour (tc);
+        const juce::Colour nc = tc == 0 ? juce::Colour (0xff6ec6f0) : juce::Colour (tc);      // azul claro
         for (auto& n : notes)
         {
             const auto r = noteRect (n);
-            g.setColour (nc.withMultipliedAlpha (0.35f + 0.65f * (float) n.vel / 127.0f));
+            g.setColour (nc.withMultipliedAlpha ((0.35f + 0.65f * (float) n.vel / 127.0f) * (n.muted ? 0.25f : 1.0f)));
             g.fillRoundedRectangle (r, 3.0f);
             g.setColour (n.selected ? theme::strong : nc.darker (0.5f));
             g.drawRoundedRectangle (r, 3.0f, n.selected ? 2.2f : 1.0f);
+            if (r.getWidth() > 24.0f)
+            {
+                static const char* nn[] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+                g.setColour (juce::Colours::white.withAlpha (0.9f));
+                g.setFont (juce::FontOptions (10.0f));
+                g.drawText (juce::String (nn[n.pitch % 12]) + juce::String (n.pitch / 12 - 1), r.reduced (3.0f, 0.0f), juce::Justification::centredLeft);
+            }
         }
 
         if (mode == Mode::marquee)
@@ -855,6 +862,60 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
     }
 
     const int h = hitTest (e.getPosition());
+    if (tool == Tool::zoom)
+    {
+        const double anchorBeat = xToBeat (e.x);
+        beatW = juce::jlimit (16.0, 160.0, e.mods.isPopupMenu() ? beatW / 1.4 : beatW * 1.4);
+        scrollX = anchorBeat * beatW - (e.x - keyW);
+        clampScroll(); updateBars(); repaint();
+        return;
+    }
+    if (tool == Tool::erase && ! e.mods.isPopupMenu())
+    {
+        pushUndo();
+        if (h >= 0) { notes.erase (notes.begin() + h); commit(); }
+        mode = Mode::erasing;
+        return;
+    }
+    if (tool == Tool::mute && ! e.mods.isPopupMenu())
+    {
+        if (h >= 0) { pushUndo(); notes[(size_t) h].muted = ! notes[(size_t) h].muted; commit(); }
+        return;
+    }
+    if (tool == Tool::slice && ! e.mods.isPopupMenu())
+    {
+        if (h >= 0)
+        {
+            const double at = snap (xToBeat (e.x));
+            auto n = notes[(size_t) h];
+            if (at > n.start + 0.01 && at < n.start + n.len - 0.01)
+            {
+                pushUndo();
+                Note b = n;
+                b.start = at; b.len = n.start + n.len - at; b.selected = false;
+                notes[(size_t) h].len = at - n.start;
+                notes.push_back (b);
+                commit();
+            }
+        }
+        return;
+    }
+    if (tool == Tool::paint && ! e.mods.isPopupMenu() && h < 0)
+    {
+        pushUndo();
+        selectNone();
+        mode = Mode::painting;
+        paintAt (e);
+        return;
+    }
+    if (tool == Tool::select && h < 0 && ! e.mods.isPopupMenu())
+    {
+        mode = Mode::marquee;
+        marquee = {};
+        if (! (e.mods.isCtrlDown() || e.mods.isCommandDown()))
+            selectNone();
+        return;
+    }
     if (e.mods.isPopupMenu())
     {
         if (h >= 0)
@@ -903,11 +964,17 @@ void PianoRoll::mouseDown (const juce::MouseEvent& e)
     pushUndo();
     selectNone();
     Note n;
-    n.start = juce::jmax (0.0, std::floor (downBeat * 4.0) / 4.0);
+    n.start = juce::jmax (0.0, snapDown (downBeat));
     n.len = lastLen;
     n.pitch = downPitch;
     n.selected = true;
     notes.push_back (n);
+    {
+        static const std::vector<std::vector<int>> chords = { {}, { 4, 7 }, { 3, 7 }, { 4, 7, 10 }, { 4, 7, 11 }, { 3, 7, 10 }, { 5, 7 }, { 7, 12 }, { 3, 6 } };
+        if (stampChord > 0 && stampChord < (int) chords.size())
+            for (int iv : chords[(size_t) stampChord])
+                if (n.pitch + iv <= 127) { Note c = n; c.pitch = n.pitch + iv; notes.push_back (c); }
+    }
     orig = notes;
     hitIndex = (int) notes.size() - 1;
     mode = Mode::resize;
@@ -935,6 +1002,13 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
         const int v = velFromY (e.y);
         for (auto& n : notes) if (n.selected) n.vel = v;
         commit();
+        return;
+    }
+    if (mode == Mode::painting) { paintAt (e); return; }
+    if (mode == Mode::erasing)
+    {
+        const int hh = hitTest (e.getPosition());
+        if (hh >= 0) { notes.erase (notes.begin() + hh); commit(); }
         return;
     }
     if (mode == Mode::marquee)
@@ -980,6 +1054,20 @@ void PianoRoll::mouseDrag (const juce::MouseEvent& e)
         lastLen = notes[(size_t) hitIndex].len;
         commit();
     }
+}
+
+void PianoRoll::paintAt (const juce::MouseEvent& e)
+{
+    if (e.x < keyW || e.y < rulerH || e.y >= gridBottom()) return;
+    const double st = juce::jmax (0.0, snapDown (xToBeat (e.x)));
+    const int p = yToPitch (e.y);
+    const double len = snapOn ? gridStep : 0.25;
+    for (auto& n : notes)
+        if (n.pitch == p && std::abs (n.start - st) < len * 0.5) return;       // ya hay una nota ahi
+    Note n;
+    n.start = st; n.len = len; n.pitch = p;
+    notes.push_back (n);
+    commit();
 }
 
 void PianoRoll::mouseUp (const juce::MouseEvent&)
@@ -1195,6 +1283,54 @@ PianoRollHost::PianoRollHost (Engine& e, int trackIndex) : engine (e), track (tr
     }, "Tamano del ajuste al colocar notas");
     addBtn ("Copiar a canal", [this] { sendMenu (false); }, "Copia la melodia (la seleccion, o todo) a otro canal");
     addBtn ("Mover a canal", [this] { sendMenu (true); }, "Mueve la melodia a otro canal");
+
+    // Herramientas como en FL Studio
+    addTool ("Dibujar", PianoRoll::Tool::draw, "Clic: crea una nota. Arrastra una nota para moverla o su borde derecho para alargarla");
+    addTool ("Pintar", PianoRoll::Tool::paint, "Arrastra para pintar muchas notas seguidas en la rejilla");
+    addTool ("Borrar", PianoRoll::Tool::erase, "Clic o arrastra sobre las notas para borrarlas");
+    addTool ("Cortar", PianoRoll::Tool::slice, "Clic sobre una nota para partirla en ese punto");
+    addTool ("Silenciar", PianoRoll::Tool::mute, "Clic sobre una nota para silenciarla o activarla");
+    addTool (juce::String::fromUTF8 ("Seleccionar"), PianoRoll::Tool::select, "Arrastra para seleccionar varias notas");
+    addTool ("Zoom", PianoRoll::Tool::zoom, "Clic: acercar. Clic derecho: alejar");
+    toolButtons[0]->setToggleState (true, juce::dontSendNotification);
+    snapBtn.setClickingTogglesState (true);
+    snapBtn.setToggleState (true, juce::dontSendNotification);
+    snapBtn.setTooltip ("Im\xc3\xa1n: las notas se ajustan a la rejilla. Apagado = colocar libremente");
+    snapBtn.setWantsKeyboardFocus (false);
+    snapBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff555555));
+    snapBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    snapBtn.onClick = [this] { roll.setSnapOn (snapBtn.getToggleState()); roll.grabKeyboardFocus(); };
+    addAndMakeVisible (snapBtn);
+    stampBtn.setTooltip ("Sello de acordes: al dibujar una nota se crea el acorde completo");
+    stampBtn.setWantsKeyboardFocus (false);
+    stampBtn.onClick = [this]
+    {
+        juce::PopupMenu m;
+        static const char* names[] = { "No (una nota)", "Mayor", "Menor", "7", "Mayor 7", "Menor 7", "Sus4", "Quinta (power)", "Disminuido" };
+        for (int i = 0; i < 9; ++i) m.addItem (i + 1, names[i], true, roll.getStampChord() == i);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&stampBtn), [this] (int r)
+        {
+            static const char* names2[] = { "no", "Mayor", "Menor", "7", "Mayor 7", "Menor 7", "Sus4", "Quinta", "Dism." };
+            if (r <= 0) return;
+            roll.setStampChord (r - 1);
+            stampBtn.setButtonText (juce::String ("Acorde: ") + names2[r - 1]);
+            roll.grabKeyboardFocus();
+        });
+    };
+    addAndMakeVisible (stampBtn);
+}
+
+void PianoRollHost::addTool (const juce::String& text, PianoRoll::Tool t, const juce::String& tip)
+{
+    auto* b = toolButtons.add (new juce::TextButton (text));
+    b->setTooltip (tip);
+    b->setClickingTogglesState (true);
+    b->setRadioGroupId (4711);
+    b->setWantsKeyboardFocus (false);
+    b->setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff555555));
+    b->setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    b->onClick = [this, t] { roll.setTool (t); roll.grabKeyboardFocus(); };
+    addAndMakeVisible (b);
 }
 
 void PianoRollHost::addBtn (const juce::String& text, std::function<void()> fn, const juce::String& tip)
@@ -1225,7 +1361,18 @@ void PianoRollHost::resized()
     auto r = getLocalBounds();
     auto bar = r.removeFromTop (toolH).reduced (4, 3);
     roll.setBounds (r);
-    const int rowHt = bar.getHeight() / 2;
+    const int rowHt = bar.getHeight() / 3;
+    {
+        int tx = bar.getX();
+        for (auto* b : toolButtons)
+        {
+            const int w = b->getBestWidthForHeight (rowHt - 2) + 8;
+            b->setBounds (tx, bar.getY() + 2 * rowHt, w, rowHt - 2);
+            tx += w + 4;
+        }
+        snapBtn.setBounds (tx + 10, bar.getY() + 2 * rowHt, 70, rowHt - 2);
+        stampBtn.setBounds (tx + 86, bar.getY() + 2 * rowHt, 140, rowHt - 2);
+    }
     int x = bar.getX(), row = 0;
     for (int i = 0; i < buttons.size(); ++i)
     {

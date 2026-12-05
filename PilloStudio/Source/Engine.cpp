@@ -598,6 +598,7 @@ void Engine::renderInstrument (Track& t, float* l, float* r, int m, juce::int64 
             }
             for (auto& n : t.notes)
             {
+                if (n.muted) continue;
                 const juce::int64 ns = (juce::int64) (n.start * secPerBeat * sampleRate);
                 if (ns >= base && ns < base + m)
                     midi.addEvent (juce::MidiMessage::noteOn (1, n.pitch, (juce::uint8) juce::jlimit (1, 127, n.vel)), (int) (ns - base));
@@ -1085,7 +1086,7 @@ bool Engine::saveProject (const juce::File& file)
             for (auto& nt : getNotes (i))
             {
                 juce::Array<juce::var> one;
-                one.add (nt.start); one.add (nt.len); one.add (nt.pitch); one.add (nt.vel);
+                one.add (nt.start); one.add (nt.len); one.add (nt.pitch); one.add (nt.vel); one.add (nt.muted ? 1 : 0);
                 na.add (juce::var (one));
             }
             o->setProperty ("notes", na);
@@ -1198,6 +1199,7 @@ bool Engine::loadProject (const juce::File& file)
                                 Note nt;
                                 nt.start = (double) (*q)[0]; nt.len = (double) (*q)[1];
                                 nt.pitch = (int) (*q)[2];    nt.vel = (int) (*q)[3];
+                                if (q->size() >= 5) nt.muted = (int) (*q)[4] != 0;
                                 nv.push_back (nt);
                             }
                 setNotes (i, std::move (nv));

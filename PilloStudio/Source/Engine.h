@@ -11,6 +11,7 @@ struct Note
     double len = 1.0;
     int pitch = 60;
     int vel = 100;
+    bool muted = false;        // nota silenciada (no suena)
     bool selected = false;     // solo para la interfaz del piano roll
 };
 
