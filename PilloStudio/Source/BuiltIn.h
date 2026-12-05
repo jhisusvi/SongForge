@@ -8,6 +8,8 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_dsp/juce_dsp.h>
+#include <atomic>
 #include <cmath>
 #include <map>
 #include <memory>
@@ -1633,6 +1635,7 @@ namespace builtin
         }
     };
 
+    #include "BuiltInVoice.h"
 }
 
 #include "BuiltInUi.h"
@@ -1647,13 +1650,17 @@ namespace builtin
         if (ident == "pillo:sampler") return std::make_unique<Sampler>();
         if (ident == "pillo:synth")   return std::make_unique<Synth>();
         if (ident == "pillo:shape")   return std::make_unique<Shape>();
+        if (ident == "pillo:tune")    return std::make_unique<AutoTune>();
+        if (ident == "pillo:key")     return std::make_unique<KeyFinder>();
+        if (ident == "pillo:vocal")   return std::make_unique<VocalChain>();
+        if (ident == "pillo:gate")    return std::make_unique<NoiseSuppressor>();
         return nullptr;
     }
 
     inline juce::Array<juce::PluginDescription> descriptions()
     {
         juce::Array<juce::PluginDescription> out;
-        for (const char* id : { "pillo:synth", "pillo:shape", "pillo:bass", "pillo:sampler", "pillo:tape" })
+        for (const char* id : { "pillo:synth", "pillo:shape", "pillo:bass", "pillo:sampler", "pillo:tape", "pillo:gate", "pillo:tune", "pillo:key", "pillo:vocal" })
             if (auto p = create (id))
             {
                 juce::PluginDescription d;

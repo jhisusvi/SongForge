@@ -463,6 +463,9 @@ private:
     void importInto (int track);
     void exportMix();
     void saveProject();
+    void saveChangesNow();
+    void addVoiceChain (int track);
+    juce::File currentProject;
     void openProject();
     void showAudioSettings();
     void sendChat (const juce::String& text);
@@ -515,7 +518,7 @@ private:
     juce::OwnedArray<TrackStrip> strips;
 
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
-    juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" };
+    juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" }, saveNowBtn { "Guardar cambios" };
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
     juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, voicesBtn { "Voces" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };

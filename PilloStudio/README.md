@@ -45,6 +45,11 @@ Son disenos originales, no copias de plugins comerciales.
 - **Pillo Synth** con manejo tipo "ROMpler": pantalla con categorias y 45 sonidos, Filter Modifier, Amp Modifier, Master Filter, Delay, Reverb, Output y arpegiador. El boton "Editar sonido" abre los controles internos.
 - Los mandos de todos los instrumentos internos tienen aspecto plateado nuevo.
 
+## v29
+- Boton **Guardar cambios** junto a Actualizar: guarda el proyecto actual sin preguntar (el boton del modulo de voces pasa a llamarse "Guardar voz").
+- Efectos de voz propios: **Pillo Gate** (supresor de ruido), **Pillo Tune** (afinador por escala), **Pillo Key** (detecta la tonalidad y la envia a Tune), **Pillo Vocal** (cadena vocal con 6 deslizadores).
+- FX del canal > "Cadena de voz para grabar": carga Gate > Tune > Vocal de una vez.
+
 ## v28
 - Modulo de voces: **Guardar cambios** (guarda transposicion, calidad y tipo de voz en cada voz).
 - **Voces mixtas**: hasta 4 voces con porcentaje cada una -> voz nueva.

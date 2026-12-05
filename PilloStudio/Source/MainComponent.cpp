@@ -2209,7 +2209,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn, &saveNowBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -2226,6 +2226,7 @@ MainComponent::MainComponent()
     mixerBtn.onClick  = [this] { openMixer(); };
     voicesBtn.onClick = [this] { openVoices(); };
     updBtn.onClick    = [this] { showUpdateMenu(); };
+    saveNowBtn.onClick = [this] { saveChangesNow(); };
     {
         juce::Component::SafePointer<MainComponent> sp (this);
         juce::Timer::callAfterDelay (7000, [sp] { if (sp != nullptr) sp->checkUpdates (false); });
@@ -3221,6 +3222,8 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         menu.addItem (9031, U ("Abrir el m\xc3\xb3" "dulo de voces..."));
     }
     if (! engine.tracks[(size_t) track].isInstrument.load())
+        menu.addItem (9040, U ("Cadena de voz para grabar (Gate + Tune + Vocal)"));
+    if (! engine.tracks[(size_t) track].isInstrument.load())
     {
         menu.addItem (9011, U ("Audio a MIDI (abrir notas en piano roll)"));
         menu.addItem (9012, U ("Clonar con Pillo Bass (misma melod\xc3\xad" "a, sonido propio)"));
@@ -3250,6 +3253,7 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         if (r == 9070) { tuneTrack (track); return; }
         if (r == 9071) { fitTempoTrack (track); return; }
         if (r == 9031) { openVoices(); return; }
+        if (r == 9040) { addVoiceChain (track); return; }
         if (r == 9030)
         {
             if (! startVoiceConversion (track, false))
@@ -3920,8 +3924,45 @@ void MainComponent::saveProject()
         if (f == juce::File())
             return;
         f = f.withFileExtension ("pillo");
-        setStatus (engine.saveProject (f) ? "Proyecto guardado: " + f.getFileName() : U ("No pude guardar el proyecto."));
+        const bool ok = engine.saveProject (f);
+        if (ok) currentProject = f;
+        setStatus (ok ? "Proyecto guardado: " + f.getFileName() : U ("No pude guardar el proyecto."));
     });
+}
+
+// Guarda los cambios en el proyecto actual sin preguntar (si aun no tiene archivo, pide el nombre)
+void MainComponent::saveChangesNow()
+{
+    if (currentProject.getFullPathName().isEmpty())
+    {
+        saveProject();
+        return;
+    }
+    setStatus (engine.saveProject (currentProject) ? U ("Cambios guardados en ") + currentProject.getFileName()
+                                                   : U ("No pude guardar los cambios del proyecto."));
+}
+
+// Cadena para grabar voces: supresor de ruido -> afinador -> cadena vocal (en los 3 primeros efectos libres)
+void MainComponent::addVoiceChain (int track)
+{
+    if (track < 0 || track >= engine.getNumTracks()) return;
+    const char* ids[3] = { "pillo:gate", "pillo:tune", "pillo:vocal" };
+    int added = 0;
+    for (auto* id : ids)
+        for (auto& d : engine.pluginTypes())
+            if (d.fileOrIdentifier == id)
+            {
+                for (int slot = 0; slot < Track::maxInserts; ++slot)
+                    if (engine.getInsert (track, slot) == nullptr)
+                    {
+                        if (engine.setInsert (track, slot, d).isEmpty()) ++added;
+                        break;
+                    }
+                break;
+            }
+    syncAll();
+    setStatus (added == 3 ? U ("Cadena de voz lista en \"") + engine.tracks[(size_t) track].name + U ("\": Gate > Tune > Vocal. Arma el canal y graba.")
+                          : U ("No pude a\xc3\xb1" "adir toda la cadena (faltan efectos libres en este canal)."));
 }
 
 void MainComponent::openProject()
@@ -3937,6 +3978,7 @@ void MainComponent::openProject()
         pluginWindows.clear();
         rollWin.reset();
         const bool ok = engine.loadProject (f);
+        if (ok) currentProject = f;
         selTrack = -1;
         syncAll();
         setStatus (ok ? "Proyecto abierto: " + f.getFileName() : U ("No pude abrir ese proyecto."));
@@ -4063,6 +4105,7 @@ void MainComponent::resized()
     mixerBtn.setBounds (row.removeFromLeft (80).reduced (2));
     voicesBtn.setBounds (row.removeFromLeft (76).reduced (2));
     updBtn.setBounds (row.removeFromLeft (90).reduced (2));
+    saveNowBtn.setBounds (row.removeFromLeft (140).reduced (2));
 
     auto row2 = top.removeFromTop (36);
     newBtn.setBounds    (row2.removeFromLeft (70).reduced (2));

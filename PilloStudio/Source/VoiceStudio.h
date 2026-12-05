@@ -65,7 +65,7 @@ private:
     juce::ListBox voiceList { "voces", this };
     juce::TextButton newSampleBtn { "+ Voz con una muestra" }, trainBtn { "+ Entrenar una voz" }, deleteBtn { "Borrar voz" },
                      stopTrainBtn { "Parar entrenamiento" }, convertBtn { "CONVERTIR" };
-    juce::TextButton mixBtn { "Voces mixtas..." }, ttsBtn { "Texto a voz..." }, harmBtn { "Armonias..." }, saveBtn { "Guardar cambios" };
+    juce::TextButton mixBtn { "Voces mixtas..." }, ttsBtn { "Texto a voz..." }, harmBtn { "Armonias..." }, saveBtn { "Guardar voz" };
     std::vector<HarmSetting> harmApply;      // armonias en curso (modo IA)
     void createHarmonies (int track, std::vector<HarmSetting> hs, int mode);   // mode 0 rapido, 1 con la voz activa (IA)
     static bool buildWeightedReference (const juce::Array<juce::File>& files, const std::vector<float>& weights, const juce::File& dest);

@@ -1202,4 +1202,6 @@ namespace builtin
     };
 
     inline juce::AudioProcessorEditor* Tape::createEditor() { return new TapeEditor (*this); }
+
+    #include "BuiltInVoiceUi.h"
 }
