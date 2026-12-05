@@ -521,7 +521,12 @@ private:
     juce::OwnedArray<TrackStrip> strips;
 
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
-    juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" }, saveNowBtn { "Guardar cambios" };
+    juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" }, saveNowBtn { "Guardar cambios" }, profileBtn { "Perfiles" };
+    void showProfileMenu();
+    void updateProfileButton();
+    juce::StringArray listProfiles() const;
+    bool saveProfile (const juce::String& name, int track);
+    bool applyProfile (const juce::String& name, int track, bool voiceOnly);
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
     juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, voicesBtn { "Voces" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
     juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };

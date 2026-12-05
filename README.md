@@ -149,3 +149,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 
 ### v31.1
 - Arreglado: "Cadena de voz para grabar" chocaba con el id del filtro de graves y no cargaba los plugins.
+
+### v32
+- Boton "Perfiles" junto a Guardar cambios: perfiles de artista (voz activa, armonias, mezcla y cadena de efectos del canal). Se pueden crear todos los que quieras, aplicarlos, actualizarlos y borrarlos. Se guardan en ~/SongForge/artists.

@@ -2227,7 +2227,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn, &saveNowBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn, &saveNowBtn, &profileBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -2245,6 +2245,8 @@ MainComponent::MainComponent()
     voicesBtn.onClick = [this] { openVoices(); };
     updBtn.onClick    = [this] { showUpdateMenu(); };
     saveNowBtn.onClick = [this] { saveChangesNow(); };
+    profileBtn.onClick = [this] { showProfileMenu(); };
+    updateProfileButton();
     {
         juce::Component::SafePointer<MainComponent> sp (this);
         juce::Timer::callAfterDelay (7000, [sp] { if (sp != nullptr) sp->checkUpdates (false); });
@@ -4149,6 +4151,7 @@ void MainComponent::resized()
     voicesBtn.setBounds (row.removeFromLeft (76).reduced (2));
     updBtn.setBounds (row.removeFromLeft (90).reduced (2));
     saveNowBtn.setBounds (row.removeFromLeft (140).reduced (2));
+    profileBtn.setBounds (row.removeFromLeft (170).reduced (2));
 
     auto row2 = top.removeFromTop (36);
     newBtn.setBounds    (row2.removeFromLeft (70).reduced (2));
