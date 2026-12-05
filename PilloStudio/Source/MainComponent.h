@@ -4,6 +4,7 @@
 #include "SongClient.h"
 #include "LlmClient.h"
 #include "VoiceStudio.h"
+#include "NativeOwner.h"
 #include "ToolsUi.h"
 #include "DspTools.h"
 #include "Updater.h"
@@ -77,8 +78,8 @@ public:
         setContentOwned (ed, true);
         setResizable (ed->isResizable(), false);
         centreWithSize (getWidth(), getHeight());
-        setAlwaysOnTop (true);
         setVisible (true);
+        pillo::attachToOwner (*this);
     }
     ~PluginWindow() override { clearContentComponent(); }
     void closeButtonPressed() override { if (onClose) onClose (this); }
@@ -334,7 +335,9 @@ public:
     PianoRollHost (Engine& e, int trackIndex);
     void resized() override;
     void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xffe8e8e8)); }
+    juce::Component& getToolRow() { return toolRow; }
 private:
+    juce::Component toolRow;
     void showToolsMenu();
     void sendMenu (bool move);
     void addIcon (IconButton::Icon icon, const juce::String& tip, std::function<void()> fn, bool toggle = false, bool radio = false);
@@ -343,7 +346,7 @@ private:
     PianoRoll roll;
     NoteOverview overview { roll };
     juce::OwnedArray<IconButton> icons;
-    static constexpr int toolH = 34, overviewH = 30;
+    static constexpr int overviewH = 30;
 };
 
 class PianoRollWindow : public juce::DocumentWindow
@@ -354,16 +357,31 @@ public:
           track (trackIndex), onClose (std::move (onCloseFn))
     {
         setUsingNativeTitleBar (false);
-        setTitleBarHeight (34);
+        setTitleBarHeight (36);
+        setTitleBarTextCentred (false);              // logo y titulo a la izquierda
         if (icon.isValid()) setIcon (icon);
-        setContentOwned (new PianoRollHost (e, trackIndex), true);
+        host = new PianoRollHost (e, trackIndex);
+        setContentOwned (host, true);
+        addAndMakeVisible (host->getToolRow());      // las herramientas van en la misma fila del titulo
+        {
+            juce::GlyphArrangement ga;
+            ga.addLineOfText (juce::Font (juce::FontOptions (36.0f * 0.65f)), title, 0.0f, 0.0f);
+            toolsX = 44 + (int) std::ceil (ga.getBoundingBox (0, -1, true).getWidth()) + 24;
+        }
         setResizable (true, false);
         setResizeLimits (860, 360, 3000, 2000);
         centreWithSize (1000, 600);
-        setAlwaysOnTop (true);
         setVisible (true);
+        pillo::attachToOwner (*this);
+        resized();
     }
     void closeButtonPressed() override { if (onClose) onClose (this); }
+    void resized() override
+    {
+        juce::DocumentWindow::resized();
+        if (host != nullptr)
+            host->getToolRow().setBounds (toolsX, 3, host->getToolRow().getWidth(), getTitleBarHeight() - 6);
+    }
     // doble clic en el logo: importar / exportar el MIDI de este piano roll
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
@@ -381,10 +399,11 @@ public:
     int track;
     std::function<void()> onImportMidi, onExportMidi;
 private:
+    PianoRollHost* host = nullptr;
+    int toolsX = 240;
     std::function<void (PianoRollWindow*)> onClose;
 };
 
-// Panel "Generar cancion" (usa el servidor local de SongForge)
 class SongPanel : public juce::Component
 {
 public:
@@ -574,7 +593,7 @@ private:
     bool updating = false;
     void showProblem (const juce::String& title, const juce::String& msg);
     std::unique_ptr<VoiceWindow> voiceWin;
-    bool lastForeground = true;
+    bool ownerSet = false;
     VoiceStudio* voiceStudio = nullptr;
     void openSongPanel();
     void addInstrumentTrack();

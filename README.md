@@ -167,3 +167,7 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 
 ### v37
 - Piano roll: barra de herramientas con iconos como FL Studio, vista general de notas sobre la linea de tiempo, zoom horizontal con la rueda sobre la linea de tiempo, cuadrito de zoom vertical (rueda), barra de titulo propia con el logo: doble clic en el logo = importar/exportar MIDI de ese piano roll.
+
+### v38
+- Ventanas de plugins, piano roll y voces: ahora pertenecen a la ventana principal (no se quedan abiertas sobre otros programas ni se esconden detras de Pillo).
+- Piano roll: logo y titulo a la izquierda y las herramientas en la misma fila, despues del titulo.

@@ -1414,7 +1414,13 @@ void PianoRollHost::addIcon (IconButton::Icon icon, const juce::String& tip, std
     if (toggle) b->setClickingTogglesState (true);
     if (radio) b->setRadioGroupId (4711);
     b->onClick = [this, fn] { fn(); roll.grabKeyboardFocus(); };
-    addAndMakeVisible (b);
+    const int h = 28;
+    const int n = icons.size() - 1;
+    int x = 0;
+    for (int i = 0; i < n; ++i) x += h + ((i == 2 || i == 9) ? 12 : 3);
+    b->setBounds (x, 0, h, h);
+    toolRow.addAndMakeVisible (b);
+    toolRow.setSize (x + h, h);
 }
 
 void PianoRollHost::showToolsMenu()
@@ -1485,15 +1491,8 @@ void PianoRollHost::sendMenu (bool move)
 void PianoRollHost::resized()
 {
     auto r = getLocalBounds();
-    auto bar = r.removeFromTop (toolH).reduced (6, 2);
     overview.setBounds (r.removeFromTop (overviewH));
     roll.setBounds (r);
-    int x = bar.getX();
-    for (int i = 0; i < icons.size(); ++i)
-    {
-        icons[i]->setBounds (x, bar.getY(), bar.getHeight(), bar.getHeight());
-        x += bar.getHeight() + ((i == 2 || i == 9) ? 12 : 3);
-    }
 }
 
 //==============================================================================
@@ -4486,16 +4485,11 @@ void MainComponent::showAudioSettings()
 
 void MainComponent::timerCallback()
 {
-    // las ventanas de plugins, piano roll y voces se quedan por encima de Pillo, pero no tapan otros programas
+    // las ventanas auxiliares pertenecen a la ventana principal (ver NativeOwner)
+    if (! ownerSet && getPeer() != nullptr && getTopLevelComponent() != nullptr)
     {
-        const bool fg = juce::Process::isForegroundProcess();
-        if (fg != lastForeground)
-        {
-            lastForeground = fg;
-            for (auto* w : pluginWindows) w->setAlwaysOnTop (fg);
-            if (rollWin != nullptr) rollWin->setAlwaysOnTop (fg);
-            if (voiceWin != nullptr) voiceWin->setAlwaysOnTop (fg);
-        }
+        pillo::setOwnerWindow (getTopLevelComponent());
+        ownerSet = true;
     }
     {
         const bool down = juce::KeyPress::isKeyCurrentlyDown (juce::KeyPress::spaceKey);

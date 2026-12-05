@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(PilloStudio VERSION 0.37.0)
+project(PilloStudio VERSION 0.38.0)
 
 include(FetchContent)
 FetchContent_Declare(JUCE
@@ -26,6 +26,7 @@ target_sources(PilloStudio PRIVATE
     Source/VoiceStudio.cpp
     Source/VoiceTools.cpp
     Source/Profiles.cpp
+    Source/NativeOwner.cpp
     Source/SongClient.cpp
     Source/MainComponent.cpp)
 

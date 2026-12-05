@@ -5,6 +5,7 @@
 #include "SongClient.h"
 #include "VoiceLibrary.h"
 #include "Theme.h"
+#include "NativeOwner.h"
 
 // Modulo de voces (estilo Audimee): biblioteca de voces, entrenar una voz propia y convertir un canal a esa voz.
 class VoiceStudio : public juce::Component, private juce::ListBoxModel, private juce::Timer
@@ -113,8 +114,8 @@ public:
         setResizable (true, false);
         setResizeLimits (820, 520, 2000, 1400);
         centreWithSize (980, 620);
-        setAlwaysOnTop (true);
         setVisible (true);
+        pillo::attachToOwner (*this);
     }
     void closeButtonPressed() override { setVisible (false); }
 };
