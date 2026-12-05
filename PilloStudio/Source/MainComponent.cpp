@@ -301,7 +301,7 @@ void TrackStrip::paint (juce::Graphics& g)
         const double secs = viewSeconds * (double) shiftPx / (double) juce::jmax (1, w.getWidth());
         g.setColour (theme::strong);
         g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-        g.drawText (U ("mover ") + juce::String (secs, 2) + " s", w.reduced (8, 4), juce::Justification::topRight);
+        g.drawText (U ("mover ") + juce::String (secs, 2) + " s  (suelta para colocar)", w.reduced (8, 4), juce::Justification::topRight);
     }
 }
 
@@ -311,7 +311,20 @@ void TrackStrip::mouseDown (const juce::MouseEvent& e)
     if (! dragging)
         return;
     dragStartX = e.x;
-    shifting = e.mods.isShiftDown();
+    // arrastrar sobre el audio/las notas lo mueve; Ctrl+arrastrar (o fuera del audio) selecciona un rango
+    {
+        const auto& tr = engine.tracks[(size_t) idx];
+        double extent = (double) tr.length.load() / juce::jmax (1.0, engine.getSampleRate());
+        if (tr.isInstrument.load())
+        {
+            const double spb = 60.0 / juce::jmax (1.0, engine.bpm.load());
+            double endBeat = 0.0;
+            for (auto& n : engine.getNotes (idx)) endBeat = juce::jmax (endBeat, n.start + n.len);
+            extent = endBeat * spb;
+        }
+        const bool onClip = extent > 0.0 && xToSeconds (e.x) <= extent;
+        shifting = e.mods.isShiftDown() || (onClip && ! e.mods.isCtrlDown() && ! e.mods.isCommandDown());
+    }
     selecting = false;
     shiftPx = 0;
 }
@@ -353,6 +366,11 @@ void TrackStrip::mouseUp (const juce::MouseEvent& e)
         shiftPx = 0;
         if (std::abs (e.x - dragStartX) > 2 && onShift)
             onShift (idx, secs);
+        else
+        {
+            if (onSeek) onSeek (xToSeconds (e.x));
+            if (onSelect) onSelect (idx, -1.0, -1.0);
+        }
         repaint();
         return;
     }
@@ -3360,6 +3378,20 @@ void MainComponent::addStrip (int index)
     };
     s->onShift = [this] (int t, double secs)
     {
+        if (engine.tracks[(size_t) t].isInstrument.load())
+        {
+            const double beats = secs * engine.bpm.load() / 60.0;
+            auto nv = engine.getNotes (t);
+            double minStart = 1e9;
+            for (auto& n : nv) minStart = juce::jmin (minStart, n.start);
+            if (nv.empty()) return;
+            const double d = juce::jmax (beats, -minStart);      // no pasar del inicio
+            for (auto& n : nv) n.start += d;
+            engine.setNotes (t, std::move (nv));
+            lastEdited = t;
+            setStatus (U ("Notas movidas ") + juce::String (d * 60.0 / engine.bpm.load(), 2) + " s en " + engine.tracks[(size_t) t].name + ".");
+            return;
+        }
         if (engine.shiftTrack (t, (juce::int64) (secs * engine.getSampleRate())))
         {
             lastEdited = t;

@@ -143,3 +143,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 ### v30
 - Pillo Key ahora manda la tonalidad automaticamente a todos los Pillo Tune abiertos (al detectar o cambiarla a mano).
 - Las ventanas de plugins, piano roll y voces se quedan por encima de Pillo al hacer clic en otro lugar (no tapan otros programas).
+
+### v31
+- Playlist: arrastrar sobre el audio (o las notas) de un canal lo mueve adelante/atras sin Shift. Ctrl+arrastrar, o arrastrar fuera del audio, selecciona un rango. Un clic sin arrastrar sigue colocando el cursor.
