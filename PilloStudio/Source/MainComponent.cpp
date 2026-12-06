@@ -1975,6 +1975,85 @@ namespace
     }
 }
 
+// Reparto de energia por bandas (graves, medios bajos, medios, presencia, agudos) de una cancion
+namespace
+{
+    class BandMeter
+    {
+    public:
+        static constexpr int N = 4096, bands = 5;
+        void prepare (double sampleRate)
+        {
+            sr = sampleRate;
+            win.resize ((size_t) N);
+            for (int i = 0; i < N; ++i) win[(size_t) i] = 0.5f - 0.5f * std::cos (2.0f * 3.14159265f * (float) i / (float) N);
+            buf.assign ((size_t) N, 0.0f);
+            data.assign ((size_t) N * 2, 0.0f);
+            fill = 0; frames = 0;
+            for (auto& a : acc) a = 0.0;
+        }
+        void process (const float* l, const float* r, int n)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                buf[(size_t) fill++] = 0.5f * (l[i] + r[i]);
+                if (fill >= N)
+                {
+                    fill = 0;
+                    double e = 0.0;
+                    for (int k = 0; k < N; ++k) { data[(size_t) k] = buf[(size_t) k] * win[(size_t) k]; e += data[(size_t) k] * data[(size_t) k]; }
+                    if (e < 1.0e-4) continue;                       // ignora silencios
+                    std::fill (data.begin() + N, data.end(), 0.0f);
+                    fft.performFrequencyOnlyForwardTransform (data.data(), true);
+                    static const double edges[bands + 1] = { 30.0, 200.0, 800.0, 3200.0, 8000.0, 16000.0 };
+                    for (int b = 0; b < bands; ++b)
+                    {
+                        const int k0 = (int) (edges[b] * N / sr), k1 = juce::jmin (N / 2, (int) (edges[b + 1] * N / sr));
+                        double s = 0.0;
+                        for (int k = k0; k < k1; ++k) s += (double) data[(size_t) k] * data[(size_t) k];
+                        acc[b] += s;
+                    }
+                    ++frames;
+                }
+            }
+        }
+        bool valid() const { return frames > 4; }
+        double db (int b) const { return 10.0 * std::log10 (acc[b] / juce::jmax (1, frames) + 1.0e-12); }
+    private:
+        juce::dsp::FFT fft { 12 };
+        std::vector<float> win, buf, data;
+        double acc[bands] {}, sr = 48000.0;
+        int fill = 0, frames = 0;
+    };
+
+    // Lee la cancion de referencia y mide su volumen (LUFS) y su tono por bandas
+    bool analyzeReference (const juce::File& f, double& lufs, double (&bandsDb)[BandMeter::bands])
+    {
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (f));
+        if (rd == nullptr || rd->lengthInSamples < 48000) return false;
+        LoudnessMeter lm;
+        lm.prepare (rd->sampleRate);
+        BandMeter bm;
+        bm.prepare (rd->sampleRate);
+        juce::AudioBuffer<float> b (2, 65536);
+        for (juce::int64 pos = 0; pos < rd->lengthInSamples; pos += 65536)
+        {
+            const int n = (int) std::min<juce::int64> (65536, rd->lengthInSamples - pos);
+            b.clear();
+            rd->read (&b, 0, n, pos, true, true);
+            if (rd->numChannels < 2) b.copyFrom (1, 0, b, 0, 0, n);
+            lm.process (b.getReadPointer (0), b.getReadPointer (1), n);
+            bm.process (b.getReadPointer (0), b.getReadPointer (1), n);
+        }
+        lufs = lm.integrated();
+        if (lufs < -60.0 || ! bm.valid()) return false;
+        for (int i = 0; i < BandMeter::bands; ++i) bandsDb[i] = bm.db (i);
+        return true;
+    }
+}
+
 void AutoMixer::run()
 {
     auto say = [this] (const juce::String& m) { report (m, false); };
@@ -2200,9 +2279,59 @@ void AutoMixer::run()
 
     if (master)
     {
-        engine.masterTarget = (float) targetLufs;
+        double target = targetLufs;
+        juce::String refNote;
+        double refBands[BandMeter::bands] {};
+        bool useRef = false;
+        if (reference != juce::File())
+        {
+            say (U ("Analizando la canci\xc3\xb3n de referencia..."));
+            double refLufs = -100.0;
+            if (analyzeReference (reference, refLufs, refBands))
+            {
+                useRef = true;
+                target = juce::jlimit (-20.0, -6.0, refLufs);
+                refNote = U ("Referencia: ") + reference.getFileNameWithoutExtension() + " (" + juce::String (refLufs, 1) + " LUFS). ";
+            }
+            else
+                refNote = U ("No pude leer la canci\xc3\xb3n de referencia, uso el objetivo normal. ");
+            if (threadShouldExit()) return;
+        }
+        engine.masterTarget = (float) target;
         engine.masterMakeupDb = 0.0f;
+        for (auto& e : engine.masterEq) e = 0.0f;
         engine.masterOn = true;
+        juce::String toneNote;
+        if (useRef)
+        {
+            say (U ("Comparando el tono con la referencia..."));
+            LoudnessMeter lm0;
+            lm0.prepare (sr);
+            BandMeter bm;
+            bm.prepare (sr);
+            engine.renderOffline (-1, true, [&] (const float* l, const float* r, int n)
+            {
+                if (threadShouldExit()) return false;
+                lm0.process (l, r, n);
+                bm.process (l, r, n);
+                return true;
+            });
+            if (threadShouldExit()) return;
+            if (bm.valid())
+            {
+                double d[BandMeter::bands], mean = 0.0;
+                for (int b = 0; b < BandMeter::bands; ++b) { d[b] = refBands[b] - bm.db (b); mean += d[b]; }
+                mean /= BandMeter::bands;                                   // solo importa la forma del tono, no el volumen
+                static const char* names[] = { "graves", "medios bajos", "medios", "presencia", "agudos" };
+                for (int b = 0; b < BandMeter::bands; ++b)
+                {
+                    const double g = juce::jlimit (-6.0, 6.0, 0.85 * (d[b] - mean));
+                    engine.masterEq[b] = (float) g;
+                    if (std::abs (g) >= 0.5) toneNote += juce::String (names[b]) + " " + (g >= 0 ? "+" : "") + juce::String (g, 1) + " dB, ";
+                }
+                toneNote = toneNote.isEmpty() ? U ("tono ya parecido, sin cambios. ") : U ("Tono: ") + toneNote.dropLastCharacters (2) + ". ";
+            }
+        }
         double makeup = 0.0, lufs = -100.0;
         float peak = 0.0f;
         for (int pass = 0; pass < 4; ++pass)
@@ -2219,13 +2348,13 @@ void AutoMixer::run()
             if (threadShouldExit()) return;
             lufs = mm.integrated();
             peak = mm.peak;
-            if (lufs < -90.0 || std::abs (targetLufs - lufs) < 0.4)
+            if (lufs < -90.0 || std::abs (target - lufs) < 0.4)
                 break;
-            makeup = juce::jlimit (-12.0, 18.0, makeup + (targetLufs - lufs));
+            makeup = juce::jlimit (-12.0, 18.0, makeup + (target - lufs));
             engine.masterMakeupDb = (float) makeup;
         }
-        summary += juce::String (summary.isEmpty() ? "" : ". ") + "Master: " + juce::String (lufs, 1) + " LUFS (objetivo "
-                   + juce::String ((int) targetLufs) + "), pico " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dBFS";
+        summary += juce::String (summary.isEmpty() ? "" : ". ") + refNote + toneNote + "Master: " + juce::String (lufs, 1) + " LUFS (objetivo "
+                   + juce::String (target, 1) + "), pico " + juce::String (juce::Decibels::gainToDecibels (peak), 1) + " dBFS";
     }
     report (summary, true);
 }
@@ -2449,7 +2578,7 @@ void MainComponent::filesDropped (const juce::StringArray& files, int, int)
     }
 }
 
-bool MainComponent::startAutoMix (bool mix, bool master, double target, bool fromChat)
+bool MainComponent::startAutoMix (bool mix, bool master, double target, bool fromChat, const juce::File& reference)
 {
     if (autoMixer != nullptr && autoMixer->isThreadRunning())
     {
@@ -2487,6 +2616,7 @@ bool MainComponent::startAutoMix (bool mix, bool master, double target, bool fro
                 sp->setStatus (msg);
         });
     });
+    autoMixer->setReference (reference);
     autoMixer->startThread();
     return true;
 }
@@ -2503,6 +2633,12 @@ void MainComponent::showMixMenu()
     tg.addItem (14, U ("-9 LUFS (muy fuerte)"));
     m.addSubMenu (U ("Solo master a..."), tg);
     m.addSeparator();
+    m.addItem (30, referenceFile.existsAsFile() ? U ("Referencia: ") + referenceFile.getFileName() + U (" (cambiar...)")
+                                                : U ("Elegir canci\xc3\xb3n de referencia (ya mezclada y masterizada)..."));
+    m.addItem (31, U ("Mezcla + master igualando la referencia"), referenceFile.existsAsFile());
+    m.addItem (32, U ("Solo master igualando la referencia"), referenceFile.existsAsFile());
+    m.addItem (33, U ("Quitar la referencia"), referenceFile.existsAsFile());
+    m.addSeparator();
     m.addItem (20, "Master activado", true, engine.masterOn.load());
     m.addItem (21, "Quitar master");
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&mixBtn), [this] (int r)
@@ -2514,6 +2650,22 @@ void MainComponent::showMixMenu()
             static const double t[] = { -16.0, -14.0, -11.0, -9.0 };
             startAutoMix (false, true, t[r - 11], false);
         }
+        else if (r == 30)
+        {
+            chooser = std::make_unique<juce::FileChooser> (U ("Canci\xc3\xb3n de referencia"),
+                          referenceFile.existsAsFile() ? referenceFile : juce::File::getSpecialLocation (juce::File::userMusicDirectory),
+                          "*.wav;*.mp3;*.flac;*.aif;*.aiff;*.ogg;*.m4a");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+            {
+                const auto f = fc.getResult();
+                if (! f.existsAsFile()) return;
+                referenceFile = f;
+                setStatus (U ("Referencia: ") + f.getFileName() + U (". Ahora elige Mezcla + master igualando la referencia."));
+            });
+        }
+        else if (r == 31) startAutoMix (true, true, -14.0, false, referenceFile);
+        else if (r == 32) startAutoMix (false, true, -14.0, false, referenceFile);
+        else if (r == 33) { referenceFile = juce::File(); setStatus (U ("Referencia quitada.")); }
         else if (r == 20)
         {
             engine.masterOn = ! engine.masterOn.load();

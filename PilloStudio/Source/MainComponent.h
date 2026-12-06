@@ -305,7 +305,9 @@ public:
         : juce::Thread ("automix"), engine (e), mix (doMix), master (doMaster), targetLufs (target), report (std::move (cb)) {}
     ~AutoMixer() override { stopThread (60000); }
     void run() override;
+    void setReference (const juce::File& f) { reference = f; }   // cancion terminada que sirve de modelo para el master
 private:
+    juce::File reference;
     Engine& engine;
     bool mix, master;
     double targetLufs;
@@ -576,7 +578,8 @@ private:
     void openMixer();
     void pickEffect (int track, juce::Component* anchor);
     void openInstrumentWindow (int track);
-    bool startAutoMix (bool mix, bool master, double target, bool fromChat);
+    bool startAutoMix (bool mix, bool master, double target, bool fromChat, const juce::File& reference = {});
+    juce::File referenceFile;
     void importAudioAsTrack (const juce::File& f);
     void offerDetectedTempo (int track);
     void toggleRecord();

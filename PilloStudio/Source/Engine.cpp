@@ -571,12 +571,42 @@ void Engine::prepareMaster()
     lim.setThreshold (-1.0f);
     lim.setRelease (80.0f);
     lastMakeup = 1000.0f;
+    for (int b = 0; b < masterEqBands; ++b)
+    {
+        masterEqF[b].prepare (spec);
+        lastEq[b] = 1000.0f;
+    }
 }
 
 void Engine::applyMaster (float* l, float* r, int n, bool doReset)
 {
     if (doReset)
+    {
         masterChain.reset();
+        for (auto& f : masterEqF) f.reset();
+    }
+    {
+        static const float freq[masterEqBands] = { 120.0f, 400.0f, 1600.0f, 5000.0f, 10000.0f };
+        for (int b = 0; b < masterEqBands; ++b)
+        {
+            const float g = masterEq[b].load();
+            if (g != lastEq[b])
+            {
+                const float gain = juce::Decibels::decibelsToGain (g);
+                masterEqF[b].state = b == 0 ? juce::dsp::IIR::Coefficients<float>::makeLowShelf (sampleRate, freq[b], 0.7f, gain)
+                                   : b == masterEqBands - 1 ? juce::dsp::IIR::Coefficients<float>::makeHighShelf (sampleRate, freq[b], 0.7f, gain)
+                                   : juce::dsp::IIR::Coefficients<float>::makePeakFilter (sampleRate, freq[b], 0.9f, gain);
+                lastEq[b] = g;
+            }
+            if (std::abs (g) > 0.01f)
+            {
+                float* ch[2] = { l, r };
+                juce::dsp::AudioBlock<float> blk (ch, 2, (size_t) n);
+                juce::dsp::ProcessContextReplacing<float> ctx (blk);
+                masterEqF[b].process (ctx);
+            }
+        }
+    }
     const float mk = masterMakeupDb.load();
     if (mk != lastMakeup)
     {
@@ -1198,6 +1228,8 @@ bool Engine::saveProject (const juce::File& file)
     root->setProperty ("masterOn", masterOn.load());
     root->setProperty ("masterMakeupDb", (double) masterMakeupDb.load());
     root->setProperty ("masterTarget", (double) masterTarget.load());
+    for (int b = 0; b < masterEqBands; ++b)
+        root->setProperty ("masterEq" + juce::String (b), (double) masterEq[b].load());
     root->setProperty ("masterFaderDb", (double) masterFaderDb.load());
 
     juce::Array<juce::var> arr;
@@ -1290,6 +1322,8 @@ bool Engine::loadProject (const juce::File& file)
     masterOn = (bool) v.getProperty ("masterOn", false);
     masterMakeupDb = (float) (double) v.getProperty ("masterMakeupDb", 0.0);
     masterTarget = (float) (double) v.getProperty ("masterTarget", -14.0);
+    for (int b = 0; b < masterEqBands; ++b)
+        masterEq[b] = (float) (double) v.getProperty ("masterEq" + juce::String (b), 0.0);
     masterFaderDb = (float) (double) v.getProperty ("masterFaderDb", 0.0);
 
     clearInserts();
@@ -1391,6 +1425,7 @@ void Engine::newProject (const std::vector<TemplateTrack>& chans, double newBpm)
     masterMakeupDb = 0.0f;
     masterFaderDb = 0.0f;
     masterTarget = -14.0f;
+    for (auto& e : masterEq) e = 0.0f;
     clearInserts();
     const int count = juce::jlimit (1, maxTracks, (int) chans.size());
     for (int i = 0; i < maxTracks; ++i)

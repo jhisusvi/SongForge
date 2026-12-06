@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v46
+- **Referencia de mezcla y master**: en el menu Mezcla, "Elegir cancion de referencia" (una cancion ya terminada) y luego "Mezcla + master igualando la referencia" o "Solo master igualando la referencia". Pillo mide el volumen (LUFS) y el reparto de graves, medios, presencia y agudos de la referencia y ajusta el master para acercarse: volumen objetivo igual al de la referencia y un ecualizador de 5 bandas en el master (hasta 6 dB por banda). La mezcla de cada canal sigue siendo la automatica de siempre.
+
 ## v45
 - **Pillo Tune**: arreglado el sonido entrecortado. Cuando no hay nada que corregir, la voz pasa por un camino directo; el desplazador de tono entra y sale con un fundido de 20 ms (antes volvia de golpe a su posicion y producia saltos de tono).
 

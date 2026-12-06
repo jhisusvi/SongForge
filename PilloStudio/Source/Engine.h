@@ -179,6 +179,9 @@ public:
     std::atomic<float> masterMakeupDb { 0.0f };
     std::atomic<float> masterTarget { -14.0f };      // LUFS objetivo
     std::atomic<float> masterFaderDb { 0.0f };       // fader del master (siempre activo)
+    // Tono del master (5 bandas, dB): graves 120 Hz, 400 Hz, 1.6 kHz, 5 kHz, agudos 10 kHz. Lo usa la mezcla automatica con referencia
+    static constexpr int masterEqBands = 5;
+    std::atomic<float> masterEq[masterEqBands] { { 0.0f }, { 0.0f }, { 0.0f }, { 0.0f }, { 0.0f } };
     std::atomic<float> masterMeterL { 0.0f }, masterMeterR { 0.0f };
     std::atomic<int>   forceSolo { -1 };             // solo para analisis offline
     // Renderiza el proyecto sin tiempo real. soloTrack<0: todo. sink devuelve false para cancelar.
@@ -208,6 +211,9 @@ private:
     using MasterChain = juce::dsp::ProcessorChain<juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, juce::dsp::IIR::Coefficients<float>>,
                                                   juce::dsp::Compressor<float>, juce::dsp::Gain<float>, juce::dsp::Limiter<float>>;
     MasterChain masterChain;
+    using EqFilter = juce::dsp::ProcessorDuplicator<juce::dsp::IIR::Filter<float>, juce::dsp::IIR::Coefficients<float>>;
+    EqFilter masterEqF[masterEqBands];
+    float lastEq[masterEqBands] { 1000.0f, 1000.0f, 1000.0f, 1000.0f, 1000.0f };
     float lastMakeup = 1000.0f;
     float lastFaderGain = 1.0f;
     void renderInstrument (Track& t, float* l, float* r, int m, juce::int64 base, bool running, bool doPanic);
