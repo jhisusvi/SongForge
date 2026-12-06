@@ -202,6 +202,21 @@ class ConvertRequest(BaseModel):
 @app.post("/convert")
 def convert(req: ConvertRequest):
     """Cambia la voz de un audio por otra (Seed-VC). Lo instala Instalar_Voz.bat."""
+    try:
+        return _convert_impl(req)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        import traceback
+        try:
+            with open(Path.home() / "SongForge" / "convert.log", "a", encoding="utf-8") as log:
+                log.write("ERROR INTERNO\n" + traceback.format_exc() + "\n")
+        except OSError:
+            pass
+        raise HTTPException(status_code=500, detail="Fallo interno del servidor: " + type(exc).__name__ + ": " + str(exc))
+
+
+def _convert_impl(req: ConvertRequest):
     cfg = read_config()
     py, folder = cfg.get("seedvc_python", ""), cfg.get("seedvc_dir", "")
     if not py or not Path(py).exists() or not folder or not (Path(folder) / "inference.py").exists():
@@ -220,7 +235,9 @@ def convert(req: ConvertRequest):
         cmd += ["--checkpoint", req.checkpoint, "--config", req.config]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     def _run():
-        pr = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, creationflags=flags, env=_hf_env())
+        pr = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            creationflags=flags, env=_hf_env())
+        pr.stdout, pr.stderr = pr.stdout or "", pr.stderr or ""
         try:
             with open(Path.home() / "SongForge" / "convert.log", "a", encoding="utf-8") as log:
                 log.write(" ".join(cmd) + "\n" + pr.stdout + "\n" + pr.stderr + "\n")
