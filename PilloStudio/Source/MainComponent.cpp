@@ -2826,12 +2826,65 @@ void MainComponent::loadViewSettings()
         TrackStrip::gridFixed = parts[1].getDoubleValue();
         TrackStrip::gridStrong = parts[2].getIntValue() != 0;
     }
+    toolbarColour = parts.size() >= 4 ? (juce::uint32) parts[3].getHexValue64() : 0;
+    btnColours.clear();
+    juce::StringArray lines;
+    lines.addLines (viewIniFile().getSiblingFile ("buttons.ini").loadFileAsString());
+    for (auto& l : lines)
+        if (l.contains ("="))
+            btnColours[l.upToFirstOccurrenceOf ("=", false, false)] = (juce::uint32) l.fromFirstOccurrenceOf ("=", false, false).getHexValue64();
 }
 
 void MainComponent::saveViewSettings()
 {
     viewIniFile().replaceWithText (juce::String (TrackStrip::gridOn ? 1 : 0) + "," + juce::String (TrackStrip::gridFixed) + ","
-                                   + juce::String (TrackStrip::gridStrong ? 1 : 0));
+                                   + juce::String (TrackStrip::gridStrong ? 1 : 0) + "," + juce::String::toHexString ((juce::int64) toolbarColour));
+    juce::String t;
+    for (auto& kv : btnColours) t << kv.first << "=" << juce::String::toHexString ((juce::int64) kv.second) << "\n";
+    viewIniFile().getSiblingFile ("buttons.ini").replaceWithText (t);
+}
+
+std::vector<juce::TextButton*> MainComponent::toolbarButtons()
+{
+    return { &newBtn, &audioBtn, &saveBtn, &openBtn, &exportBtn, &selBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn,
+             &pluginBtn, &songBtn, &mixBtn, &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &midiBtn, &mixerBtn,
+             &voicesBtn, &updBtn, &saveNowBtn, &profileBtn, &viewBtn };
+}
+
+void MainComponent::applyToolbarColour()
+{
+    for (auto* b : toolbarButtons())
+    {
+        juce::uint32 col = toolbarColour;
+        const auto it = btnColours.find (b->getButtonText());
+        if (it != btnColours.end()) col = it->second;
+        const juce::Colour off = col == 0 ? theme::panelDk : juce::Colour (col);
+        const juce::Colour on  = col == 0 ? juce::Colour (0xff444444) : off.darker (0.55f);
+        b->setColour (juce::TextButton::buttonColourId, off);
+        b->setColour (juce::TextButton::buttonOnColourId, on);
+        b->setColour (juce::TextButton::textColourOffId, off.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff1c1c1c) : juce::Colours::white);
+        b->setColour (juce::TextButton::textColourOnId, on.getPerceivedBrightness() > 0.55f ? juce::Colour (0xff1c1c1c) : juce::Colours::white);
+        b->repaint();
+    }
+}
+
+namespace
+{
+    struct ColourPickerBox : public juce::Component, private juce::ChangeListener
+    {
+        ColourPickerBox (juce::Colour start, std::function<void (juce::Colour)> cb) : onPick (std::move (cb))
+        {
+            sel.setCurrentColour (start);
+            sel.addChangeListener (this);
+            addAndMakeVisible (sel);
+            setSize (300, 320);
+        }
+        ~ColourPickerBox() override { sel.removeChangeListener (this); }
+        void resized() override { sel.setBounds (getLocalBounds()); }
+        void changeListenerCallback (juce::ChangeBroadcaster*) override { if (onPick) onPick (sel.getCurrentColour()); }
+        juce::ColourSelector sel { juce::ColourSelector::showColourspace | juce::ColourSelector::showSliders };
+        std::function<void (juce::Colour)> onPick;
+    };
 }
 
 void MainComponent::showViewMenu()
@@ -2849,9 +2902,75 @@ void MainComponent::showViewMenu()
     m.addItem (15, U ("Peque\xc3\xb1" "a: fusas (1/32)"), TrackStrip::gridOn, gv == 0.125);
     m.addSeparator();
     m.addItem (20, U ("Rejilla m\xc3\xa1s visible"), TrackStrip::gridOn, TrackStrip::gridStrong);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewBtn), [this] (int r)
+    m.addSeparator();
+    static const struct { const char* name; juce::uint32 col; } presets[] = {
+        { "Gris (como siempre)", 0 }, { "Azul", 0xff4f8ff7 }, { "Celeste", 0xff7fc8f0 }, { "Verde", 0xff5cb85c },
+        { "Amarillo", 0xffefd24a }, { "Naranja", 0xfff0924a }, { "Rojo", 0xffe0564e }, { "Rosa", 0xfff08cb4 },
+        { "Morado", 0xff9b6fd6 }, { "Negro", 0xff2b2b2b } };
+    const int np = (int) (sizeof (presets) / sizeof (presets[0]));
+    juce::PopupMenu cm;
+    for (int i = 0; i < np; ++i)
+        cm.addColouredItem (100 + i, presets[i].name, presets[i].col == 0 ? theme::panelDk : juce::Colour (presets[i].col),
+                            true, toolbarColour == presets[i].col);
+    cm.addSeparator();
+    cm.addItem (130, U ("Elegir otro color..."));
+    m.addSubMenu (U ("Color de todos los botones de arriba"), cm);
+    const auto btns = toolbarButtons();
+    juce::PopupMenu each;
+    for (int bi = 0; bi < (int) btns.size(); ++bi)
+    {
+        juce::PopupMenu one;
+        const auto it = btnColours.find (btns[(size_t) bi]->getButtonText());
+        const juce::uint32 cur = it != btnColours.end() ? it->second : 0xffffffffu;
+        for (int i = 0; i < np; ++i)
+            one.addColouredItem (1000 + bi * 20 + i, presets[i].name, presets[i].col == 0 ? theme::panelDk : juce::Colour (presets[i].col),
+                                 true, cur == presets[i].col);
+        one.addSeparator();
+        one.addItem (1000 + bi * 20 + 10, U ("Elegir otro color..."));
+        one.addItem (1000 + bi * 20 + 11, U ("Quitar color propio (usa el de todos)"), it != btnColours.end());
+        each.addSubMenu (btns[(size_t) bi]->getButtonText(), one, true, nullptr, it != btnColours.end(), 0);
+    }
+    m.addSubMenu (U ("Color de cada bot\xc3\xb3n..."), each);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewBtn), [this, btns] (int r)
     {
         if (r == 0) return;
+        if (r >= 1000)
+        {
+            const int bi = (r - 1000) / 20, k = (r - 1000) % 20;
+            if (bi >= (int) btns.size()) return;
+            auto* bt = btns[(size_t) bi];
+            const auto key = bt->getButtonText();
+            if (k < np)
+                btnColours[key] = presets[k].col;
+            else if (k == 11) btnColours.erase (key);
+            else if (k == 10)
+            {
+                juce::Component::SafePointer<MainComponent> sp (this);
+                auto box = std::make_unique<ColourPickerBox> (bt->findColour (juce::TextButton::buttonColourId),
+                    [sp, key] (juce::Colour col) { if (sp == nullptr) return; sp->btnColours[key] = col.withAlpha ((juce::uint8) 255).getARGB();
+                                                   sp->applyToolbarColour(); sp->saveViewSettings(); });
+                juce::CallOutBox::launchAsynchronously (std::move (box), bt->getScreenBounds(), nullptr);
+                return;
+            }
+            applyToolbarColour();
+            saveViewSettings();
+            return;
+        }
+        if (r >= 100 && r < 130)
+        {
+            toolbarColour = presets[r - 100].col;
+            btnColours.clear();
+            applyToolbarColour();
+            saveViewSettings();
+            return;
+        }
+        if (r == 130)
+        {
+            auto box = std::make_unique<ColourPickerBox> (toolbarColour == 0 ? theme::panelDk : juce::Colour (toolbarColour),
+                [this] (juce::Colour col) { toolbarColour = col.withAlpha ((juce::uint8) 255).getARGB(); applyToolbarColour(); saveViewSettings(); });
+            juce::CallOutBox::launchAsynchronously (std::move (box), viewBtn.getScreenBounds(), nullptr);
+            return;
+        }
         if (r == 1) TrackStrip::gridOn = ! TrackStrip::gridOn;
         else if (r == 10) TrackStrip::gridFixed = 0.0;
         else if (r == 11) TrackStrip::gridFixed = 4.0;
@@ -3154,6 +3273,7 @@ MainComponent::MainComponent()
     viewBtn.onClick = [this] { showViewMenu(); };
     viewBtn.setTooltip (U ("Vista: rejilla del tempo en los canales y su tama\xc3\xb1o"));
     loadViewSettings();
+    applyToolbarColour();
     updateProfileButton();
     {
         juce::Component::SafePointer<MainComponent> sp (this);
@@ -3168,6 +3288,7 @@ MainComponent::MainComponent()
     selBtn.setClickingTogglesState (true);
     selBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff555555));
     selBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    applyToolbarColour();
     selBtn.setTooltip (U ("Activado: arrastra sobre una onda para seleccionar un tramo. Apagado: arrastrar mueve el audio"));
     selBtn.onClick = [this]
     {

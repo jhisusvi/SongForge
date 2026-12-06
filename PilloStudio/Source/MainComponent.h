@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 #include "Engine.h"
 #include "Jhivi.h"
 #include "SongClient.h"
@@ -645,6 +646,10 @@ private:
     void showViewMenu();
     void loadViewSettings();
     void saveViewSettings();
+    void applyToolbarColour();
+    std::vector<juce::TextButton*> toolbarButtons();
+    std::map<juce::String, juce::uint32> btnColours;     // color propio de cada boton (por su texto)
+    juce::uint32 toolbarColour = 0;          // 0 = colores de siempre (grises)
     void openMixer();
     void pickEffect (int track, juce::Component* anchor);
     void openInstrumentWindow (int track);
