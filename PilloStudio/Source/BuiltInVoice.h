@@ -641,7 +641,18 @@ public:
             else rev.processMono (buf.getWritePointer (0), n);
         }
         float op = 0.0f;
-        for (int c = 0; c < nch; ++c) { buf.applyGain (c, 0, n, gOut); op = juce::jmax (op, buf.getMagnitude (c, 0, n)); }
+        for (int c = 0; c < nch; ++c)
+        {
+            buf.applyGain (c, 0, n, gOut);
+            // limitador suave de seguridad: evita que la voz recorte (pasa de 0.89 a un techo de 0.98)
+            auto* d = buf.getWritePointer (c);
+            for (int i = 0; i < n; ++i)
+            {
+                const float a = std::abs (d[i]);
+                if (a > 0.89f) d[i] = (d[i] < 0.0f ? -1.0f : 1.0f) * (0.89f + 0.09f * std::tanh ((a - 0.89f) / 0.09f));
+            }
+            op = juce::jmax (op, buf.getMagnitude (c, 0, n));
+        }
         outPk.store (op);
     }
 

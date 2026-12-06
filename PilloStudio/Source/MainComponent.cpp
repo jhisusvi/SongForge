@@ -4396,11 +4396,28 @@ void MainComponent::toggleRecord()
     for (auto& t : engine.tracks) any = any || t.armed.load();
     if (! any)
     {
-        engine.tracks[0].armed = true;   // por defecto, la primera pista
+        // si hay un canal seleccionado (de audio) se graba en ese; si no, en el primero
+        int target = 0;
+        if (selTrack >= 0 && selTrack < engine.getNumTracks() && ! engine.tracks[(size_t) selTrack].isInstrument.load()) target = selTrack;
+        engine.tracks[(size_t) target].armed = true;
         syncAll();
     }
+    // aviso si la entrada parece ser "lo que suena en el PC" en vez del microfono
+    {
+        const auto in = engine.getDeviceManager().getAudioDeviceSetup().inputDeviceName.toLowerCase();
+        if (in.contains ("mezcla") || in.contains ("stereo mix") || in.contains ("what u hear") || in.contains ("loopback") || in.contains ("cable output"))
+        {
+            setStatus (U ("La entrada de audio es \"") + engine.getDeviceManager().getAudioDeviceSetup().inputDeviceName
+                       + U ("\": eso graba lo que suena en el PC. Elige tu micr\xc3\xb3" "fono en Audio..."));
+            return;
+        }
+    }
     if (engine.startRecording())
-        setStatus (U ("Grabando... usa auriculares para evitar eco."));
+    {
+        juce::String armedNames;
+        for (auto& t : engine.tracks) if (t.armed.load() && ! t.isInstrument.load()) armedNames += (armedNames.isEmpty() ? "" : ", ") + t.name;
+        setStatus (U ("Grabando en: ") + armedNames + U (". Usa auriculares para que el micr\xc3\xb3" "fono no capte el instrumental."));
+    }
 }
 
 void MainComponent::importInto (int track)

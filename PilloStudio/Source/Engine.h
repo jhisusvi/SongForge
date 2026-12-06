@@ -89,7 +89,8 @@ public:
     juce::AudioDeviceManager& getDeviceManager() { return dm; }
 
     void play()   { playing = true; }
-    void stop()   { playing = false; recording = false; panic = true; }
+    void stop()   { playing = false; recording = false; panic = true; drainRecording(); }
+    void drainRecording();      // pasa lo grabado del microfono a las pistas armadas (fuera del hilo de audio)
     void rewind() { pos = 0; panic = true; }
     bool startRecording();                  // false si no hay pista armada
     bool isPlaying() const   { return playing.load(); }
@@ -215,6 +216,21 @@ private:
     juce::AudioBuffer<float> fxBuf { 8, 16384 };
     std::atomic<bool> playing { false }, recording { false };
     std::atomic<juce::int64> pos { 0 };
+    // Cola del microfono: el hilo de audio solo copia a este buffer (sin bloqueos), asi no se pierden trozos al grabar
+    static constexpr int recFifoSize = 960000;
+    juce::AbstractFifo recFifo { recFifoSize };
+    std::vector<float> recRing = std::vector<float> ((size_t) recFifoSize, 0.0f);
+    std::atomic<juce::int64> recFirstPos { 0 };
+    juce::int64 recDrained = 0;
+    juce::CriticalSection recDrainLock;
+    std::atomic<int> recOverruns { 0 };
+    struct Drainer : public juce::Timer
+    {
+        Engine& e;
+        explicit Drainer (Engine& en) : e (en) { startTimer (15); }
+        ~Drainer() override { stopTimer(); }
+        void timerCallback() override { e.drainRecording(); }
+    } drainer { *this };
     // Informacion de transporte para los plugins (tempo, posicion): Vital y otros sincronizan LFO/delay con el BPM del proyecto
     struct Head : public juce::AudioPlayHead
     {

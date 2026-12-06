@@ -178,3 +178,8 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 
 ### v40
 - Playlist: boton "Seleccionar tramo" (activado: arrastrar sobre una onda marca un tramo; apagado: arrastrar mueve el audio).
+
+### v41
+- Grabacion de voz sin cortes: el microfono pasa por una cola sin bloqueos al hilo de audio (antes se perdian trozos cuando la pantalla se redibujaba).
+- Al grabar sin canal armado, se arma el canal seleccionado (antes siempre el primero). Aviso si la entrada es "Mezcla estereo" y mensaje con los canales donde graba.
+- Pillo Vocal: limitador suave para que la voz no recorte.

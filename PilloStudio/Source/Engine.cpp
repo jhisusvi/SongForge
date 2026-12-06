@@ -95,9 +95,54 @@ bool Engine::startRecording()
         if (t.clip.getNumChannels() != 2 || t.clip.getNumSamples() < needed)
             t.clip.setSize (2, needed, true, true, false);   // conserva lo que ya habia
     }
+    {
+        const juce::ScopedLock dl (recDrainLock);
+        recFifo.reset();
+        recDrained = 0;
+        recFirstPos = pos.load();
+        recOverruns = 0;
+    }
     recording = true;
     playing = true;
     return true;
+}
+
+void Engine::drainRecording()
+{
+    const juce::ScopedLock dl (recDrainLock);
+    const int n = recFifo.getNumReady();
+    if (n <= 0)
+        return;
+    int s1, n1, s2, n2;
+    recFifo.prepareToRead (n, s1, n1, s2, n2);
+    const juce::int64 start = recFirstPos.load() + recDrained;
+    for (auto& t : tracks)
+    {
+        if (! t.armed.load() || t.isInstrument.load())
+            continue;
+        const juce::ScopedLock sl (t.lock);
+        const int size = t.clip.getNumSamples();
+        if (size < 1 || t.clip.getNumChannels() < 2)
+            continue;
+        float* c0 = t.clip.getWritePointer (0);
+        float* c1 = t.clip.getWritePointer (1);
+        int last = t.length.load();
+        auto put = [&] (int from, int cnt, juce::int64 at)
+        {
+            for (int i = 0; i < cnt; ++i)
+            {
+                const juce::int64 idx = at + i;
+                if (idx < 0 || idx >= size) break;
+                c0[idx] = c1[idx] = recRing[(size_t) (from + i)];
+                last = juce::jmax (last, (int) idx + 1);
+            }
+        };
+        put (s1, n1, start);
+        put (s2, n2, start + n1);
+        t.length = last;
+    }
+    recFifo.finishedRead (n1 + n2);
+    recDrained += n1 + n2;
 }
 
 bool Engine::importFile (int trackIndex, const juce::File& file)
@@ -660,32 +705,19 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
     const bool running = playing.load();
     const juce::int64 p = pos.load();
 
-    // Grabacion: el microfono entra en las pistas armadas, alineado con la linea de tiempo
+    // Grabacion: el microfono se copia a una cola sin bloqueos; drainRecording() la pasa a las pistas armadas
     if (running && recording.load() && numIn > 0 && in[0] != nullptr)
     {
-        for (auto& t : tracks)
+        int s1, n1, s2, n2;
+        recFifo.prepareToWrite (numSamples, s1, n1, s2, n2);
+        if (n1 + n2 == numSamples)
         {
-            if (! t.armed.load() || t.isInstrument.load())
-                continue;
-            const juce::ScopedTryLock sl (t.lock);
-            if (! sl.isLocked())
-                continue;
-            const int size = t.clip.getNumSamples();
-            if (size < 1 || t.clip.getNumChannels() < 2)
-                continue;
-            float* c0 = t.clip.getWritePointer (0);
-            float* c1 = t.clip.getWritePointer (1);
-            int last = t.length.load();
-            for (int i = 0; i < numSamples; ++i)
-            {
-                const juce::int64 idx = p + i;
-                if (idx >= size)
-                    break;
-                c0[idx] = c1[idx] = juce::jlimit (-1.0f, 1.0f, in[0][i] * inGain);
-                last = juce::jmax (last, (int) idx + 1);
-            }
-            t.length = last;
+            for (int i = 0; i < n1; ++i) recRing[(size_t) (s1 + i)] = juce::jlimit (-1.0f, 1.0f, in[0][i] * inGain);
+            for (int i = 0; i < n2; ++i) recRing[(size_t) (s2 + i)] = juce::jlimit (-1.0f, 1.0f, in[0][n1 + i] * inGain);
+            recFifo.finishedWrite (numSamples);
         }
+        else
+            ++recOverruns;
     }
 
     mixBlock (out[0], out[1], numSamples, p, running, false);
