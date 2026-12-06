@@ -17,7 +17,13 @@ public:
     TrackStrip (Engine& e, int index);
 
     void syncFromTrack();
-    void setViewSeconds (double s) { viewSeconds = s; repaint(); }
+    void setView (double start, double seconds) { if (start != viewStart || seconds != viewSeconds) { viewStart = start; viewSeconds = seconds; repaint(); } }
+    std::function<bool (double anchorSec, const juce::MouseWheelDetails&, const juce::ModifierKeys&)> onWheel;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+    {
+        if (onWheel && onWheel (xToSeconds (e.x), w, e.mods)) return;
+        juce::Component::mouseWheelMove (e, w);
+    }
     void setSelection (bool active, double a, double b) { selActive = active; selA = a; selB = b; repaint(); }
     void setSelectedTrack (bool s) { isSelected = s; repaint(); }
     juce::Rectangle<int> waveBounds() const;
@@ -41,7 +47,7 @@ private:
 
     Engine& engine;
     int idx;
-    double viewSeconds = 30.0;
+    double viewSeconds = 30.0, viewStart = 0.0;
 
     juce::Label nameLabel, volLabel, revLabel, panLabel;
     juce::ToggleButton armBtn { "R" }, muteBtn { "M" }, soloBtn { "S" };
@@ -58,7 +64,7 @@ private:
 
     juce::Array<float> peaks;
     int cachedLen = -1, cachedW = -1;
-    double cachedView = -1.0;
+    double cachedView = -1.0, cachedStart = -1.0;
     void rebuildPeaks (int width);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackStrip)
@@ -480,7 +486,14 @@ class TimeRuler : public juce::Component
 {
 public:
     TimeRuler (Engine& e) : engine (e) {}
-    double viewSeconds = 30.0;
+    double viewSeconds = 30.0, viewStart = 0.0;
+    std::function<bool (double anchorSec, const juce::MouseWheelDetails&, const juce::ModifierKeys&)> onWheel;
+    void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+    {
+        const double f = juce::jlimit (0.0, 1.0, (double) (e.x - left) / (double) juce::jmax (1, usable));
+        if (onWheel && onWheel (viewStart + f * viewSeconds, w, e.mods)) return;
+        juce::Component::mouseWheelMove (e, w);
+    }
     int left = 0, usable = 100;       // zona (en px de este componente) que corresponde a las ondas
     std::function<void (double)> onSeek;
     void paint (juce::Graphics&) override;
@@ -537,7 +550,7 @@ private:
     juce::TextEditor log, input;
 };
 
-class MainComponent : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer
+class MainComponent : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer, private juce::ScrollBar::Listener
 {
 public:
     MainComponent();
@@ -617,6 +630,14 @@ private:
     bool zDown = false, xDown = false;
     void setStatus (const juce::String& s) { statusLabel.setText (s, juce::dontSendNotification); }
     double viewSeconds() const;
+    double zoom = 1.0, viewStart = 0.0;
+    void setZoom (double z, double anchorSec);
+    void clampView();
+    void scrollBarMoved (juce::ScrollBar*, double newStart) override { viewStart = newStart; clampView(); }
+    bool handleWheel (double anchorSec, const juce::MouseWheelDetails& w, const juce::ModifierKeys& m);
+    juce::TextButton zoomOutBtn { "-" }, zoomInBtn { "+" }, zoomFitBtn { "Ver todo" };
+    juce::Label zoomLabel;
+    juce::ScrollBar hBar { false };
     bool selectionRange (juce::int64& a, juce::int64& b) const;
 
     Engine engine;

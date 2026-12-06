@@ -181,7 +181,7 @@ double TrackStrip::xToSeconds (int x) const
 {
     const auto w = waveBounds();
     const double f = juce::jlimit (0.0, 1.0, (double) (x - w.getX()) / (double) juce::jmax (1, w.getWidth()));
-    return f * viewSeconds;
+    return viewStart + f * viewSeconds;
 }
 
 void TrackStrip::rebuildPeaks (int width)
@@ -198,13 +198,16 @@ void TrackStrip::rebuildPeaks (int width)
     if (len > 0 && t.clip.getNumChannels() > 0 && engine.getSampleRate() > 0.0)
     {
         const double perPixel = (viewSeconds * engine.getSampleRate()) / (double) juce::jmax (1, width);
+        const juce::int64 off = (juce::int64) (viewStart * engine.getSampleRate());
         const float* d = t.clip.getReadPointer (0);
         const int limit = juce::jmin (len, t.clip.getNumSamples());
         for (int x = 0; x < width; ++x)
         {
-            const int a = (int) (x * perPixel);
-            const int b = juce::jmin (limit, (int) ((x + 1) * perPixel));
+            const juce::int64 a64 = off + (juce::int64) (x * perPixel);
+            const int a = (int) std::min<juce::int64> (a64, (juce::int64) 2000000000);
+            const int b = (int) std::min<juce::int64> ((juce::int64) limit, off + (juce::int64) ((x + 1) * perPixel));
             if (a >= limit) break;
+            if (a < 0) continue;
             const int step = juce::jmax (1, (b - a) / 24);
             float m = 0.0f;
             for (int i = a; i < b; i += step)
@@ -215,6 +218,7 @@ void TrackStrip::rebuildPeaks (int width)
     cachedLen = len;
     cachedW = width;
     cachedView = viewSeconds;
+    cachedStart = viewStart;
 }
 
 void TrackStrip::paint (juce::Graphics& g)
@@ -228,14 +232,14 @@ void TrackStrip::paint (juce::Graphics& g)
 
     const auto& t = engine.tracks[(size_t) idx];
     const int len = t.length.load();
-    if (len != cachedLen || w.getWidth() != cachedW || viewSeconds != cachedView)
+    if (len != cachedLen || w.getWidth() != cachedW || viewSeconds != cachedView || viewStart != cachedStart)
         rebuildPeaks (w.getWidth());
 
     // seleccion
     if (selActive && viewSeconds > 0.0)
     {
-        const int x1 = w.getX() + (int) (w.getWidth() * (selA / viewSeconds));
-        const int x2 = w.getX() + (int) (w.getWidth() * (selB / viewSeconds));
+        const int x1 = w.getX() + (int) (w.getWidth() * ((selA - viewStart) / viewSeconds));
+        const int x2 = w.getX() + (int) (w.getWidth() * ((selB - viewStart) / viewSeconds));
         g.setColour (juce::Colour (0x30000000));
         g.fillRect (juce::Rectangle<int> (x1, w.getY(), juce::jmax (1, x2 - x1), w.getHeight()).getIntersection (w));
     }
@@ -250,11 +254,26 @@ void TrackStrip::paint (juce::Graphics& g)
     g.setColour (t.mute.load() ? waveCol.withAlpha (0.35f) : waveCol);
     const float midY = (float) w.getCentreY();
     const float half = (float) w.getHeight() * 0.45f;
-    for (int x = 0; x < peaks.size() && x < w.getWidth(); ++x)
+    const int liveOx = (shifting && dragging) ? shiftPx : 0;      // el audio se ve moverse mientras arrastras
     {
-        const float h = peaks[x] * half;
-        if (h > 0.5f)
-            g.drawVerticalLine (w.getX() + x, midY - h, midY + h);
+        juce::Graphics::ScopedSaveState waveClip (g);
+        g.reduceClipRegion (w);
+        if (liveOx != 0)
+        {
+            g.setColour (waveCol.withAlpha (0.18f));                  // sombra del sitio original
+            for (int x = 0; x < peaks.size() && x < w.getWidth(); ++x)
+            {
+                const float h = peaks[x] * half;
+                if (h > 0.5f) g.drawVerticalLine (w.getX() + x, midY - h, midY + h);
+            }
+            g.setColour (t.mute.load() ? waveCol.withAlpha (0.35f) : waveCol);
+        }
+        for (int x = 0; x < peaks.size() && x < w.getWidth(); ++x)
+        {
+            const float h = peaks[x] * half;
+            if (h > 0.5f)
+                g.drawVerticalLine (w.getX() + x + liveOx, midY - h, midY + h);
+        }
     }
 
     if (t.isInstrument.load())
@@ -278,7 +297,7 @@ void TrackStrip::paint (juce::Graphics& g)
             g.setColour (waveCol);
             for (auto& n : nv)
             {
-                const float x1 = (float) w.getX() + (float) w.getWidth() * (float) (n.start * secPerBeat / viewSeconds);
+                const float x1 = (float) liveOx + (float) w.getX() + (float) w.getWidth() * (float) ((n.start * secPerBeat - viewStart) / viewSeconds);
                 const float wd = juce::jmax (2.0f, (float) w.getWidth() * (float) (n.len * secPerBeat / viewSeconds));
                 const float y = (float) w.getBottom() - 8.0f - ((float) (n.pitch - lo) + 0.5f) / (float) range * usableH;
                 g.fillRect (x1, y - 2.0f, wd, 4.0f);
@@ -2513,7 +2532,7 @@ void MainComponent::showMixMenu()
 void TimeRuler::seek (const juce::MouseEvent& e)
 {
     const double f = juce::jlimit (0.0, 1.0, (double) (e.x - left) / (double) juce::jmax (1, usable));
-    if (onSeek) onSeek (f * viewSeconds);
+    if (onSeek) onSeek (viewStart + f * viewSeconds);
 }
 
 void TimeRuler::paint (juce::Graphics& g)
@@ -2528,18 +2547,19 @@ void TimeRuler::paint (juce::Graphics& g)
 
     const double pxPerSec = (double) usable / viewSeconds;
     double step = 60.0;
-    for (double s : { 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0 })
+    for (double s : { 0.05, 0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0 })
         if (s * pxPerSec >= 70.0) { step = s; break; }
 
     g.setFont (juce::FontOptions (12.0f));
-    for (double s = 0.0; s <= viewSeconds + 0.001; s += step)
+    for (double s = std::floor (viewStart / step) * step; s <= viewStart + viewSeconds + 0.001; s += step)
     {
-        const int x = left + (int) (s * pxPerSec);
+        const int x = left + (int) ((s - viewStart) * pxPerSec);
+        if (x < left - 60 || x > left + usable) continue;
         g.setColour (theme::muted);
         g.drawVerticalLine (x, (float) getHeight() - 10.0f, (float) getHeight() - 1.0f);
         const int m = (int) (s / 60.0);
-        g.drawText (juce::String::formatted ("%d:%02d", m, (int) (s - m * 60.0)), x + 3, 0, 50, getHeight() - 8,
-                    juce::Justification::centredLeft);
+        g.drawText (step < 1.0 ? juce::String::formatted ("%d:%05.2f", m, s - m * 60.0) : juce::String::formatted ("%d:%02d", m, (int) (s - m * 60.0)),
+                    x + 3, 0, 60, getHeight() - 8, juce::Justification::centredLeft);
         // marcas menores
         for (int k = 1; k < 5; ++k)
         {
@@ -2549,7 +2569,7 @@ void TimeRuler::paint (juce::Graphics& g)
         }
     }
 
-    const int px = left + (int) (engine.getPositionSeconds() * pxPerSec);
+    const int px = left + (int) ((engine.getPositionSeconds() - viewStart) * pxPerSec);
     if (px >= left && px <= left + usable)
     {
         g.setColour (theme::strong);
@@ -2683,6 +2703,34 @@ MainComponent::MainComponent()
     addAndMakeVisible (viewport);
     addAndMakeVisible (ruler);
     ruler.onSeek = [this] (double sec) { engine.setPositionFraction (sec); };
+    ruler.onWheel = [this] (double a, const juce::MouseWheelDetails& w, const juce::ModifierKeys& m)
+    {
+        if (m.isShiftDown() || w.deltaX != 0.0f) return handleWheel (a, w, m);
+        setZoom (zoom * (w.deltaY > 0 ? 1.25 : 0.8), a);
+        return true;
+    };
+    for (auto* b : { &zoomOutBtn, &zoomInBtn, &zoomFitBtn })
+    {
+        addAndMakeVisible (*b);
+        b->setWantsKeyboardFocus (false);
+    }
+    zoomOutBtn.setTooltip (U ("Alejar la playlist"));
+    zoomInBtn.setTooltip (U ("Acercar la playlist para editar el audio con precisi\xc3\xb3n (tambi\xc3\xa9n Ctrl + rueda, o la rueda sobre la regla de tiempo)"));
+    zoomFitBtn.setTooltip (U ("Ver toda la canci\xc3\xb3n"));
+    auto zoomAnchor = [this]
+    {
+        const double span = viewSeconds() / zoom, pos = engine.getPositionSeconds();
+        return (pos >= viewStart && pos <= viewStart + span) ? pos : viewStart + span * 0.5;
+    };
+    zoomInBtn.onClick  = [this, zoomAnchor] { setZoom (zoom * 1.6, zoomAnchor()); };
+    zoomOutBtn.onClick = [this, zoomAnchor] { setZoom (zoom / 1.6, zoomAnchor()); };
+    zoomFitBtn.onClick = [this] { setZoom (1.0, 0.0); };
+    zoomLabel.setJustificationType (juce::Justification::centred);
+    zoomLabel.setColour (juce::Label::textColourId, theme::muted);
+    addAndMakeVisible (zoomLabel);
+    hBar.setAutoHide (false);
+    hBar.addListener (this);
+    addChildComponent (hBar);
 
     addTrackBtn.onClick = [this]
     {
@@ -3840,6 +3888,48 @@ double MainComponent::viewSeconds() const
     return juce::jmax (30.0, std::ceil (engine.getLongestSeconds() / 10.0) * 10.0 + 10.0);
 }
 
+void MainComponent::clampView()
+{
+    const double full = viewSeconds();
+    zoom = juce::jlimit (1.0, juce::jmax (1.0, full / 0.2), zoom);
+    const double span = full / zoom;
+    viewStart = juce::jlimit (0.0, juce::jmax (0.0, full - span), viewStart);
+}
+
+void MainComponent::setZoom (double z, double anchorSec)
+{
+    const double full = viewSeconds();
+    const double oldSpan = full / zoom;
+    const double rel = oldSpan > 0.0 ? juce::jlimit (0.0, 1.0, (anchorSec - viewStart) / oldSpan) : 0.5;
+    zoom = z;
+    clampView();
+    const double newSpan = full / zoom;
+    viewStart = anchorSec - rel * newSpan;
+    clampView();
+    for (auto* s : strips) s->setView (viewStart, newSpan);
+    ruler.viewSeconds = newSpan;
+    ruler.viewStart = viewStart;
+    repaint();
+}
+
+bool MainComponent::handleWheel (double anchorSec, const juce::MouseWheelDetails& w, const juce::ModifierKeys& m)
+{
+    if (m.isCtrlDown() || m.isCommandDown())          // Ctrl + rueda: zoom hacia donde esta el raton
+    {
+        setZoom (zoom * (w.deltaY > 0 ? 1.25 : 0.8), anchorSec);
+        return true;
+    }
+    if (m.isShiftDown() || w.deltaX != 0.0f)          // Shift + rueda: moverse a izquierda/derecha
+    {
+        const double span = viewSeconds() / zoom;
+        const double d = (m.isShiftDown() ? w.deltaY : w.deltaX);
+        viewStart -= d * span * 0.25;
+        clampView();
+        return true;
+    }
+    return false;                                     // rueda sola: baja y sube la lista de canales
+}
+
 bool MainComponent::selectionRange (juce::int64& a, juce::int64& b) const
 {
     if (selTrack < 0 || selB <= selA)
@@ -3856,6 +3946,7 @@ void MainComponent::addStrip (int index)
     s->onImport = [this] (int t) { importInto (t); };
     s->onFx     = [this] (int t, juce::Component* a) { showFxMenu (t, a); };
     s->onOpenRoll = [this] (int t) { openRoll (t); };
+    s->onWheel = [this] (double a, const juce::MouseWheelDetails& w, const juce::ModifierKeys& m) { return handleWheel (a, w, m); };
     s->onSelect = [this] (int t, double a, double b)
     {
         if (b < 0.0) { selTrack = -1; }
@@ -4575,9 +4666,27 @@ void MainComponent::timerCallback()
     else if (clipHold > 0)
         --clipHold;
 
-    const double view = viewSeconds();
-    for (auto* s : strips) s->setViewSeconds (view);
-    ruler.viewSeconds = view;
+    {
+        const double full = viewSeconds();
+        if (zoom > 1.0 && engine.isPlaying() && ! engine.isRecording() && ! hBar.isMouseButtonDown())
+        {
+            const double span = full / zoom, pos = engine.getPositionSeconds();
+            if (pos > viewStart + span || pos < viewStart)
+                viewStart = pos - 0.05 * span;
+        }
+        clampView();
+        const double span = full / zoom;
+        for (auto* s : strips) s->setView (viewStart, span);
+        ruler.viewSeconds = span;
+        ruler.viewStart = viewStart;
+        hBar.setVisible (zoom > 1.001);
+        if (zoom > 1.001)
+        {
+            hBar.setRangeLimits (0.0, full);
+            hBar.setCurrentRange (viewStart, span, juce::dontSendNotification);
+        }
+        zoomLabel.setText (zoom > 1.001 ? juce::String (zoom, 1) + "x" : U ("todo"), juce::dontSendNotification);
+    }
     ruler.repaint();
     content.repaint();
     repaint (meterArea);
@@ -4614,7 +4723,7 @@ void MainComponent::paintPlayhead (juce::Graphics& g)
     auto* first = strips.getFirst();
     auto* last = strips.getLast();
     const auto w = first->waveBounds();
-    const int x = first->getX() + w.getX() + (int) (w.getWidth() * (engine.getPositionSeconds() / viewSeconds()));
+    const int x = first->getX() + w.getX() + (int) (w.getWidth() * ((engine.getPositionSeconds() - viewStart) / (viewSeconds() / zoom)));
     if (x >= first->getX() + w.getX() && x <= first->getX() + w.getRight())
     {
         g.setColour (theme::strong);
@@ -4671,6 +4780,11 @@ void MainComponent::resized()
     pluginBtn.setBounds (row2.removeFromLeft (120).reduced (2));
     songBtn.setBounds   (row2.removeFromLeft (140).reduced (2));
     mixBtn.setBounds    (row2.removeFromLeft (150).reduced (2));
+    row2.removeFromLeft (10);
+    zoomOutBtn.setBounds (row2.removeFromLeft (34).reduced (2));
+    zoomLabel.setBounds  (row2.removeFromLeft (46));
+    zoomInBtn.setBounds  (row2.removeFromLeft (34).reduced (2));
+    zoomFitBtn.setBounds (row2.removeFromLeft (90).reduced (2));
 
     auto row3 = top.removeFromTop (34);
     inLabel.setBounds (row3.removeFromLeft (62));
@@ -4683,6 +4797,7 @@ void MainComponent::resized()
     // Pistas (ocupan todo el ancho)
     area.reduce (10, 0);
     ruler.setBounds (area.removeFromTop (24));
+    hBar.setBounds (area.removeFromBottom (14).withTrimmedLeft (kHeaderW));
     viewport.setBounds (area);
     layoutTracks();
     ruler.left = viewport.getX() + kHeaderW - ruler.getX();

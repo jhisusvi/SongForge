@@ -32,6 +32,10 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v43
+- **Zoom en la playlist**: botones - / + / Ver todo junto a Mezcla / Master. Tambien Ctrl + rueda sobre las ondas, o la rueda sobre la regla de tiempo. Shift + rueda (o la barra de abajo) mueve la vista a izquierda y derecha; al reproducir, la vista sigue al cursor.
+- **Mover audio o notas**: ahora se ve como la onda se desplaza mientras arrastras (con una sombra donde estaba).
+
 ## v19 - Instrumentos y efecto propios
 Aparecen en el menu de instrumentos y de efectos junto a tus VST3 (no hace falta escanear nada):
 - **Pillo Synth**: 2 osciladores, unisono, filtro con envolvente y LFO, delay, reverb y 10 presets.
