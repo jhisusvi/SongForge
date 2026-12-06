@@ -5101,27 +5101,20 @@ void MainComponent::resized()
     profileBtn.setBounds (row.removeFromLeft (170).reduced (2));
 
     auto row2 = top.removeFromTop (36);
-    newBtn.setBounds    (row2.removeFromLeft (70).reduced (2));
-    audioBtn.setBounds  (row2.removeFromLeft (80).reduced (2));
-    saveBtn.setBounds   (row2.removeFromLeft (76).reduced (2));
-    openBtn.setBounds   (row2.removeFromLeft (70).reduced (2));
-    exportBtn.setBounds (row2.removeFromLeft (130).reduced (2));
-    row2.removeFromLeft (10);
-    selBtn.setBounds    (row2.removeFromLeft (150).reduced (2));
-    delBtn.setBounds    (row2.removeFromLeft (106).reduced (2));
-    silBtn.setBounds    (row2.removeFromLeft (124).reduced (2));
-    undoBtn.setBounds   (row2.removeFromLeft (118).reduced (2));
-    redoBtn.setBounds   (row2.removeFromLeft (118).reduced (2));
-    editBtn.setBounds   (row2.removeFromLeft (96).reduced (2));
-    row2.removeFromLeft (10);
-    pluginBtn.setBounds (row2.removeFromLeft (120).reduced (2));
-    songBtn.setBounds   (row2.removeFromLeft (140).reduced (2));
-    mixBtn.setBounds    (row2.removeFromLeft (150).reduced (2));
-    row2.removeFromLeft (10);
-    zoomOutBtn.setBounds (row2.removeFromLeft (34).reduced (2));
-    zoomLabel.setBounds  (row2.removeFromLeft (46));
-    zoomInBtn.setBounds  (row2.removeFromLeft (34).reduced (2));
-    zoomFitBtn.setBounds (row2.removeFromLeft (90).reduced (2));
+    {   // la fila se encoge para que quepan TODOS los botones (antes los ultimos, como Mezcla, se salian de la ventana)
+        struct Item { juce::Component* c; int w; int gapAfter; };
+        const Item items[] = { { &newBtn, 70, 0 }, { &audioBtn, 80, 0 }, { &saveBtn, 76, 0 }, { &openBtn, 70, 0 }, { &exportBtn, 124, 8 },
+                               { &selBtn, 140, 0 }, { &delBtn, 100, 0 }, { &silBtn, 116, 0 }, { &undoBtn, 110, 0 }, { &redoBtn, 110, 0 },
+                               { &editBtn, 84, 8 }, { &pluginBtn, 112, 0 }, { &songBtn, 132, 0 }, { &mixBtn, 140, 0 } };
+        int total = 0;
+        for (auto& it : items) total += it.w + it.gapAfter;
+        const float f = juce::jlimit (0.6f, 1.0f, (float) row2.getWidth() / (float) total);
+        for (auto& it : items)
+        {
+            it.c->setBounds (row2.removeFromLeft ((int) ((float) it.w * f)).reduced (2));
+            row2.removeFromLeft ((int) ((float) it.gapAfter * f));
+        }
+    }
 
     auto row3 = top.removeFromTop (34);
     inLabel.setBounds (row3.removeFromLeft (62));
@@ -5134,6 +5127,15 @@ void MainComponent::resized()
     // Pistas (ocupan todo el ancho)
     area.reduce (10, 0);
     ruler.setBounds (area.removeFromTop (24));
+    {
+        auto zr = ruler.getBounds().withWidth (kHeaderW - 6).withTrimmedLeft (4).reduced (0, 1);
+        zoomOutBtn.setBounds (zr.removeFromLeft (28)); zr.removeFromLeft (2);
+        zoomLabel.setBounds  (zr.removeFromLeft (46)); zr.removeFromLeft (2);
+        zoomInBtn.setBounds  (zr.removeFromLeft (28)); zr.removeFromLeft (6);
+        zoomFitBtn.setBounds (zr.removeFromLeft (78));
+        for (auto* z : { (juce::Component*) &zoomOutBtn, (juce::Component*) &zoomLabel, (juce::Component*) &zoomInBtn, (juce::Component*) &zoomFitBtn })
+            z->toFront (false);
+    }
     hBar.setBounds (area.removeFromBottom (14).withTrimmedLeft (kHeaderW));
     viewport.setBounds (area);
     layoutTracks();

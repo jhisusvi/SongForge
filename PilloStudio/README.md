@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v47.1
+- Arreglado: el boton Mezcla / Master se salia de la ventana. La fila de botones ahora se ajusta al ancho y el zoom de la playlist se movio a la fila de la regla de tiempo (arriba a la izquierda de los canales).
+
 ## v47
 - **Jhivi animado**: en reposo respira, parpadea y mueve el microfono como si cantara (de vez en cuando abre la boca y "canta"); al abrir el chat da saltitos y saluda con el micro; mientras trabaja (mezcla, generar cancion, IA, chat) se mueve al ritmo y aparecen tres puntos arriba a la derecha.
 
