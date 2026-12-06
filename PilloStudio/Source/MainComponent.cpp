@@ -4403,6 +4403,15 @@ void MainComponent::showEditMenu()
     m.addItem (14, U ("Invertir (al rev\xc3\xa9s)"), hasSel);
     m.addItem (15, "Normalizar el tramo (-1 dB)", hasSel);
     m.addSeparator();
+    {
+        juce::PopupMenu al;
+        const bool canAlign = (hasSel || target >= 0);
+        al.addItem (40, U ("A negras (1/4)"), canAlign);
+        al.addItem (41, U ("A corcheas (1/8)"), canAlign);
+        al.addItem (42, U ("A semicorcheas (1/16)"), canAlign);
+        m.addSubMenu (U ("Poner la voz a tiempo (al tempo de la canci\xc3\xb3n)"), al, canAlign);
+    }
+    m.addSeparator();
     m.addItem (30, U ("Ruido 1: usar el tramo seleccionado como muestra (solo ruido)"), hasSel);
     m.addItem (31, engine.hasNoiseProfile() ? U ("Ruido 2: quitar el ruido del tramo seleccionado (o de todo el canal)")
                                             : U ("Ruido 2: quitar el ruido (primero haz el paso 1)"),
@@ -4419,6 +4428,24 @@ void MainComponent::showEditMenu()
             return;
         }
         if (r == 20) { redoBtn.onClick(); return; }
+        if (r >= 40 && r <= 42)
+        {
+            const int tr = selTrack >= 0 ? selTrack : target;
+            if (tr < 0) return;
+            juce::int64 from = a, to = b;
+            if (selTrack < 0) { from = 0; to = engine.tracks[(size_t) tr].length.load(); }
+            const double grid = r == 40 ? 1.0 : r == 41 ? 0.5 : 0.25;
+            int moved = 0;
+            if (engine.alignToTempo (tr, from, to, grid, moved))
+            {
+                lastEdited = tr;
+                setStatus (U ("Voz a tiempo: mov\xc3\xad ") + juce::String (moved) + U (" entradas a la rejilla de ")
+                           + juce::String (juce::roundToInt (engine.bpm.load())) + U (" BPM (puedes deshacerlo con Deshacer audio)."));
+            }
+            else
+                setStatus (U ("No encontr\xc3\xa9 entradas de voz que mover (o ya est\xc3\xa1n a tiempo). Revisa que el BPM del proyecto sea el de la canci\xc3\xb3n."));
+            return;
+        }
         if (r == 30)
         {
             if (selTrack < 0) return;

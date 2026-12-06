@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(PilloStudio VERSION 0.48.1)
+project(PilloStudio VERSION 0.49.0)
 
 include(FetchContent)
 FetchContent_Declare(JUCE

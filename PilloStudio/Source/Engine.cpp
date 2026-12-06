@@ -1148,6 +1148,135 @@ bool Engine::denoiseRange (int ti, juce::int64 from, juce::int64 to)
     return true;
 }
 
+bool Engine::alignToTempo (int ti, juce::int64 from, juce::int64 to, double gridBeats, int& moved)
+{
+    moved = 0;
+    if (ti < 0 || ti >= maxTracks || gridBeats <= 0.0)
+        return false;
+    auto& t = tracks[(size_t) ti];
+    juce::AudioBuffer<float> in;
+    int a = 0, b = 0;
+    {
+        const juce::ScopedLock sl (t.lock);
+        if (! clampRange (t, from, to, a, b) || b - a < (int) (sampleRate * 0.5))
+            return false;
+        in.setSize (2, b - a);
+        for (int ch = 0; ch < 2; ++ch)
+            in.copyFrom (ch, 0, t.clip, ch, a, b - a);
+    }
+    const int n = in.getNumSamples();
+    const double sr = sampleRate;
+    const double gridSec = gridBeats * 60.0 / juce::jmax (30.0, bpm.load());
+    const double regionStart = (double) a / sr;
+
+    // --- energia (RMS de 20 ms cada 5 ms, en dB) ---
+    const int hop = juce::jmax (1, (int) (sr * 0.005)), win = juce::jmax (hop * 2, (int) (sr * 0.02));
+    const int nf = (n - win) / hop;
+    if (nf < 20)
+        return false;
+    std::vector<float> e ((size_t) nf);
+    {
+        const float* l = in.getReadPointer (0);
+        const float* r = in.getReadPointer (1);
+        for (int f = 0; f < nf; ++f)
+        {
+            double s = 0.0;
+            for (int i = 0; i < win; ++i) { const double v = 0.5 * ((double) l[f * hop + i] + r[f * hop + i]); s += v * v; }
+            e[(size_t) f] = (float) (10.0 * std::log10 (s / win + 1.0e-12));
+        }
+    }
+    auto sorted = e;
+    std::sort (sorted.begin(), sorted.end());
+    const float floorDb = sorted[sorted.size() / 10], levelDb = sorted[sorted.size() * 9 / 10];
+    if (levelDb - floorDb < 12.0f)
+        return false;                                              // casi no hay voz que mover
+    const float minLevel = floorDb + 0.3f * (levelDb - floorDb);
+
+    // --- ataques: subida fuerte de energia (>= 7 dB en 30 ms) con separacion minima de 120 ms ---
+    std::vector<int> onsetF;
+    int last = -1000;
+    for (int f = 6; f < nf; ++f)
+    {
+        float mn = e[(size_t) f - 1];
+        for (int k = 2; k <= 6; ++k) mn = juce::jmin (mn, e[(size_t) f - k]);
+        if (e[(size_t) f] - mn > 7.0f && e[(size_t) f] > minLevel && f - last > 24)
+        {
+            int g = f;
+            while (g > 1 && f - g < 8 && e[(size_t) g - 1] < e[(size_t) g]) --g;
+            onsetF.push_back (g);
+            last = f;
+        }
+    }
+    if (onsetF.empty())
+        return false;
+
+    struct Seg { int src; int shift; };                           // inicio del trozo (muestras) y cuanto se mueve
+    std::vector<Seg> segs;
+    segs.push_back ({ 0, 0 });
+    const double maxShift = juce::jmin (0.5 * gridSec, 0.10);
+    int prevOnsetSample = 0;
+    for (int f : onsetF)
+    {
+        const int onsetSample = juce::jlimit (0, n - 1, f * hop + win - hop);
+        const double tAbs = regionStart + (double) onsetSample / sr;
+        const double target = std::round (tAbs / gridSec) * gridSec;
+        const int shift = (int) std::round (juce::jlimit (-maxShift, maxShift, target - tAbs) * sr);
+        // el corte se hace en el punto mas silencioso justo antes del ataque
+        int bestF = juce::jmax (0, f - 12);
+        for (int k = juce::jmax (0, f - 12); k < f; ++k)
+            if (e[(size_t) k] < e[(size_t) bestF]) bestF = k;
+        int bnd = bestF * hop + win / 2;
+        bnd = juce::jlimit (prevOnsetSample + (int) (sr * 0.01), juce::jmax (prevOnsetSample + (int) (sr * 0.01), onsetSample - (int) (sr * 0.01)), bnd);
+        if (bnd <= segs.back().src + (int) (sr * 0.02)) continue;
+        segs.push_back ({ bnd, shift });
+        prevOnsetSample = onsetSample;
+        if (shift != 0) ++moved;
+    }
+    if (moved == 0)
+        return false;
+
+    // --- montar el audio con los trozos movidos (fundidos de 6 ms en los cortes) ---
+    const int xf = juce::jmax (8, (int) (sr * 0.006));
+    juce::AudioBuffer<float> out (2, n);
+    out.clear();
+    for (size_t k = 0; k < segs.size(); ++k)
+    {
+        const int s0 = segs[k].src;
+        const int sh = segs[k].shift;
+        int s1 = k + 1 < segs.size() ? segs[k + 1].src + xf : n;      // se solapa xf con el siguiente para el fundido
+        if (k + 1 < segs.size())
+        {
+            const int nextShift = segs[k + 1].shift;
+            if (nextShift < sh) s1 -= (sh - nextShift);              // si el siguiente viene antes, se recorta la cola
+        }
+        s1 = juce::jmin (s1, n);
+        if (s1 <= s0) continue;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* src = in.getReadPointer (ch);
+            float* dst = out.getWritePointer (ch);
+            for (int i = s0; i < s1; ++i)
+            {
+                const int d = i + sh;
+                if (d < 0 || d >= n) continue;
+                float g = 1.0f;
+                if (k > 0 && i - s0 < xf) g = (float) (i - s0) / (float) xf;                  // entrada suave
+                if (k + 1 < segs.size() && s1 - i <= xf) g = juce::jmin (g, (float) (s1 - i) / (float) xf);   // salida suave
+                dst[d] += src[i] * g;
+            }
+        }
+    }
+    {
+        const juce::ScopedLock sl (t.lock);
+        if (t.length.load() < b)
+            return false;
+        pushUndo (t);
+        for (int ch = 0; ch < 2; ++ch)
+            t.clip.copyFrom (ch, a, out, ch, 0, n);
+    }
+    return true;
+}
+
 bool Engine::getAudioCopy (int ti, juce::AudioBuffer<float>& dest, int& length)
 {
     auto& t = tracks[(size_t) ti];

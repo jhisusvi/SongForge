@@ -123,6 +123,8 @@ public:
     bool captureNoiseProfile (int trackIndex, juce::int64 from, juce::int64 to);
     bool hasNoiseProfile() const { return ! noiseProf.empty(); }
     bool denoiseRange (int trackIndex, juce::int64 from, juce::int64 to);
+    // Poner la voz a tiempo: detecta donde empieza cada silaba/frase y la mueve a la rejilla del tempo (gridBeats: 1 = negra, 0.5 = corchea, 0.25 = semicorchea)
+    bool alignToTempo (int trackIndex, juce::int64 from, juce::int64 to, double gridBeats, int& moved);
     std::vector<float> noiseProf;
     // Reemplaza todo el audio de la pista (con paso de deshacer)
     bool replaceAudio (int trackIndex, const juce::AudioBuffer<float>& buf, int length);
