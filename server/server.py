@@ -183,6 +183,10 @@ def separate(req: SeparateRequest):
 def _hf_env() -> dict:
     """Entorno para Seed-VC: sin el descargador 'xet' de Hugging Face (en Windows falla con 'entity not found')."""
     env = dict(os.environ)
+    # el servidor corre dentro de otro entorno de Python (ACE-Step): no se lo pasamos al entorno de voz
+    for k in list(env):
+        if k in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV", "PYTHONEXECUTABLE", "__PYVENV_LAUNCHER__") or k.startswith("UV_INTERNAL"):
+            env.pop(k, None)
     env["HF_HUB_DISABLE_XET"] = "1"
     env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
     env["PYTHONIOENCODING"] = "utf-8"
