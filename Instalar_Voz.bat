@@ -24,6 +24,12 @@ if not exist "%REPO%\inference.py" goto fallo
 echo [2/4] Creando el entorno de Python...
 set "USEUV=0"
 where uv >nul 2>nul && set "USEUV=1"
+if not exist "%VPY%" goto novenv
+"%VPY%" -c "pass" >nul 2>nul
+if not errorlevel 1 goto havevenv
+echo El entorno de voz anterior esta roto (su Python ya no existe). Lo creo de nuevo...
+rmdir /s /q "%VENV%"
+:novenv
 if exist "%VPY%" goto havevenv
 if "%USEUV%"=="1" goto venvuv
 set "ACE="
@@ -33,6 +39,7 @@ if not exist "%ACEPY%" goto nopython
 "%ACEPY%" -m venv "%VENV%"
 goto venvdone
 :venvuv
+uv python install 3.11
 uv venv "%VENV%" --python 3.11
 :venvdone
 if not exist "%VPY%" goto fallo
