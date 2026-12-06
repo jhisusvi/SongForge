@@ -5,6 +5,7 @@ if not exist "%VENV%\Scripts\python.exe" goto nov
 copy /y "%~dp0Parche_Voz.py" "%VENV%\Lib\site-packages\sitecustomize.py" >nul
 if errorlevel 1 goto fallo
 "%VENV%\Scripts\python.exe" -m pip install soundfile >nul 2>&1
+"%VENV%\Scripts\python.exe" -m pip uninstall -y hf_xet >nul 2>&1
 "%VENV%\Scripts\python.exe" -c "import soundfile; print('soundfile OK')"
 echo.
 echo Listo. Cierra el servidor y Pillo Studio y vuelvelos a abrir.

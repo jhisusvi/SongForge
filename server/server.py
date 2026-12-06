@@ -219,16 +219,28 @@ def convert(req: ConvertRequest):
     if req.checkpoint and req.config:
         cmd += ["--checkpoint", req.checkpoint, "--config", req.config]
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, creationflags=flags, env=_hf_env())
-    try:
-        with open(Path.home() / "SongForge" / "convert.log", "a", encoding="utf-8") as log:
-            log.write(" ".join(cmd) + "\n" + proc.stdout + "\n" + proc.stderr + "\n")
-    except OSError:
-        pass
+    def _run():
+        pr = subprocess.run(cmd, cwd=folder, capture_output=True, text=True, creationflags=flags, env=_hf_env())
+        try:
+            with open(Path.home() / "SongForge" / "convert.log", "a", encoding="utf-8") as log:
+                log.write(" ".join(cmd) + "\n" + pr.stdout + "\n" + pr.stderr + "\n")
+        except OSError:
+            pass
+        return pr
+
+    proc = _run()
+    if proc.returncode != 0 and ("entity not found" in proc.stderr or "xet" in proc.stderr.lower()):
+        # el descargador 'hf_xet' falla en Windows: lo quitamos del entorno de voz y reintentamos una vez
+        try:
+            subprocess.run([py, "-m", "pip", "uninstall", "-y", "hf_xet"], capture_output=True, text=True,
+                           creationflags=flags, timeout=180)
+        except Exception:  # noqa: BLE001
+            pass
+        proc = _run()
     wavs = sorted(out.glob("*.wav"), key=lambda p: p.stat().st_mtime, reverse=True)
     if proc.returncode != 0 or not wavs:
         lines = [l.strip() for l in proc.stderr.strip().splitlines() if l.strip()] or ["error desconocido"]
-        tail = " | ".join(lines[-3:])
+        tail = " | ".join(lines[-6:])
         raise HTTPException(status_code=500, detail="Fallo el cambio de voz: " + tail)
     return {"path": str(wavs[0])}
 
