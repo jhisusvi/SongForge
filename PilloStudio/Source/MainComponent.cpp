@@ -3014,25 +3014,8 @@ MainComponent::MainComponent()
         setZoom (zoom * (w.deltaY > 0 ? 1.25 : 0.8), a);
         return true;
     };
-    for (auto* b : { &zoomOutBtn, &zoomInBtn, &zoomFitBtn })
-    {
-        addAndMakeVisible (*b);
-        b->setWantsKeyboardFocus (false);
-    }
-    zoomOutBtn.setTooltip (U ("Alejar la playlist"));
-    zoomInBtn.setTooltip (U ("Acercar la playlist para editar el audio con precisi\xc3\xb3n (tambi\xc3\xa9n Ctrl + rueda, o la rueda sobre la regla de tiempo)"));
-    zoomFitBtn.setTooltip (U ("Ver toda la canci\xc3\xb3n"));
-    auto zoomAnchor = [this]
-    {
-        const double span = viewSeconds() / zoom, pos = engine.getPositionSeconds();
-        return (pos >= viewStart && pos <= viewStart + span) ? pos : viewStart + span * 0.5;
-    };
-    zoomInBtn.onClick  = [this, zoomAnchor] { setZoom (zoom * 1.6, zoomAnchor()); };
-    zoomOutBtn.onClick = [this, zoomAnchor] { setZoom (zoom / 1.6, zoomAnchor()); };
-    zoomFitBtn.onClick = [this] { setZoom (1.0, 0.0); };
-    zoomLabel.setJustificationType (juce::Justification::centred);
-    zoomLabel.setColour (juce::Label::textColourId, theme::muted);
-    addAndMakeVisible (zoomLabel);
+    ruler.onFit = [this] { setZoom (1.0, 0.0); };
+    viewport.onBarWheel = [this] (float dy) { zoomRows (dy); };
     hBar.setAutoHide (false);
     hBar.addListener (this);
     addChildComponent (hBar);
@@ -4302,7 +4285,6 @@ void MainComponent::syncStripCount()
 
 void MainComponent::layoutTracks()
 {
-    const int rowH = 140;
     const int w = juce::jmax (400, viewport.getMaximumVisibleWidth());
     int y = 0;
     for (auto* s : strips)
@@ -4313,6 +4295,17 @@ void MainComponent::layoutTracks()
     addTrackBtn.setBounds (12, y + 8, 190, 36);
     addInstBtn.setBounds (212, y + 8, 230, 36);
     content.setSize (w, y + 60);
+}
+
+void MainComponent::zoomRows (float dy)
+{
+    const int old = rowH;
+    rowH = juce::jlimit (140, 420, (int) std::round ((float) rowH * (dy > 0.0f ? 1.15f : 0.87f)));
+    if (rowH == old) return;
+    const double mid = (double) (viewport.getViewPositionY() + viewport.getMaximumVisibleHeight() / 2) / (double) juce::jmax (1, old);
+    layoutTracks();
+    viewport.setViewPosition (viewport.getViewPositionX(), juce::jmax (0, (int) (mid * rowH) - viewport.getMaximumVisibleHeight() / 2));
+    repaint();
 }
 
 void MainComponent::syncAll()
@@ -5022,7 +5015,6 @@ void MainComponent::timerCallback()
             hBar.setRangeLimits (0.0, full);
             hBar.setCurrentRange (viewStart, span, juce::dontSendNotification);
         }
-        zoomLabel.setText (zoom > 1.001 ? juce::String (zoom, 1) + "x" : U ("todo"), juce::dontSendNotification);
     }
     ruler.repaint();
     content.repaint();
@@ -5127,15 +5119,6 @@ void MainComponent::resized()
     // Pistas (ocupan todo el ancho)
     area.reduce (10, 0);
     ruler.setBounds (area.removeFromTop (24));
-    {
-        auto zr = ruler.getBounds().withWidth (kHeaderW - 6).withTrimmedLeft (4).reduced (0, 1);
-        zoomOutBtn.setBounds (zr.removeFromLeft (28)); zr.removeFromLeft (2);
-        zoomLabel.setBounds  (zr.removeFromLeft (46)); zr.removeFromLeft (2);
-        zoomInBtn.setBounds  (zr.removeFromLeft (28)); zr.removeFromLeft (6);
-        zoomFitBtn.setBounds (zr.removeFromLeft (78));
-        for (auto* z : { (juce::Component*) &zoomOutBtn, (juce::Component*) &zoomLabel, (juce::Component*) &zoomInBtn, (juce::Component*) &zoomFitBtn })
-            z->toFront (false);
-    }
     hBar.setBounds (area.removeFromBottom (14).withTrimmedLeft (kHeaderW));
     viewport.setBounds (area);
     layoutTracks();

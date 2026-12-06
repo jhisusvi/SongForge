@@ -489,6 +489,8 @@ class TimeRuler : public juce::Component
 public:
     TimeRuler (Engine& e) : engine (e) {}
     double viewSeconds = 30.0, viewStart = 0.0;
+    std::function<void()> onFit;
+    void mouseDoubleClick (const juce::MouseEvent&) override { if (onFit) onFit(); }
     std::function<bool (double anchorSec, const juce::MouseWheelDetails&, const juce::ModifierKeys&)> onWheel;
     void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
     {
@@ -559,6 +561,28 @@ private:
     juce::Label title;
     juce::TextButton closeBtn { "X" }, sendBtn { "Enviar" };
     juce::TextEditor log, input;
+};
+
+// Viewport cuya barra vertical, al girar la rueda encima, hace zoom vertical (alto de los canales) en vez de desplazar
+class ZoomViewport : public juce::Viewport
+{
+public:
+    std::function<void (float)> onBarWheel;
+    ZoomViewport() { recreateScrollbars(); }
+    juce::ScrollBar* createScrollBarComponent (bool vertical) override
+    {
+        struct Bar : juce::ScrollBar
+        {
+            Bar (ZoomViewport& o) : juce::ScrollBar (true), owner (o) {}
+            void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override
+            {
+                if (owner.onBarWheel) owner.onBarWheel (w.deltaY);
+            }
+            ZoomViewport& owner;
+        };
+        if (vertical) return new Bar (*this);
+        return juce::Viewport::createScrollBarComponent (false);
+    }
 };
 
 class MainComponent : public juce::Component, public juce::FileDragAndDropTarget, private juce::Timer, private juce::ScrollBar::Listener
@@ -647,8 +671,8 @@ private:
     void clampView();
     void scrollBarMoved (juce::ScrollBar*, double newStart) override { viewStart = newStart; clampView(); }
     bool handleWheel (double anchorSec, const juce::MouseWheelDetails& w, const juce::ModifierKeys& m);
-    juce::TextButton zoomOutBtn { "-" }, zoomInBtn { "+" }, zoomFitBtn { "Ver todo" };
-    juce::Label zoomLabel;
+    int rowH = 140;                       // alto de cada canal (zoom vertical con la rueda sobre la barra de la derecha)
+    void zoomRows (float deltaY);
     juce::ScrollBar hBar { false };
     bool selectionRange (juce::int64& a, juce::int64& b) const;
 
@@ -686,7 +710,7 @@ private:
     juce::Slider inGainSlider;
 
     TimeRuler ruler { engine };
-    juce::Viewport viewport;
+    ZoomViewport viewport;
     TrackArea content;
     juce::TextButton addTrackBtn { "+ Agregar canal" }, addInstBtn { "+ Agregar instrumento" };
     JhiviBubble bubble;
