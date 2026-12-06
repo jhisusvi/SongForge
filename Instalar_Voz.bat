@@ -1,4 +1,8 @@
 @echo off
+if "%~1"=="run" goto main
+start "" cmd /k call "%~f0" run
+exit /b
+:main
 chcp 65001 >nul
 title Instalar el cambio de voz - Seed-VC
 echo.

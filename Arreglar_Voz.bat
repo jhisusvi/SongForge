@@ -1,4 +1,8 @@
 @echo off
+if "%~1"=="run" goto main
+start "" cmd /k call "%~f0" run
+exit /b
+:main
 title Arreglar el cambio de voz
 set VENV=%USERPROFILE%\SongForge\seedvc-venv
 if not exist "%VENV%\Scripts\python.exe" goto nov
