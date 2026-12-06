@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v51
+- **Boton Vista** (junto a Perfiles): aqui van las opciones de personalizacion. De momento: mostrar u ocultar la rejilla de los canales, su tamano (automatico segun el zoom, compases, negras, corcheas, semicorcheas o fusas) y "Rejilla mas visible". Se recuerda al cerrar y abrir Pillo.
+
 ## v50
 - **Rejilla del tempo en los canales**: lineas de compas, pulso y subdivisiones (hasta 1/16 de pulso al acercar con el zoom) dentro de cada canal, para colocar a mano los picos del audio.
 - **Canales mas pequenos**: el zoom vertical ahora tambien reduce el alto de los canales (se ocultan Rev y Pan al encogerlos).

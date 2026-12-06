@@ -15,6 +15,9 @@ class TrackStrip : public juce::Component
 {
 public:
     TrackStrip (Engine& e, int index);
+    // Vista: rejilla del tempo en los canales (menu Vista)
+    static inline bool gridOn = true, gridStrong = false;
+    static inline double gridFixed = 0.0;          // 0 = automatica segun el zoom; si no, pulsos por linea (4 = compas, 1 = negra, 0.5 = corchea...)
 
     void syncFromTrack();
     void setView (double start, double seconds) { if (start != viewStart || seconds != viewSeconds) { viewStart = start; viewSeconds = seconds; repaint(); } }
@@ -639,6 +642,9 @@ private:
     void showMidiMenu();
     void importMidiDialog();
     void showMixMenu();
+    void showViewMenu();
+    void loadViewSettings();
+    void saveViewSettings();
     void openMixer();
     void pickEffect (int track, juce::Component* anchor);
     void openInstrumentWindow (int track);
@@ -715,7 +721,7 @@ private:
     juce::OwnedArray<TrackStrip> strips;
 
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
-    juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" }, saveNowBtn { "Guardar cambios" }, profileBtn { "Perfiles" };
+    juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" }, saveNowBtn { "Guardar cambios" }, profileBtn { "Perfiles" }, viewBtn { "Vista" };
     juce::ImageComponent profilePic;
     juce::String activeProfileName() const;
     void showProfileMenu();

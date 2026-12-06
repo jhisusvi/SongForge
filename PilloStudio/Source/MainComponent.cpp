@@ -235,24 +235,33 @@ void TrackStrip::paint (juce::Graphics& g)
     g.setColour (theme::waveBg);
     g.fillRoundedRectangle (w.toFloat(), 6.0f);
 
-    {   // rejilla del tempo: compases, pulsos y subdivisiones (mas finas cuanto mas zoom) para colocar el audio a mano
+    if (gridOn)
+    {   // rejilla del tempo: compases, pulsos y subdivisiones para colocar el audio a mano (se configura en Vista)
         const double spb = 60.0 / juce::jmax (30.0, engine.bpm.load());
         const double pxPerBeat = (double) w.getWidth() * spb / juce::jmax (0.001, viewSeconds);
         double step = 4.0;                                                     // en pulsos: compas
-        for (double s : { 4.0, 1.0, 0.5, 0.25, 0.125, 0.0625 })
-            if (s * pxPerBeat >= 12.0) step = s;
+        if (gridFixed > 0.0)
+        {
+            step = gridFixed;
+            while (step * pxPerBeat < 5.0 && step < 4.0) step *= 2.0;          // si no cabe, se agrupa (no se pinta una pared de lineas)
+            if (step * pxPerBeat < 5.0) step = 4.0;
+        }
+        else
+            for (double s : { 4.0, 1.0, 0.5, 0.25, 0.125, 0.0625 })
+                if (s * pxPerBeat >= 12.0) step = s;
+        const float k = gridStrong ? 1.9f : 1.0f;
         const double firstBeat = std::floor (viewStart / spb / step) * step;
         juce::Graphics::ScopedSaveState gridClip (g);
         g.reduceClipRegion (w);
         int drawn = 0;
-        for (double bt = firstBeat; drawn < 1500; bt += step, ++drawn)
+        for (double bt = firstBeat; drawn < 2000; bt += step, ++drawn)
         {
             const double sec = bt * spb;
             if (sec > viewStart + viewSeconds) break;
             const int x = w.getX() + (int) std::round ((sec - viewStart) / viewSeconds * (double) w.getWidth());
             if (x < w.getX()) continue;
             const bool bar = std::fmod (std::abs (bt), 4.0) < 1.0e-6, beat = std::fmod (std::abs (bt), 1.0) < 1.0e-6;
-            g.setColour (juce::Colour (bar ? 0x55707880 : beat ? 0x38707880 : 0x1e707880));
+            g.setColour (juce::Colour (0xff707880).withAlpha (juce::jmin (1.0f, (bar ? 0.33f : beat ? 0.22f : 0.12f) * k)));
             g.drawVerticalLine (x, (float) w.getY(), (float) w.getBottom());
         }
     }
@@ -2801,6 +2810,61 @@ bool MainComponent::startAutoMix (bool mix, bool master, double target, bool fro
     return true;
 }
 
+static juce::File viewIniFile()
+{
+    auto dir = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory).getChildFile ("PilloStudio");
+    dir.createDirectory();
+    return dir.getChildFile ("view.ini");
+}
+
+void MainComponent::loadViewSettings()
+{
+    const auto parts = juce::StringArray::fromTokens (viewIniFile().loadFileAsString().trim(), ",", "");
+    if (parts.size() >= 3)
+    {
+        TrackStrip::gridOn = parts[0].getIntValue() != 0;
+        TrackStrip::gridFixed = parts[1].getDoubleValue();
+        TrackStrip::gridStrong = parts[2].getIntValue() != 0;
+    }
+}
+
+void MainComponent::saveViewSettings()
+{
+    viewIniFile().replaceWithText (juce::String (TrackStrip::gridOn ? 1 : 0) + "," + juce::String (TrackStrip::gridFixed) + ","
+                                   + juce::String (TrackStrip::gridStrong ? 1 : 0));
+}
+
+void MainComponent::showViewMenu()
+{
+    juce::PopupMenu m;
+    m.addItem (1, U ("Mostrar la rejilla en los canales"), true, TrackStrip::gridOn);
+    m.addSeparator();
+    m.addSectionHeader (U ("Tama\xc3\xb1o de la rejilla"));
+    const double gv = TrackStrip::gridFixed;
+    m.addItem (10, U ("Autom\xc3\xa1tico (se afina al acercar con el zoom)"), TrackStrip::gridOn, gv == 0.0);
+    m.addItem (11, U ("Grande: compases"), TrackStrip::gridOn, gv == 4.0);
+    m.addItem (12, U ("Negras (1/4)"), TrackStrip::gridOn, gv == 1.0);
+    m.addItem (13, U ("Corcheas (1/8)"), TrackStrip::gridOn, gv == 0.5);
+    m.addItem (14, U ("Semicorcheas (1/16)"), TrackStrip::gridOn, gv == 0.25);
+    m.addItem (15, U ("Peque\xc3\xb1" "a: fusas (1/32)"), TrackStrip::gridOn, gv == 0.125);
+    m.addSeparator();
+    m.addItem (20, U ("Rejilla m\xc3\xa1s visible"), TrackStrip::gridOn, TrackStrip::gridStrong);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewBtn), [this] (int r)
+    {
+        if (r == 0) return;
+        if (r == 1) TrackStrip::gridOn = ! TrackStrip::gridOn;
+        else if (r == 10) TrackStrip::gridFixed = 0.0;
+        else if (r == 11) TrackStrip::gridFixed = 4.0;
+        else if (r == 12) TrackStrip::gridFixed = 1.0;
+        else if (r == 13) TrackStrip::gridFixed = 0.5;
+        else if (r == 14) TrackStrip::gridFixed = 0.25;
+        else if (r == 15) TrackStrip::gridFixed = 0.125;
+        else if (r == 20) TrackStrip::gridStrong = ! TrackStrip::gridStrong;
+        saveViewSettings();
+        for (auto* s : strips) s->repaint();
+    });
+}
+
 void MainComponent::showMixMenu()
 {
     juce::PopupMenu m;
@@ -3067,7 +3131,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &selBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn, &saveNowBtn, &profileBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &selBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn, &saveNowBtn, &profileBtn, &viewBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -3087,6 +3151,9 @@ MainComponent::MainComponent()
     saveNowBtn.onClick = [this] { saveChangesNow(); };
     addChildComponent (profilePic);
     profileBtn.onClick = [this] { showProfileMenu(); };
+    viewBtn.onClick = [this] { showViewMenu(); };
+    viewBtn.setTooltip (U ("Vista: rejilla del tempo en los canales y su tama\xc3\xb1o"));
+    loadViewSettings();
     updateProfileButton();
     {
         juce::Component::SafePointer<MainComponent> sp (this);
@@ -5148,6 +5215,7 @@ void MainComponent::resized()
     saveNowBtn.setBounds (row.removeFromLeft (140).reduced (2));
     if (profilePic.isVisible()) profilePic.setBounds (row.removeFromLeft (row.getHeight()).reduced (1));
     profileBtn.setBounds (row.removeFromLeft (170).reduced (2));
+    viewBtn.setBounds (row.removeFromLeft (80).reduced (2));
 
     auto row2 = top.removeFromTop (36);
     {   // la fila se encoge para que quepan TODOS los botones (antes los ultimos, como Mezcla, se salian de la ventana)
