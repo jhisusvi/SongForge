@@ -2931,7 +2931,7 @@ void MainComponent::showViewMenu()
         each.addSubMenu (btns[(size_t) bi]->getButtonText(), one, true, nullptr, it != btnColours.end(), 0);
     }
     m.addSubMenu (U ("Color de cada bot\xc3\xb3n..."), each);
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewBtn), [this, btns] (int r)
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&viewBtn), [this, btns, np] (int r)
     {
         if (r == 0) return;
         if (r >= 1000)
