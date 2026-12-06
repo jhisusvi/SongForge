@@ -514,11 +514,14 @@ public:
 };
 
 // Jhivi flotante: se arrastra a cualquier sitio; doble clic abre o cierra el dialogo.
-class JhiviBubble : public juce::Component
+class JhiviBubble : public juce::Component, private juce::Timer
 {
 public:
     JhiviBubble();
     juce::Image avatar;
+    void setAvatar (const juce::Image& img);       // prepara tambien la capa del microfono para animarlo
+    void greet() { greetLeft = 2.2; }              // saluda (al abrir el chat)
+    void setWorking (bool w) { working = w; }      // mientras hace una tarea
     std::function<void()> onDoubleClick;
     std::function<void (bool finished)> onMoved;
 
@@ -529,8 +532,14 @@ public:
     void mouseDoubleClick (const juce::MouseEvent&) override;
 
 private:
+    void timerCallback() override;
     juce::ComponentDragger dragger;
     juce::ComponentBoundsConstrainer constrainer;
+    juce::Image micLayer;
+    juce::Random rnd;
+    bool working = false;
+    double t = 0.0, lastT = 0.0, nextBlink = 2.0, nextSing = 5.0;
+    double blinkLeft = 0.0, greetLeft = 0.0, singLeft = 0.0;
 };
 
 // Ventana de dialogo con Jhivi

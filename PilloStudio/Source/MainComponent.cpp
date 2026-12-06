@@ -405,14 +405,167 @@ void TrackStrip::mouseUp (const juce::MouseEvent& e)
 JhiviBubble::JhiviBubble()
 {
     setMouseCursor (juce::MouseCursor::DraggingHandCursor);
-    setSize (100, 140);
+    setSize (108, 152);                       // un poco de espacio arriba para los saltos y los puntos de "trabajando"
     constrainer.setMinimumOnscreenAmounts (0xffffff, 0xffffff, 0xffffff, 0xffffff);   // siempre dentro de la ventana
+    lastT = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    startTimerHz (30);
+}
+
+// Coordenadas de referencia: imagen de 618 x 860 (se escalan si el tamano es otro)
+void JhiviBubble::setAvatar (const juce::Image& img)
+{
+    avatar = img;
+    micLayer = juce::Image();
+    if (! avatar.isValid()) return;
+    const int aw = avatar.getWidth(), ah = avatar.getHeight();
+    const float k = (float) aw / 618.0f;
+    juce::Image src = avatar.convertedToFormat (juce::Image::ARGB);
+    micLayer = juce::Image (juce::Image::ARGB, aw, ah, true);
+    juce::Image::BitmapData sd (src, juce::Image::BitmapData::readOnly), md (micLayer, juce::Image::BitmapData::readWrite);
+    const float cx = 490.0f * k, cy = 612.0f * k, ang = juce::degreesToRadians (40.0f);
+    const float ca = std::cos (ang), sa = std::sin (ang), a2 = 105.0f * k, b2 = 46.0f * k;
+    const int r = (int) (115.0f * k);
+    for (int y = juce::jmax (0, (int) cy - r); y < juce::jmin (ah, (int) cy + r); ++y)
+        for (int x = juce::jmax (0, (int) cx - r); x < juce::jmin (aw, (int) cx + r); ++x)
+        {
+            const float u = ((float) x - cx) * ca + ((float) y - cy) * sa;
+            const float v = -((float) x - cx) * sa + ((float) y - cy) * ca;
+            const float d = std::sqrt ((u / a2) * (u / a2) + (v / b2) * (v / b2));
+            const float al = juce::jlimit (0.0f, 1.0f, (1.0f - d) / 0.18f);      // borde suave
+            if (al <= 0.0f) continue;
+            juce::PixelARGB p = *((juce::PixelARGB*) sd.getPixelPointer (x, y));
+            p.multiplyAlpha (al);
+            *((juce::PixelARGB*) md.getPixelPointer (x, y)) = p;
+        }
+}
+
+void JhiviBubble::timerCallback()
+{
+    const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    const double dt = juce::jlimit (0.0, 0.2, now - lastT);
+    lastT = now;
+    t += dt;
+    if (blinkLeft > 0.0)
+    {
+        blinkLeft -= dt;
+        if (blinkLeft <= 0.0)
+        {
+            blinkLeft = 0.0;
+            nextBlink = t + 2.2 + 3.3 * (double) rnd.nextFloat();
+            if (rnd.nextFloat() < 0.2f) nextBlink = t + 0.25;               // a veces parpadea dos veces
+        }
+    }
+    else if (t >= nextBlink)
+        blinkLeft = 0.18;
+    if (greetLeft > 0.0) greetLeft = juce::jmax (0.0, greetLeft - dt);
+    if (singLeft > 0.0) singLeft -= dt;
+    else if (t >= nextSing && ! working && greetLeft <= 0.0)
+    {
+        singLeft = 2.6;                                                     // de vez en cuando "canta" con el micro
+        nextSing = t + 8.0 + 6.0 * (double) rnd.nextFloat();
+    }
+    if (isShowing()) repaint();
 }
 
 void JhiviBubble::paint (juce::Graphics& g)
 {
-    if (avatar.isValid())
-        g.drawImageWithin (avatar, 0, 0, getWidth(), getHeight(), juce::RectanglePlacement::centred);
+    if (! avatar.isValid())
+        return;
+    const float pi = juce::MathConstants<float>::pi;
+    const float aw = (float) avatar.getWidth(), ah = (float) avatar.getHeight(), k = aw / 618.0f;
+    const float tt = (float) t;
+
+    // --- movimiento ---
+    const float breath = std::sin (2.0f * pi * tt / 3.8f);                    // respiracion
+    float sx = 1.0f - 0.004f * breath, sy = 1.0f + 0.012f * breath;
+    float rot = 0.0f, dy = 0.0f, mouth = 0.0f;
+    float micRot = -3.0f * std::sin (2.0f * pi * tt / 2.6f), micSc = 1.0f + 0.015f * (1.0f + std::sin (2.0f * pi * tt / 2.6f));
+    float micDx = 0.0f, micDy = 0.0f;
+    if (singLeft > 0.0)
+    {
+        const float kf = std::sin (pi * (float) (1.0 - singLeft / 2.6));       // entra y sale suave
+        rot += kf * 0.03f * std::sin (2.0f * pi * tt * 0.9f);
+        micRot += kf * -7.0f * std::sin (2.0f * pi * tt * 1.7f);
+        micSc += kf * 0.03f;
+        mouth = kf * std::abs (std::sin (2.0f * pi * tt * 1.6f));
+    }
+    if (working)
+    {
+        const float w = std::sin (2.0f * pi * tt * 2.3f);
+        rot += 0.025f * w;
+        dy += -7.0f * k * 3.0f * std::abs (w);
+        micRot += -7.0f * w;
+        micSc += 0.03f * std::abs (w);
+        mouth = juce::jmax (mouth, 0.5f + 0.5f * std::sin (2.0f * pi * tt * 3.1f));
+    }
+    if (greetLeft > 0.0)
+    {
+        const float gt = 2.2f - (float) greetLeft;
+        // saltitos durante 1.5 s y despues se queda saludando con el micro
+        dy += -20.0f * k * 3.0f * std::abs (std::sin (2.0f * pi * gt)) * (gt < 1.5f ? 1.0f : 0.0f);
+        rot += 0.05f * std::sin (2.0f * pi * gt / 0.75f) * (gt < 1.5f ? 1.0f : 0.5f);
+        micRot += -14.0f + 12.0f * std::sin (2.0f * pi * 3.0f * gt);
+        micSc += 0.05f;
+        micDy += -8.0f * k * 3.0f;
+        mouth = juce::jmax (mouth, 0.75f);
+    }
+
+    // --- transformaciones (el personaje se mueve apoyado en los pies) ---
+    const float areaW = (float) getWidth() - 8.0f, areaH = (float) getHeight() - 12.0f;
+    const float s = juce::jmin (areaW / aw, areaH / ah);
+    const float ox = ((float) getWidth() - aw * s) * 0.5f, oy = (float) getHeight() - ah * s;
+    const float px = aw * 0.5f, py = ah;
+    const auto body = juce::AffineTransform::translation (-px, -py).scaled (sx, sy).rotated (rot).translated (px, py + dy)
+                          .scaled (s).translated (ox, oy);
+    g.setImageResamplingQuality (juce::Graphics::highResamplingQuality);
+    g.drawImageTransformed (avatar, body, false);
+
+    if (micLayer.isValid())
+    {
+        const float cx = 490.0f * k, cy = 612.0f * k;
+        const auto mic = juce::AffineTransform::translation (-cx, -cy).scaled (micSc).translated (cx, cy)
+                             .rotated (juce::degreesToRadians (micRot), 520.0f * k, 640.0f * k).translated (micDx, micDy).followedBy (body);
+        g.drawImageTransformed (micLayer, mic, false);
+    }
+
+    {   // parpadeo y boca (dibujados en las coordenadas de la imagen)
+        juce::Graphics::ScopedSaveState ss (g);
+        g.addTransform (body);
+        const float closed = blinkLeft > 0.0 ? std::sin (pi * (float) (1.0 - blinkLeft / 0.18)) : 0.0f;
+        if (closed > 0.02f)
+        {
+            struct Eye { float x, y, rx, ry; };
+            for (auto e : { Eye { 280.0f, 398.0f, 71.0f, 75.0f }, Eye { 469.0f, 391.0f, 69.0f, 73.0f } })
+            {
+                const float h = 2.0f * e.ry * closed * k;
+                g.setColour (juce::Colour (0xfffec5a4));
+                g.fillEllipse ((e.x - e.rx) * k, (e.y - e.ry) * k, 2.0f * e.rx * k, h);
+                if (closed > 0.6f)
+                {
+                    const float yb = (e.y - e.ry) * k + h;
+                    juce::Path lash;
+                    lash.startNewSubPath ((e.x - e.rx + 6.0f) * k, yb - 4.0f * k);
+                    lash.quadraticTo (e.x * k, yb + 12.0f * k, (e.x + e.rx - 6.0f) * k, yb - 4.0f * k);
+                    g.setColour (juce::Colour (0xff2d1c16));
+                    g.strokePath (lash, juce::PathStrokeType (5.0f * k));
+                }
+            }
+        }
+        if (mouth > 0.05f)
+        {
+            g.setColour (juce::Colour (0xff461419));
+            const float mx = 368.0f * k, my = 530.0f * k;
+            g.fillEllipse (mx - (10.0f + 5.0f * mouth) * k, my - 6.0f * k, (20.0f + 10.0f * mouth) * k, (8.0f + 20.0f * mouth) * k);
+        }
+    }
+
+    if (working)    // tres puntos arriba a la derecha mientras trabaja
+        for (int i = 0; i < 3; ++i)
+        {
+            const float bob = std::sin (2.0f * pi * (tt * 1.6f - 0.18f * (float) i));
+            g.setColour (juce::Colour (0xff4a90c8).withAlpha (0.55f + 0.45f * (0.5f + 0.5f * bob)));
+            g.fillEllipse ((float) getWidth() - 34.0f + 9.0f * (float) i, 4.0f - 2.5f * bob, 6.0f, 6.0f);
+        }
 }
 
 void JhiviBubble::mouseDown (const juce::MouseEvent& e) { dragger.startDraggingComponent (this, e); }
@@ -2844,7 +2997,7 @@ MainComponent::MainComponent()
 {
     logo   = juce::ImageFileFormat::loadFrom (BinaryData::pillo_png,  (size_t) BinaryData::pillo_pngSize);
     avatar = juce::ImageFileFormat::loadFrom (BinaryData::jhivi_png, (size_t) BinaryData::jhivi_pngSize);
-    bubble.avatar = avatar;
+    bubble.setAvatar (avatar);
 
     const auto err = engine.init();
 
@@ -4648,6 +4801,7 @@ void MainComponent::toggleChat()
     chat.setVisible (true);
     chat.toFront (true);
     chat.focusInput();
+    bubble.greet();
 }
 
 void MainComponent::saveBubblePosition()
@@ -4812,6 +4966,7 @@ void MainComponent::showAudioSettings()
 
 void MainComponent::timerCallback()
 {
+    bubble.setWorking ((autoMixer != nullptr && autoMixer->isThreadRunning()) || songClient.isBusy() || llm.isBusy() || job.busy());
     // las ventanas auxiliares pertenecen a la ventana principal (ver NativeOwner)
     if (! ownerSet && getPeer() != nullptr && getTopLevelComponent() != nullptr)
     {
