@@ -32,6 +32,11 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v50
+- **Rejilla del tempo en los canales**: lineas de compas, pulso y subdivisiones (hasta 1/16 de pulso al acercar con el zoom) dentro de cada canal, para colocar a mano los picos del audio.
+- **Canales mas pequenos**: el zoom vertical ahora tambien reduce el alto de los canales (se ocultan Rev y Pan al encogerlos).
+- **Voz a tiempo mas limpia**: solo corta donde hay una pausa antes del ataque (no en mitad de una frase), alarga la cola en vez de dejar hueco, fundidos de 12 ms y maximo 80 ms por entrada.
+
 ## v49
 - **Poner la voz a tiempo** (menu Edicion): detecta donde empieza cada silaba o frase de la grabacion y la mueve a la rejilla del tempo del proyecto (negras, corcheas o semicorcheas). Actua sobre el tramo seleccionado o, si no hay seleccion, sobre todo el canal. Mueve como maximo 100 ms por entrada y se puede deshacer con Deshacer audio. Antes comprueba que el BPM del proyecto sea el de la cancion.
 

@@ -1210,10 +1210,10 @@ bool Engine::alignToTempo (int ti, juce::int64 from, juce::int64 to, double grid
     if (onsetF.empty())
         return false;
 
-    struct Seg { int src; int shift; };                           // inicio del trozo (muestras) y cuanto se mueve
+    struct Seg { int src; int shift; int onset; };                           // inicio del trozo (muestras) y cuanto se mueve
     std::vector<Seg> segs;
-    segs.push_back ({ 0, 0 });
-    const double maxShift = juce::jmin (0.5 * gridSec, 0.10);
+    segs.push_back ({ 0, 0, 0 });
+    const double maxShift = juce::jmin (0.5 * gridSec, 0.08);
     int prevOnsetSample = 0;
     for (int f : onsetF)
     {
@@ -1225,10 +1225,14 @@ bool Engine::alignToTempo (int ti, juce::int64 from, juce::int64 to, double grid
         int bestF = juce::jmax (0, f - 12);
         for (int k = juce::jmax (0, f - 12); k < f; ++k)
             if (e[(size_t) k] < e[(size_t) bestF]) bestF = k;
+        float peakAfter = e[(size_t) f];
+        for (int k = f; k < juce::jmin (nf, f + 12); ++k) peakAfter = juce::jmax (peakAfter, e[(size_t) k]);
+        if (peakAfter - e[(size_t) bestF] < 12.0f)
+            continue;                                           // sin pausa antes del ataque (voz continua): no se corta ahi, se evita el empalme
         int bnd = bestF * hop + win / 2;
         bnd = juce::jlimit (prevOnsetSample + (int) (sr * 0.01), juce::jmax (prevOnsetSample + (int) (sr * 0.01), onsetSample - (int) (sr * 0.01)), bnd);
         if (bnd <= segs.back().src + (int) (sr * 0.02)) continue;
-        segs.push_back ({ bnd, shift });
+        segs.push_back ({ bnd, shift, onsetSample });
         prevOnsetSample = onsetSample;
         if (shift != 0) ++moved;
     }
@@ -1236,18 +1240,21 @@ bool Engine::alignToTempo (int ti, juce::int64 from, juce::int64 to, double grid
         return false;
 
     // --- montar el audio con los trozos movidos (fundidos de 6 ms en los cortes) ---
-    const int xf = juce::jmax (8, (int) (sr * 0.006));
+    const int xf = juce::jmax (16, (int) (sr * 0.012));
     juce::AudioBuffer<float> out (2, n);
     out.clear();
     for (size_t k = 0; k < segs.size(); ++k)
     {
         const int s0 = segs[k].src;
         const int sh = segs[k].shift;
-        int s1 = k + 1 < segs.size() ? segs[k + 1].src + xf : n;      // se solapa xf con el siguiente para el fundido
+        int s1 = n;
         if (k + 1 < segs.size())
         {
             const int nextShift = segs[k + 1].shift;
-            if (nextShift < sh) s1 -= (sh - nextShift);              // si el siguiente viene antes, se recorta la cola
+            s1 = segs[k + 1].src + xf;                               // se solapa xf con el siguiente para el fundido
+            if (nextShift < sh) s1 -= (sh - nextShift);              // el siguiente viene antes: se recorta la cola
+            else if (nextShift > sh)                                 // el siguiente viene despues: se alarga la cola con el trozo tranquilo previo al ataque
+                s1 += juce::jmin (nextShift - sh, juce::jmax (0, segs[k + 1].onset - (int) (sr * 0.005) - segs[k + 1].src));
         }
         s1 = juce::jmin (s1, n);
         if (s1 <= s0) continue;

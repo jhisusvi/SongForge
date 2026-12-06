@@ -164,6 +164,11 @@ void TrackStrip::resized()
     armBtn.setBounds (top.removeFromRight (44));
     nameLabel.setBounds (top);
 
+    const int hh = getHeight();                        // canal pequeno: se ocultan Rev y Pan para que quepa
+    const bool showVol = hh >= 76, showRev = hh >= 108, showPan = hh >= 140;
+    for (auto* c : { (juce::Component*) &volLabel, (juce::Component*) &volSlider }) c->setVisible (showVol);
+    for (auto* c : { (juce::Component*) &revLabel, (juce::Component*) &revSlider }) c->setVisible (showRev);
+    for (auto* c : { (juce::Component*) &panLabel, (juce::Component*) &panSlider, (juce::Component*) &fxBtn }) c->setVisible (showPan);
     auto v = r.removeFromTop (30);
     volLabel.setBounds (v.removeFromLeft (34));
     volSlider.setBounds (v);
@@ -229,6 +234,28 @@ void TrackStrip::paint (juce::Graphics& g)
     const auto w = waveBounds();
     g.setColour (theme::waveBg);
     g.fillRoundedRectangle (w.toFloat(), 6.0f);
+
+    {   // rejilla del tempo: compases, pulsos y subdivisiones (mas finas cuanto mas zoom) para colocar el audio a mano
+        const double spb = 60.0 / juce::jmax (30.0, engine.bpm.load());
+        const double pxPerBeat = (double) w.getWidth() * spb / juce::jmax (0.001, viewSeconds);
+        double step = 4.0;                                                     // en pulsos: compas
+        for (double s : { 4.0, 1.0, 0.5, 0.25, 0.125, 0.0625 })
+            if (s * pxPerBeat >= 12.0) step = s;
+        const double firstBeat = std::floor (viewStart / spb / step) * step;
+        juce::Graphics::ScopedSaveState gridClip (g);
+        g.reduceClipRegion (w);
+        int drawn = 0;
+        for (double bt = firstBeat; drawn < 1500; bt += step, ++drawn)
+        {
+            const double sec = bt * spb;
+            if (sec > viewStart + viewSeconds) break;
+            const int x = w.getX() + (int) std::round ((sec - viewStart) / viewSeconds * (double) w.getWidth());
+            if (x < w.getX()) continue;
+            const bool bar = std::fmod (std::abs (bt), 4.0) < 1.0e-6, beat = std::fmod (std::abs (bt), 1.0) < 1.0e-6;
+            g.setColour (juce::Colour (bar ? 0x55707880 : beat ? 0x38707880 : 0x1e707880));
+            g.drawVerticalLine (x, (float) w.getY(), (float) w.getBottom());
+        }
+    }
 
     const auto& t = engine.tracks[(size_t) idx];
     const int len = t.length.load();
@@ -4303,7 +4330,7 @@ void MainComponent::layoutTracks()
 void MainComponent::zoomRows (float dy)
 {
     const int old = rowH;
-    rowH = juce::jlimit (140, 420, (int) std::round ((float) rowH * (dy > 0.0f ? 1.15f : 0.87f)));
+    rowH = juce::jlimit (60, 420, (int) std::round ((float) rowH * (dy > 0.0f ? 1.15f : 0.87f)));
     if (rowH == old) return;
     const double mid = (double) (viewport.getViewPositionY() + viewport.getMaximumVisibleHeight() / 2) / (double) juce::jmax (1, old);
     layoutTracks();
