@@ -175,3 +175,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 ### v39
 - Piano roll: Importar/Exportar MIDI en el menu de la llave; "Sonido del canal" para subir/bajar octavas o semitonos al reproducir (se guarda en el proyecto).
 - Los plugins ahora reciben el tempo y la posicion del proyecto (como en un DAW), para que Vital sincronice igual que en FL Studio.
+
+### v40
+- Playlist: boton "Seleccionar tramo" (activado: arrastrar sobre una onda marca un tramo; apagado: arrastrar mueve el audio).

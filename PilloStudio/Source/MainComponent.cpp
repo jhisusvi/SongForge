@@ -324,7 +324,7 @@ void TrackStrip::mouseDown (const juce::MouseEvent& e)
             extent = endBeat * spb;
         }
         const bool onClip = extent > 0.0 && xToSeconds (e.x) <= extent;
-        shifting = e.mods.isShiftDown() || (onClip && ! e.mods.isCtrlDown() && ! e.mods.isCommandDown());
+        shifting = e.mods.isShiftDown() || (onClip && ! selectMode && ! e.mods.isCtrlDown() && ! e.mods.isCommandDown());
     }
     selecting = false;
     shiftPx = 0;
@@ -2701,7 +2701,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn, &saveNowBtn, &profileBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &selBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn, &saveNowBtn, &profileBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -2732,6 +2732,16 @@ MainComponent::MainComponent()
     recBtn.setClickingTogglesState (false);
     playBtn.setClickingTogglesState (false);
 
+    selBtn.setClickingTogglesState (true);
+    selBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xff555555));
+    selBtn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
+    selBtn.setTooltip (U ("Activado: arrastra sobre una onda para seleccionar un tramo. Apagado: arrastrar mueve el audio"));
+    selBtn.onClick = [this]
+    {
+        TrackStrip::selectMode = selBtn.getToggleState();
+        setStatus (selBtn.getToggleState() ? U ("Seleccionar tramo activado: arrastra sobre una onda para marcar un tramo.")
+                                           : U ("Seleccionar tramo apagado: arrastrar mueve el audio."));
+    };
     delBtn.onClick = [this]
     {
         juce::int64 a, b;
@@ -4634,6 +4644,7 @@ void MainComponent::resized()
     openBtn.setBounds   (row2.removeFromLeft (70).reduced (2));
     exportBtn.setBounds (row2.removeFromLeft (130).reduced (2));
     row2.removeFromLeft (10);
+    selBtn.setBounds    (row2.removeFromLeft (150).reduced (2));
     delBtn.setBounds    (row2.removeFromLeft (106).reduced (2));
     silBtn.setBounds    (row2.removeFromLeft (124).reduced (2));
     undoBtn.setBounds   (row2.removeFromLeft (118).reduced (2));

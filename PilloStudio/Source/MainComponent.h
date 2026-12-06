@@ -51,6 +51,9 @@ private:
     bool selActive = false, isSelected = false;
     double selA = 0.0, selB = 0.0;
     bool dragging = false, shifting = false, selecting = false;
+public:
+    static inline bool selectMode = false;      // boton "Seleccionar tramo": arrastrar selecciona en vez de mover
+private:
     int dragStartX = 0, shiftPx = 0;
 
     juce::Array<float> peaks;
@@ -633,7 +636,7 @@ private:
     bool applyProfile (const juce::String& name, int track, bool voiceOnly);
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
     juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, voicesBtn { "Voces" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
-    juce::TextButton delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
+    juce::TextButton selBtn { "Seleccionar tramo" }, delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
     juce::TextButton redoBtn { "Rehacer audio" }, editBtn { juce::String::fromUTF8 ("Edici\xc3\xb3n") }, newBtn { "Nuevo" };
     void showEditMenu();
     void showTemplateMenu();
