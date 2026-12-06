@@ -335,7 +335,7 @@ public:
         sampleRate = sr;
         G = juce::jmax (256, (int) (sr * 0.035));
         for (auto& d : dl) d.assign ((size_t) G * 2 + 16, 0.0f);
-        wpos = 0; phase = 0.5; curShift = 0.0; ratioSm = 1.0; detCount = 0;
+        wpos = 0; phase = 0.5; curShift = 0.0; ratioSm = 1.0; detCount = 0; bypassMix = 1.0; bypassed = true;
         dbuf.assign (2048, 0.0f); dpos = 0;
         setLatencySamples (G / 2);
     }
@@ -367,10 +367,16 @@ public:
             if (++detCount >= 512) { detCount = 0; detect (retune, human, allowed, hold); }
 
             // suavizado de la razon de cambio de tono
+            // Sin correccion el sonido pasa por un camino directo (solo retrasado igual). El desplazador entra y sale
+            // con un fundido de 20 ms y se recoloca cuando esta fuera, asi no hay saltos de tono ni cortes.
+            if (bypassed && std::abs (curShift) > 0.12) bypassed = false;
+            else if (! bypassed && std::abs (curShift) < 0.05) bypassed = true;
+            const double fadeStep = 1.0 / (0.02 * sampleRate);
+            bypassMix = bypassed ? juce::jmin (1.0, bypassMix + fadeStep) : juce::jmax (0.0, bypassMix - fadeStep);
             const double targetRatio = std::pow (2.0, curShift / 12.0);
             ratioSm += (targetRatio - ratioSm) * 0.004;
             double dph = (1.0 - ratioSm) / (double) G;
-            if (std::abs (curShift) < 0.02) { phase += (0.5 - phase) * 0.002; dph = 0.0; }
+            if (bypassed && bypassMix >= 1.0) { phase = 0.5; ratioSm = 1.0; dph = 0.0; }
             phase += dph;
             if (phase >= 1.0) phase -= 1.0;
             if (phase < 0.0) phase += 1.0;
@@ -390,7 +396,9 @@ public:
                     const float fr = (float) (rp - (double) i0);
                     return line[(size_t) i0] * (1.0f - fr) + line[(size_t) i1] * fr;
                 };
-                buf.setSample (c, i, tap (d1) * w1 + tap (d2) * w2);
+                const float dry = tap (2.0 + 0.5 * (double) G);
+                const float mix = (float) bypassMix;
+                buf.setSample (c, i, mix >= 1.0f ? dry : (tap (d1) * w1 + tap (d2) * w2) * (1.0f - mix) + dry * mix);
             }
             wpos = (wpos + 1) % size;
         }
@@ -476,7 +484,8 @@ private:
         }
     }
 
-    double sampleRate = 44100.0, phase = 0.5, curShift = 0.0, ratioSm = 1.0;
+    double sampleRate = 44100.0, phase = 0.5, curShift = 0.0, ratioSm = 1.0, bypassMix = 1.0;
+    bool bypassed = true;
     int G = 1536, wpos = 0, detCount = 0, dpos = 0, lastTarget = -1;
     std::vector<float> dl[2], dbuf;
 };

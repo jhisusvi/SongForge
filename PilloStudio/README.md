@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v45
+- **Pillo Tune**: arreglado el sonido entrecortado. Cuando no hay nada que corregir, la voz pasa por un camino directo; el desplazador de tono entra y sale con un fundido de 20 ms (antes volvia de golpe a su posicion y producia saltos de tono).
+
 ## v44
 - **Quitar ruido** (menu Edicion): *Ruido 1* guarda como muestra el tramo seleccionado (un trozo de solo ruido, antes de que empiece el audio). *Ruido 2* limpia el tramo seleccionado (o todo el canal si no hay seleccion) restando ese ruido. Se puede deshacer con Deshacer audio.
 
