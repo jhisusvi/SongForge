@@ -3016,6 +3016,9 @@ MainComponent::MainComponent()
     };
     ruler.onFit = [this] { setZoom (1.0, 0.0); };
     viewport.onBarWheel = [this] (float dy) { zoomRows (dy); };
+    vZoomBox.onZoom = [this] (float dy) { zoomRows (dy); };
+    vZoomBox.setTooltip (U ("Zoom vertical: rueda del rat\xc3\xb3n aqu\xc3\xad (o arrastra arriba y abajo)"));
+    addAndMakeVisible (vZoomBox);
     hBar.setAutoHide (false);
     hBar.addListener (this);
     addChildComponent (hBar);
@@ -5118,7 +5121,11 @@ void MainComponent::resized()
 
     // Pistas (ocupan todo el ancho)
     area.reduce (10, 0);
-    ruler.setBounds (area.removeFromTop (24));
+    {
+        auto rr = area.removeFromTop (24);
+        vZoomBox.setBounds (rr.removeFromRight (20).reduced (0, 2));
+        ruler.setBounds (rr);
+    }
     hBar.setBounds (area.removeFromBottom (14).withTrimmedLeft (kHeaderW));
     viewport.setBounds (area);
     layoutTracks();

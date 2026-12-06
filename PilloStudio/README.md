@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v48.1
+- **Cuadrito de zoom vertical** en la playlist (arriba a la derecha, en la fila de la regla, encima de la barra vertical): rueda del raton encima, o arrastrar arriba y abajo. La rueda sobre la barra vertical tambien sigue funcionando.
+
 ## v48
 - **Zoom de la playlist sin botones**, como en el piano roll: rueda sobre la regla de tiempo = zoom horizontal (doble clic en la regla = ver toda la cancion); rueda sobre la barra vertical de la derecha = zoom vertical (canales mas altos, el audio se ve mas grande). Tambien Ctrl + rueda sobre las ondas y Shift + rueda para moverte.
 

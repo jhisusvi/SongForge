@@ -563,6 +563,37 @@ private:
     juce::TextEditor log, input;
 };
 
+// Cuadrito de zoom vertical (arriba a la derecha de la playlist): rueda encima o arrastrar arriba/abajo
+class VZoomBox : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    VZoomBox() { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); }
+    std::function<void (float)> onZoom;                 // >0 acerca, <0 aleja
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (1.0f);
+        g.setColour (juce::Colour (0xfff2f3f4)); g.fillRoundedRectangle (r, 3.0f);
+        g.setColour (juce::Colour (0xffb8bcc0)); g.drawRoundedRectangle (r, 3.0f, 1.0f);
+        g.setColour (juce::Colour (0xff4a4f55));
+        const float cx = r.getCentreX(), cy = r.getCentreY();
+        g.drawEllipse (cx - 4.5f, cy - 5.0f, 8.0f, 8.0f, 1.4f);                       // lupa
+        g.drawLine (cx + 1.5f, cy + 1.5f, cx + 5.0f, cy + 5.5f, 1.8f);
+        juce::Path up, dn;                                                                   // flechitas arriba y abajo
+        up.addTriangle (cx - 2.5f, r.getY() + 5.0f, cx + 2.5f, r.getY() + 5.0f, cx, r.getY() + 1.5f);
+        dn.addTriangle (cx - 2.5f, r.getBottom() - 5.0f, cx + 2.5f, r.getBottom() - 5.0f, cx, r.getBottom() - 1.5f);
+        g.fillPath (up); g.fillPath (dn);
+    }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override { if (onZoom) onZoom (w.deltaY); }
+    void mouseDown (const juce::MouseEvent&) override { lastY = 0; }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        const int dy = e.getDistanceFromDragStartY();
+        if (std::abs (dy - lastY) >= 8) { if (onZoom) onZoom ((float) (lastY - dy)); lastY = dy; }
+    }
+private:
+    int lastY = 0;
+};
+
 // Viewport cuya barra vertical, al girar la rueda encima, hace zoom vertical (alto de los canales) en vez de desplazar
 class ZoomViewport : public juce::Viewport
 {
@@ -671,6 +702,7 @@ private:
     void clampView();
     void scrollBarMoved (juce::ScrollBar*, double newStart) override { viewStart = newStart; clampView(); }
     bool handleWheel (double anchorSec, const juce::MouseWheelDetails& w, const juce::ModifierKeys& m);
+    VZoomBox vZoomBox;
     int rowH = 140;                       // alto de cada canal (zoom vertical con la rueda sobre la barra de la derecha)
     void zoomRows (float deltaY);
     juce::ScrollBar hBar { false };
