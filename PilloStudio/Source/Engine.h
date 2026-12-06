@@ -119,6 +119,11 @@ public:
     bool fadeRange (int trackIndex, juce::int64 from, juce::int64 to, bool fadeIn);
     bool reverseRange (int trackIndex, juce::int64 from, juce::int64 to);
     bool normalizeRange (int trackIndex, juce::int64 from, juce::int64 to, double peakDb);
+    // Quitar ruido: primero se toma una muestra de solo ruido (antes de que empiece el audio), luego se limpia un tramo
+    bool captureNoiseProfile (int trackIndex, juce::int64 from, juce::int64 to);
+    bool hasNoiseProfile() const { return ! noiseProf.empty(); }
+    bool denoiseRange (int trackIndex, juce::int64 from, juce::int64 to);
+    std::vector<float> noiseProf;
     // Reemplaza todo el audio de la pista (con paso de deshacer)
     bool replaceAudio (int trackIndex, const juce::AudioBuffer<float>& buf, int length);
     bool getAudioCopy (int trackIndex, juce::AudioBuffer<float>& dest, int& length);

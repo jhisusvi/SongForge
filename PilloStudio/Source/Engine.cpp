@@ -1005,6 +1005,119 @@ bool Engine::normalizeRange (int ti, juce::int64 from, juce::int64 to, double pe
     return true;
 }
 
+static constexpr int kDnN = 2048, kDnH = 512, kDnBins = kDnN / 2 + 1;
+
+static std::vector<float> dnWindow()
+{
+    std::vector<float> w ((size_t) kDnN);
+    for (int i = 0; i < kDnN; ++i)
+        w[(size_t) i] = std::sqrt (0.5f - 0.5f * std::cos (2.0f * 3.14159265f * (float) i / (float) kDnN));
+    return w;
+}
+
+bool Engine::captureNoiseProfile (int ti, juce::int64 from, juce::int64 to)
+{
+    if (ti < 0 || ti >= maxTracks)
+        return false;
+    auto& t = tracks[(size_t) ti];
+    std::vector<float> mono;
+    {
+        const juce::ScopedLock sl (t.lock);
+        int a, b;
+        if (! clampRange (t, from, to, a, b) || b - a < kDnN * 2)
+            return false;
+        mono.resize ((size_t) (b - a));
+        const float* l = t.clip.getReadPointer (0);
+        const float* r = t.clip.getReadPointer (1);
+        for (int i = a; i < b; ++i)
+            mono[(size_t) (i - a)] = 0.5f * (l[i] + r[i]);
+    }
+    juce::dsp::FFT fft (11);
+    const auto win = dnWindow();
+    std::vector<float> fb ((size_t) kDnN * 2), acc ((size_t) kDnBins, 0.0f);
+    int frames = 0;
+    for (int s = 0; s + kDnN <= (int) mono.size(); s += kDnH)
+    {
+        for (int k = 0; k < kDnN; ++k) fb[(size_t) k] = mono[(size_t) (s + k)] * win[(size_t) k];
+        for (int k = kDnN; k < kDnN * 2; ++k) fb[(size_t) k] = 0.0f;
+        fft.performRealOnlyForwardTransform (fb.data(), true);
+        for (int k = 0; k < kDnBins; ++k)
+            acc[(size_t) k] += fb[(size_t) k * 2] * fb[(size_t) k * 2] + fb[(size_t) k * 2 + 1] * fb[(size_t) k * 2 + 1];
+        ++frames;
+    }
+    if (frames < 2)
+        return false;
+    for (auto& v : acc) v = v / (float) frames + 1.0e-12f;
+    // un poco de suavizado entre bandas vecinas
+    std::vector<float> sm (acc.size());
+    for (int k = 0; k < kDnBins; ++k)
+        sm[(size_t) k] = (acc[(size_t) juce::jmax (0, k - 1)] + 2.0f * acc[(size_t) k] + acc[(size_t) juce::jmin (kDnBins - 1, k + 1)]) * 0.25f;
+    noiseProf = std::move (sm);
+    return true;
+}
+
+bool Engine::denoiseRange (int ti, juce::int64 from, juce::int64 to)
+{
+    if (ti < 0 || ti >= maxTracks || noiseProf.empty())
+        return false;
+    auto& t = tracks[(size_t) ti];
+    juce::AudioBuffer<float> work;
+    int a = 0, b = 0;
+    {
+        const juce::ScopedLock sl (t.lock);
+        if (! clampRange (t, from, to, a, b) || b - a < kDnN)
+            return false;
+        work.setSize (2, b - a);
+        for (int ch = 0; ch < 2; ++ch)
+            work.copyFrom (ch, 0, t.clip, ch, a, b - a);
+    }
+    const int n = work.getNumSamples();
+    const int total = n + kDnN * 2;                  // con relleno al principio y al final
+    juce::dsp::FFT fft (11);
+    const auto win = dnWindow();
+    const float alpha = 2.0f, floorGain = 0.12f;      // resta 2x el ruido, deja como minimo -18 dB
+    std::vector<float> fb ((size_t) kDnN * 2), gain ((size_t) kDnBins), padded ((size_t) total), out ((size_t) total);
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        std::fill (padded.begin(), padded.end(), 0.0f);
+        std::fill (out.begin(), out.end(), 0.0f);
+        std::copy (work.getReadPointer (ch), work.getReadPointer (ch) + n, padded.begin() + kDnN);
+        std::fill (gain.begin(), gain.end(), 1.0f);
+        for (int s = 0; s + kDnN <= total; s += kDnH)
+        {
+            for (int k = 0; k < kDnN; ++k) fb[(size_t) k] = padded[(size_t) (s + k)] * win[(size_t) k];
+            for (int k = kDnN; k < kDnN * 2; ++k) fb[(size_t) k] = 0.0f;
+            fft.performRealOnlyForwardTransform (fb.data(), true);
+            for (int k = 0; k < kDnBins; ++k)
+            {
+                const float p = fb[(size_t) k * 2] * fb[(size_t) k * 2] + fb[(size_t) k * 2 + 1] * fb[(size_t) k * 2 + 1];
+                float g = std::sqrt (juce::jmax (floorGain * floorGain, 1.0f - alpha * noiseProf[(size_t) k] / (p + 1.0e-12f)));
+                g = 0.5f * gain[(size_t) k] + 0.5f * g;                      // suaviza en el tiempo (menos burbujeo)
+                gain[(size_t) k] = g;
+            }
+            for (int k = 0; k < kDnBins; ++k)
+            {
+                const float g = (gain[(size_t) juce::jmax (0, k - 1)] + 2.0f * gain[(size_t) k] + gain[(size_t) juce::jmin (kDnBins - 1, k + 1)]) * 0.25f;
+                fb[(size_t) k * 2] *= g;
+                fb[(size_t) k * 2 + 1] *= g;
+            }
+            fft.performRealOnlyInverseTransform (fb.data());
+            for (int k = 0; k < kDnN; ++k)
+                out[(size_t) (s + k)] += fb[(size_t) k] * win[(size_t) k] * 0.5f;
+        }
+        std::copy (out.begin() + kDnN, out.begin() + kDnN + n, work.getWritePointer (ch));
+    }
+    {
+        const juce::ScopedLock sl (t.lock);
+        if (t.length.load() < b)
+            return false;
+        pushUndo (t);
+        for (int ch = 0; ch < 2; ++ch)
+            t.clip.copyFrom (ch, a, work, ch, 0, n);
+    }
+    return true;
+}
+
 bool Engine::getAudioCopy (int ti, juce::AudioBuffer<float>& dest, int& length)
 {
     auto& t = tracks[(size_t) ti];

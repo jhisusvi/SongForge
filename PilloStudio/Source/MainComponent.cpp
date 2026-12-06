@@ -4102,6 +4102,11 @@ void MainComponent::showEditMenu()
     m.addItem (14, U ("Invertir (al rev\xc3\xa9s)"), hasSel);
     m.addItem (15, "Normalizar el tramo (-1 dB)", hasSel);
     m.addSeparator();
+    m.addItem (30, U ("Ruido 1: usar el tramo seleccionado como muestra (solo ruido)"), hasSel);
+    m.addItem (31, engine.hasNoiseProfile() ? U ("Ruido 2: quitar el ruido del tramo seleccionado (o de todo el canal)")
+                                            : U ("Ruido 2: quitar el ruido (primero haz el paso 1)"),
+              engine.hasNoiseProfile() && (hasSel || target >= 0));
+    m.addSeparator();
     m.addItem (20, U ("Rehacer"), target >= 0);
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&editBtn), [this, a, b, target] (int r)
     {
@@ -4113,6 +4118,31 @@ void MainComponent::showEditMenu()
             return;
         }
         if (r == 20) { redoBtn.onClick(); return; }
+        if (r == 30)
+        {
+            if (selTrack < 0) return;
+            if (engine.captureNoiseProfile (selTrack, a, b))
+                setStatus (U ("Muestra de ruido guardada. Ahora selecciona todo el audio (o nada, para todo el canal) y elige Edici\xc3\xb3n > Ruido 2."));
+            else
+                setStatus (U ("El tramo de ruido es muy corto: selecciona al menos medio segundo de silencio antes de que empiece el audio."));
+            return;
+        }
+        if (r == 31)
+        {
+            int t = selTrack >= 0 ? selTrack : target;
+            if (t < 0) return;
+            juce::int64 from = a, to = b;
+            if (selTrack < 0) { from = 0; to = engine.tracks[(size_t) t].length.load(); }
+            setStatus (U ("Quitando el ruido..."));
+            if (engine.denoiseRange (t, from, to))
+            {
+                lastEdited = t;
+                setStatus (U ("Ruido quitado (puedes deshacerlo con Deshacer audio)."));
+            }
+            else
+                setStatus (U ("No pude quitar el ruido de ese tramo."));
+            return;
+        }
         if (selTrack < 0) return;
         const int t = selTrack;
         bool ok = false;
