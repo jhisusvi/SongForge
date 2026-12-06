@@ -99,7 +99,13 @@ bool Engine::startRecording()
         const juce::ScopedLock dl (recDrainLock);
         recFifo.reset();
         recDrained = 0;
-        recFirstPos = pos.load();
+        // compensacion de latencia: la voz entra tarde por el trayecto microfono -> Pillo -> auriculares, asi que
+        // se coloca antes en la linea de tiempo lo que tardan en entrar y salir los datos
+        int lat = 0;
+        if (auto* dev = dm.getCurrentAudioDevice())
+            lat = dev->getInputLatencyInSamples() + dev->getOutputLatencyInSamples();
+        recLatency = lat;
+        recFirstPos = pos.load() - lat;
         recOverruns = 0;
     }
     recording = true;
@@ -132,7 +138,8 @@ void Engine::drainRecording()
             for (int i = 0; i < cnt; ++i)
             {
                 const juce::int64 idx = at + i;
-                if (idx < 0 || idx >= size) break;
+                if (idx < 0) continue;
+                if (idx >= size) break;
                 c0[idx] = c1[idx] = recRing[(size_t) (from + i)];
                 last = juce::jmax (last, (int) idx + 1);
             }

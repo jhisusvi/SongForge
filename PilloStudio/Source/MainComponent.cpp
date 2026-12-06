@@ -4416,7 +4416,7 @@ void MainComponent::toggleRecord()
     {
         juce::String armedNames;
         for (auto& t : engine.tracks) if (t.armed.load() && ! t.isInstrument.load()) armedNames += (armedNames.isEmpty() ? "" : ", ") + t.name;
-        setStatus (U ("Grabando en: ") + armedNames + U (". Usa auriculares para que el micr\xc3\xb3" "fono no capte el instrumental."));
+        setStatus (U ("Grabando en: ") + armedNames + U (". Latencia compensada: ") + juce::String (juce::roundToInt (1000.0 * engine.getRecordLatencySamples() / juce::jmax (1.0, engine.getSampleRate()))) + " ms.");
     }
 }
 

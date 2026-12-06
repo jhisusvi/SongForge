@@ -96,6 +96,7 @@ public:
     bool isPlaying() const   { return playing.load(); }
     bool isRecording() const { return recording.load(); }
     double getSampleRate() const { return sampleRate; }
+    int getRecordLatencySamples() const { return recLatency.load(); }
     double getPositionSeconds() const { return (double) pos.load() / sampleRate; }
     void setPositionFraction (double seconds) { pos = (juce::int64) (seconds * sampleRate); panic = true; }
     double getLongestSeconds() const;
@@ -224,6 +225,7 @@ private:
     juce::int64 recDrained = 0;
     juce::CriticalSection recDrainLock;
     std::atomic<int> recOverruns { 0 };
+    std::atomic<int> recLatency { 0 };       // muestras compensadas en la ultima grabacion
     struct Drainer : public juce::Timer
     {
         Engine& e;

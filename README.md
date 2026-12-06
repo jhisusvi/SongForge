@@ -183,3 +183,6 @@ Si ya los tienes encendidos a mano, el plugin los detecta y no los duplica.
 - Grabacion de voz sin cortes: el microfono pasa por una cola sin bloqueos al hilo de audio (antes se perdian trozos cuando la pantalla se redibujaba).
 - Al grabar sin canal armado, se arma el canal seleccionado (antes siempre el primero). Aviso si la entrada es "Mezcla estereo" y mensaje con los canales donde graba.
 - Pillo Vocal: limitador suave para que la voz no recorte.
+
+### v42
+- Grabacion: compensacion automatica de latencia (la voz queda alineada con el instrumental) y la barra de estado indica los ms compensados.
