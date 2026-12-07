@@ -4284,7 +4284,10 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         menu.addItem (9031, U ("Abrir el m\xc3\xb3" "dulo de voces..."));
     }
     if (! engine.tracks[(size_t) track].isInstrument.load())
+    {
         menu.addItem (9041, U ("Cadena de voz para grabar (Gate + Tune + Vocal)"));
+        menu.addItem (9042, U ("Cadena de voz 2 (Rack + EQ + Aire + Eco + Sala)"));
+    }
     if (! engine.tracks[(size_t) track].isInstrument.load())
     {
         menu.addItem (9011, U ("Audio a MIDI (abrir notas en piano roll)"));
@@ -4316,6 +4319,7 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         if (r == 9071) { fitTempoTrack (track); return; }
         if (r == 9031) { openVoices(); return; }
         if (r == 9041) { addVoiceChain (track); return; }
+        if (r == 9042) { addVoiceChain2 (track); return; }
         if (r == 9030)
         {
             if (! startVoiceConversion (track, false))
@@ -5167,6 +5171,40 @@ void MainComponent::addVoiceChain (int track)
     syncAll();
     setStatus (added == 3 ? U ("Cadena de voz lista en \"") + engine.tracks[(size_t) track].name + U ("\": Gate > Tune > Vocal. Arma el canal y graba.")
                           : U ("No pude a\xc3\xb1" "adir toda la cadena (faltan efectos libres en este canal)."));
+}
+
+// Segunda cadena de voz: Rack (empuje, EQ, de-esser, nivelador) > EQ > Aire > Eco > Sala
+void MainComponent::addVoiceChain2 (int track)
+{
+    if (track < 0 || track >= engine.getNumTracks()) return;
+    struct Fx { const char* id; std::vector<std::pair<const char*, float>> params; };
+    const Fx chain[5] = {
+        { "pillo:rack", { { "drive", 3.0f }, { "deess", 4.0f }, { "peak", 4.0f }, { "gain", 3.0f } } },
+        { "pillo:eq",   { { "hpf", 80.0f }, { "m1F", 300.0f }, { "m1G", -2.0f }, { "m2F", 3000.0f }, { "m2G", 1.5f } } },
+        { "pillo:aire", { { "mid", 40.0f }, { "high", 20.0f } } },
+        { "pillo:eco",  { { "wet", 0.18f }, { "fb", 30.0f } } },
+        { "pillo:sala", { { "mix", 0.18f } } } };
+    int added = 0;
+    for (auto& fx : chain)
+        for (auto& d : engine.pluginTypes())
+            if (d.fileOrIdentifier == fx.id)
+            {
+                for (int slot = 0; slot < Track::maxInserts; ++slot)
+                    if (engine.getInsert (track, slot) == nullptr)
+                    {
+                        if (engine.setInsert (track, slot, d).isEmpty())
+                        {
+                            ++added;
+                            if (auto* b = dynamic_cast<builtin::Base*> (engine.getInsert (track, slot)))
+                                for (auto& pr : fx.params) b->setParam (pr.first, pr.second);
+                        }
+                        break;
+                    }
+                break;
+            }
+    syncAll();
+    setStatus (added == 5 ? U ("Cadena de voz 2 lista en \"") + engine.tracks[(size_t) track].name + U ("\": Rack > EQ > Aire > Eco > Sala. Arma el canal y graba.")
+                          : U ("No pude a\xc3\xb1" "adir toda la cadena 2 (faltan efectos libres en este canal)."));
 }
 
 void MainComponent::openProject()

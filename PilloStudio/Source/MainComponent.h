@@ -663,6 +663,7 @@ private:
     void saveProject();
     void saveChangesNow();
     void addVoiceChain (int track);
+    void addVoiceChain2 (int track);
     juce::File currentProject;
     void openProject();
     void showAudioSettings();
