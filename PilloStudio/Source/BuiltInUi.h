@@ -1210,4 +1210,7 @@ namespace builtin
     #include "BuiltInColorUi.h"
     #include "BuiltInVerbUi.h"
     #include "BuiltInReboteUi.h"
+    #include "BuiltInFetUi.h"
+    #include "BuiltInMagiaUi.h"
+    #include "BuiltInEqProUi.h"
 }

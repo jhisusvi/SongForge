@@ -1643,6 +1643,9 @@ namespace builtin
     #include "BuiltInColor.h"
     #include "BuiltInVerb.h"
     #include "BuiltInRebote.h"
+    #include "BuiltInFet.h"
+    #include "BuiltInMagia.h"
+    #include "BuiltInEqPro.h"
 }
 
 #include "BuiltInUi.h"
@@ -1671,13 +1674,16 @@ namespace builtin
         if (ident == "pillo:color")   return std::make_unique<PilloColor>();
         if (ident == "pillo:reverb")  return std::make_unique<PilloReverb>();
         if (ident == "pillo:rebote")  return std::make_unique<PilloRebote>();
+        if (ident == "pillo:fet")     return std::make_unique<PilloFet>();
+        if (ident == "pillo:magia")   return std::make_unique<PilloMagia>();
+        if (ident == "pillo:eqpro")   return std::make_unique<PilloEqPro>();
         return nullptr;
     }
 
     inline juce::Array<juce::PluginDescription> descriptions()
     {
         juce::Array<juce::PluginDescription> out;
-        for (const char* id : { "pillo:synth", "pillo:shape", "pillo:bass", "pillo:sampler", "pillo:tape", "pillo:gate", "pillo:tune", "pillo:key", "pillo:vocal", "pillo:rack", "pillo:valvula", "pillo:eq", "pillo:color", "pillo:aire", "pillo:eco", "pillo:rebote", "pillo:sala", "pillo:reverb", "pillo:espacio" })
+        for (const char* id : { "pillo:synth", "pillo:shape", "pillo:bass", "pillo:sampler", "pillo:tape", "pillo:gate", "pillo:tune", "pillo:key", "pillo:vocal", "pillo:rack", "pillo:valvula", "pillo:fet", "pillo:eq", "pillo:eqpro", "pillo:color", "pillo:aire", "pillo:eco", "pillo:rebote", "pillo:sala", "pillo:reverb", "pillo:espacio", "pillo:magia" })
             if (auto p = create (id))
             {
                 juce::PluginDescription d;

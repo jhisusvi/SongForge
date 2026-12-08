@@ -32,6 +32,11 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v62
+- **Nuevo efecto Pillo Magia**: toque final de una perilla para bus o master. Cantidad mueve a la vez una curva de tono, compresión en 3 bandas, saturación suave y volumen; EQ de Agudos / Medios / Graves, limitador con techo, medidores de entrada, salida y reducción por banda. Presets: Inicial, Bus de voces, Bus de batería, Master suave y Master fuerte.
+- **Nuevo efecto Pillo EQ Pro**: ecualizador de 8 bandas con analizador. Doble clic = nueva banda, arrastrar = Hz y dB, rueda = ancho, clic derecho = tipo o quitar. Tipos: Campana, Estante bajo / alto, Corte de graves / agudos (12, 24 o 48 dB/oct), Notch y Banda. Presets: Plano, Voz limpia, Bombo y bajo, Quitar ruido de 50 Hz.
+- **Nuevo efecto Pillo FET**: compresor rápido de transistor. Entrada / Salida, Ataque y Liberación de 1 a 7, ratios 4, 8, 12, 20 y TODOS, medidor de aguja (reducción, entrada o salida), Auto ganancia, Carácter Limpio / Clásico y Mezcla. Presets: Inicial, Voz al frente, Batería aplastada, Bajo firme y Paralelo TODOS.
+
 ## v61
 - **Nuevo efecto Pillo Reverb**: reverb completa con 7 tipos (Hall, Iglesia, Placa, Cuarto 1, Cuarto 2, Ambiente y No lineal) y 3 tamaños; Predelay, Difusión, Duración, Agudos cola, Filtro salida, Corte graves y Mezcla; dibujo de la cola y medidores de entrada y salida con su ganancia. Presets: Hall grande, Placa para voz, Cuarto natural, Iglesia, Ambiente corto y Bombo no lineal.
 - **Nuevo efecto Pillo Rebote**: delay analógico con tiempo en ms o por notas (normal, con punto, tresillo), botón TAP, Groove, Feel, modos Simple / Doble / Ping-Pong / Ritmo, Corte graves y agudos, Saturación y 6 estilos (Cinta de estudio, Analógico, Digital, Lo-Fi, Radio, Cinta vieja). Línea de tiempo con las repeticiones. Presets: Eco de voz 1/4, Slapback, Ping-Pong con punto, Doble ancho, Radio vieja y Ritmo de tresillos.
