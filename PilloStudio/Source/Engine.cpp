@@ -825,6 +825,16 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
             blockPeak = juce::jmax (blockPeak, std::abs (in[0][i]) * inGain);
     inputPeak = juce::jmax (blockPeak, inputPeak.load() * 0.92f);
 
+    // Dictado para Jhivi: copia del microfono a su propia cola
+    if (dictating.load() && numIn > 0 && in[0] != nullptr)
+    {
+        int s1, n1, s2, n2;
+        dictFifo.prepareToWrite (numSamples, s1, n1, s2, n2);
+        for (int i = 0; i < n1; ++i) dictRing[(size_t) (s1 + i)] = juce::jlimit (-1.0f, 1.0f, in[0][i] * inGain);
+        for (int i = 0; i < n2; ++i) dictRing[(size_t) (s2 + i)] = juce::jlimit (-1.0f, 1.0f, in[0][n1 + i] * inGain);
+        dictFifo.finishedWrite (n1 + n2);
+    }
+
     if (numOut < 2 || out[0] == nullptr || out[1] == nullptr)
         return;
 

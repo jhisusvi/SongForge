@@ -32,6 +32,10 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v57
+- **Vista general de la canción** encima de la línea de tiempo de la playlist (como en el piano roll): todos los canales en pequeño, la línea roja de reproducción y un recuadro con la parte que estás viendo. Clic o arrastrar para ir a esa parte; la rueda del ratón encima te mueve a los lados (cuando tienes zoom). Se activa y desactiva en **Vista > Vista general de la canción**.
+- **Micrófono en el chat de Jhivi**: botón **Mic**, hablas, pulsas **Parar** (o para solo a los 30 s) y Jhivi entiende lo que dijiste y lo hace. La voz se pasa a texto en tu PC con Whisper (usa tu tarjeta gráfica). Hay que instalarlo una vez con **Instalar_Dictado.bat** (carpeta de SongForge, actualizada).
+
 ## v56
 - **Hasta 15 efectos por canal** (antes 8), en el menú FX y en el mixer.
 - **Guardar y abrir cadenas de voz**: en el menú FX del canal, "Guardar cadena de voz..." guarda todos los efectos del canal con sus ajustes y bypass en un archivo .cadena (por defecto en la carpeta SongForge/cadenas), y "Abrir cadena de voz..." la carga en el canal (sustituye sus efectos). Sirve para cadenas de grabación o de mezcla a tu gusto.

@@ -512,6 +512,30 @@ private:
     Engine& engine;
 };
 
+// Vista general de toda la cancion encima de la linea de tiempo (se activa en Vista).
+// Muestra todos los canales en pequeno y un recuadro con la parte que se ve; rueda = moverse a los lados.
+class SongOverview : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
+{
+public:
+    explicit SongOverview (Engine& e) : engine (e) { startTimerHz (10); }
+    std::function<double()> totalSeconds, viewStart, viewSpan;
+    std::function<void (double newStart)> onMove;
+    int left = 0, usable = 100;       // zona alineada con las ondas de los canales
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent& e) override { move (e); }
+    void mouseDrag (const juce::MouseEvent& e) override { move (e); }
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override;
+private:
+    void timerCallback() override;
+    void move (const juce::MouseEvent& e);
+    void rebuild();
+    Engine& engine;
+    std::vector<std::vector<float>> lanes;
+    std::vector<int> lenKey;
+    int widthKey = -1;
+    double totalKey = -1.0;
+};
+
 class TrackArea : public juce::Component
 {
 public:
@@ -555,6 +579,8 @@ public:
     ChatPanel();
     std::function<void (const juce::String&)> onSend;
     std::function<void()> onClose;
+    std::function<void()> onMic;                    // boton Mic: empezar / terminar de hablar
+    void setMicState (int st);                       // 0 normal, 1 escuchando, 2 entendiendo
     void addLine (const juce::String& who, const juce::String& text);
     void focusInput() { input.grabKeyboardFocus(); }
 
@@ -563,7 +589,7 @@ public:
 
 private:
     juce::Label title;
-    juce::TextButton closeBtn { "X" }, sendBtn { "Enviar" };
+    juce::TextButton closeBtn { "X" }, sendBtn { "Enviar" }, micBtn { "Mic" };
     juce::TextEditor log, input;
 };
 
@@ -754,11 +780,19 @@ private:
     juce::Slider inGainSlider;
 
     TimeRuler ruler { engine };
+    SongOverview overview { engine };
+    bool showOverview = true;
+    static constexpr int overviewH = 46;
     ZoomViewport viewport;
     TrackArea content;
     juce::TextButton addTrackBtn { "+ Agregar canal" }, addInstBtn { "+ Agregar instrumento" };
     JhiviBubble bubble;
     ChatPanel chat;
+    std::vector<float> dictBuf;                      // lo que dices al microfono para Jhivi
+    bool dictBusy = false;
+    double dictStartMs = 0.0;
+    void toggleDictation();
+    void finishDictation();
     juce::OwnedArray<PluginWindow> pluginWindows;   // se destruyen antes que el motor
     std::unique_ptr<PluginScanner> scanner;
     std::unique_ptr<PianoRollWindow> rollWin;

@@ -97,6 +97,19 @@ public:
     bool isPlaying() const   { return playing.load(); }
     bool isRecording() const { return recording.load(); }
     double getSampleRate() const { return sampleRate; }
+    // Dictado para Jhivi: copia el microfono (sin grabar en ningun canal) mientras esta activo
+    void startDictation() { dictFifo.reset(); dictating = true; }
+    void stopDictation()  { dictating = false; }
+    bool isDictating() const { return dictating.load(); }
+    void readDictation (std::vector<float>& dest)       // se llama desde la interfaz: pasa lo captado a 'dest'
+    {
+        int s1, n1, s2, n2;
+        const int n = dictFifo.getNumReady();
+        dictFifo.prepareToRead (n, s1, n1, s2, n2);
+        dest.insert (dest.end(), dictRing.begin() + s1, dictRing.begin() + s1 + n1);
+        if (n2 > 0) dest.insert (dest.end(), dictRing.begin() + s2, dictRing.begin() + s2 + n2);
+        dictFifo.finishedRead (n1 + n2);
+    }
     int getRecordLatencySamples() const { return recLatency.load(); }
     double getPositionSeconds() const { return (double) pos.load() / sampleRate; }
     void setPositionFraction (double seconds) { pos = (juce::int64) (seconds * sampleRate); panic = true; }
@@ -242,6 +255,10 @@ private:
     juce::int64 recDrained = 0;
     juce::CriticalSection recDrainLock;
     std::atomic<int> recOverruns { 0 };
+    static constexpr int dictFifoSize = 480000;
+    juce::AbstractFifo dictFifo { dictFifoSize };
+    std::vector<float> dictRing = std::vector<float> ((size_t) dictFifoSize, 0.0f);
+    std::atomic<bool> dictating { false };
     std::atomic<int> recLatency { 0 };       // muestras compensadas en la ultima grabacion
     struct Drainer : public juce::Timer
     {

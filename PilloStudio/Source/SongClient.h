@@ -50,6 +50,10 @@ public:
     void speak (const juce::String& text, const juce::String& voiceName, int rate,
                 std::function<void (juce::String)> onStatus,
                 std::function<void (juce::File, juce::String)> onDone);
+    // Dictado: pasa una grabacion corta a texto (Whisper en tu PC). onDone: texto y error
+    void transcribe (const juce::File& wav, const juce::String& prompt,
+                     std::function<void (juce::String)> onStatus,
+                     std::function<void (juce::String, juce::String)> onDone);
     // Lista de voces de Windows instaladas: "Nombre|es-ES"
     void ttsVoices (std::function<void (juce::StringArray)> onDone);
 

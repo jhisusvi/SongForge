@@ -377,3 +377,33 @@ void SongClient::generate (const SongRequest& req,
             finish ({}, "No pude hablar con el servidor local.");
     });
 }
+
+void SongClient::transcribe (const juce::File& wav, const juce::String& prompt,
+                             std::function<void (juce::String)> onStatus,
+                             std::function<void (juce::String, juce::String)> onDone)
+{
+    // no usa el indicador de "ocupado": se puede dictar mientras se genera una cancion
+    auto st = state;
+    juce::Thread::launch ([st, wav, prompt, onStatus, onDone]
+    {
+        auto say = [onStatus] (const juce::String& m) { juce::MessageManager::callAsync ([onStatus, m] { onStatus (m); }); };
+        auto finish = [onDone] (const juce::String& text, const juce::String& err)
+        {
+            juce::MessageManager::callAsync ([onDone, text, err] { onDone (text, err); });
+        };
+        const auto err = ensureServer (*st, say);
+        if (err.isNotEmpty()) { finish ({}, err); return; }
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("path", wav.getFullPathName());
+        obj->setProperty ("lang", juce::String ("es"));
+        obj->setProperty ("prompt", prompt);
+        juce::var reply;
+        if (callServer (*st, say, "/stt", juce::JSON::toString (juce::var (obj)), 3 * 60 * 1000, reply))
+        {
+            if (reply.hasProperty ("text")) finish (reply["text"].toString().trim(), {});
+            else finish ({}, reply["detail"].toString().isNotEmpty() ? reply["detail"].toString() : juce::String ("Respuesta rara del servidor."));
+        }
+        else
+            finish ({}, "No pude hablar con el servidor local.");
+    });
+}

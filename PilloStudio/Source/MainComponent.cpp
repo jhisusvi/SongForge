@@ -630,6 +630,10 @@ ChatPanel::ChatPanel()
     addAndMakeVisible (title);
     addAndMakeVisible (closeBtn);
     addAndMakeVisible (sendBtn);
+    addAndMakeVisible (micBtn);
+    micBtn.setTooltip (U ("Habla con Jhivi: pulsa, di lo que quieres y vuelve a pulsar (o espera a que pare solo)"));
+    micBtn.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffd84a3a));
+    micBtn.onClick = [this] { if (onMic) onMic(); };
     addAndMakeVisible (log);
     addAndMakeVisible (input);
 
@@ -642,11 +646,21 @@ ChatPanel::ChatPanel()
         if (onSend) onSend (t);
     };
     input.onReturnKey = [this] { sendBtn.onClick(); };
-    input.setTextToShowWhenEmpty (U ("Escribe una orden... (ej: sube la voz)"), theme::muted);
+    input.setTextToShowWhenEmpty (U ("Escribe o pulsa Mic y habla... (ej: sube la voz)"), theme::muted);
 
     log.setMultiLine (true, true);
     log.setReadOnly (true);
     log.setScrollbarsShown (true);
+}
+
+void ChatPanel::setMicState (int st)
+{
+    micBtn.setToggleState (st == 1, juce::dontSendNotification);
+    micBtn.setButtonText (st == 1 ? U ("Parar") : st == 2 ? U ("...") : U ("Mic"));
+    micBtn.setEnabled (st != 2);
+    input.setTextToShowWhenEmpty (st == 1 ? U ("Te escucho... habla y pulsa Parar") : st == 2 ? U ("Entendiendo lo que dijiste...")
+                                          : U ("Escribe o pulsa Mic y habla... (ej: sube la voz)"), theme::muted);
+    input.repaint();
 }
 
 void ChatPanel::addLine (const juce::String& who, const juce::String& text)
@@ -678,6 +692,8 @@ void ChatPanel::resized()
     r.removeFromTop (6);
     auto bottom = r.removeFromBottom (34);
     sendBtn.setBounds (bottom.removeFromRight (72));
+    bottom.removeFromRight (6);
+    micBtn.setBounds (bottom.removeFromRight (56));
     bottom.removeFromRight (6);
     input.setBounds (bottom);
     r.removeFromBottom (6);
@@ -2856,6 +2872,115 @@ static juce::File viewIniFile()
     return dir.getChildFile ("view.ini");
 }
 
+//==============================================================================
+// Vista general de la cancion (playlist)
+void SongOverview::timerCallback()
+{
+    if (! isShowing()) return;
+    const int n = engine.getNumTracks();
+    bool changed = (int) lanes.size() != n || widthKey != usable || totalSeconds == nullptr || totalKey != totalSeconds();
+    for (int i = 0; ! changed && i < n; ++i)
+        if (lenKey[(size_t) i] != engine.tracks[(size_t) i].length.load()) changed = true;
+    if (changed) rebuild();
+    repaint();
+}
+
+void SongOverview::rebuild()
+{
+    const int n = engine.getNumTracks();
+    const int w = juce::jmax (1, usable);
+    const double total = totalSeconds ? juce::jmax (1.0, totalSeconds()) : 30.0;
+    const double sr = engine.getSampleRate();
+    lanes.assign ((size_t) n, std::vector<float> ((size_t) w, 0.0f));
+    lenKey.assign ((size_t) n, 0);
+    widthKey = usable;
+    totalKey = total;
+    if (sr <= 0.0) return;
+    const double perPx = total * sr / (double) w;
+    for (int i = 0; i < n; ++i)
+    {
+        auto& t = engine.tracks[(size_t) i];
+        const juce::ScopedTryLock sl (t.lock);
+        if (! sl.isLocked()) { lenKey[(size_t) i] = -1; continue; }   // se vuelve a intentar en el siguiente tic
+        const int len = t.length.load();
+        lenKey[(size_t) i] = len;
+        if (len <= 0 || t.clip.getNumChannels() == 0) continue;
+        const float* d = t.clip.getReadPointer (0);
+        const int limit = juce::jmin (len, t.clip.getNumSamples());
+        auto& lane = lanes[(size_t) i];
+        for (int x = 0; x < w; ++x)
+        {
+            const juce::int64 a = (juce::int64) (x * perPx), b = juce::jmin ((juce::int64) limit, (juce::int64) ((x + 1) * perPx));
+            if (a >= limit) break;
+            const juce::int64 step = juce::jmax ((juce::int64) 1, (b - a) / 32);
+            float m = 0.0f;
+            for (juce::int64 k = a; k < b; k += step) m = juce::jmax (m, std::abs (d[(size_t) k]));
+            lane[(size_t) x] = m;
+        }
+    }
+}
+
+void SongOverview::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xffdcdcdc));
+    const auto area = juce::Rectangle<int> (left, 3, juce::jmax (1, usable), getHeight() - 6);
+    g.setColour (juce::Colour (0xfff2f2f2));
+    g.fillRect (area);
+    g.setColour (theme::muted);
+    g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    g.drawText (juce::String::fromUTF8 ("CANCI\xc3\x93N"), 4, 0, juce::jmax (0, left - 8), getHeight(), juce::Justification::centredRight);
+
+    const int n = (int) lanes.size();
+    if (n > 0)
+    {
+        const float laneH = (float) area.getHeight() / (float) n;
+        for (int i = 0; i < n && i < engine.getNumTracks(); ++i)
+        {
+            const auto tc = engine.tracks[(size_t) i].colour.load();
+            g.setColour ((tc == 0 ? theme::wave : juce::Colour (tc)).withAlpha (engine.tracks[(size_t) i].mute.load() ? 0.3f : 0.9f));
+            const float mid = (float) area.getY() + laneH * ((float) i + 0.5f), half = juce::jmax (0.5f, laneH * 0.45f);
+            const auto& lane = lanes[(size_t) i];
+            for (int x = 0; x < (int) lane.size() && x < area.getWidth(); ++x)
+            {
+                const float h = juce::jmin (1.0f, lane[(size_t) x]) * half;
+                if (h > 0.25f) g.drawVerticalLine (area.getX() + x, mid - h, mid + h);
+            }
+        }
+    }
+
+    const double total = totalSeconds ? juce::jmax (1.0, totalSeconds()) : 30.0;
+    if (engine.getSampleRate() > 0.0)
+    {
+        const float px = (float) area.getX() + (float) (engine.getPositionSeconds() / total) * (float) area.getWidth();
+        g.setColour (juce::Colour (0xffd84a3a));
+        g.drawVerticalLine ((int) px, (float) area.getY(), (float) area.getBottom());
+    }
+    if (viewStart && viewSpan)
+    {
+        const float vx = (float) area.getX() + (float) (viewStart() / total) * (float) area.getWidth();
+        const float vw = juce::jmin ((float) area.getRight() - vx, juce::jmax (4.0f, (float) (viewSpan() / total) * (float) area.getWidth()));
+        g.setColour (juce::Colour (0x1a000000));
+        g.fillRect (vx, (float) area.getY(), vw, (float) area.getHeight());
+        g.setColour (theme::text.withAlpha (0.7f));
+        g.drawRect (vx, (float) area.getY(), vw, (float) area.getHeight(), 1.5f);
+    }
+}
+
+void SongOverview::move (const juce::MouseEvent& e)
+{
+    if (! totalSeconds || ! viewSpan || ! onMove) return;
+    const double total = juce::jmax (1.0, totalSeconds());
+    const double sec = (double) (e.x - left) / (double) juce::jmax (1, usable) * total;
+    onMove (sec - viewSpan() * 0.5);
+}
+
+void SongOverview::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w)
+{
+    if (! viewStart || ! viewSpan || ! onMove) return;
+    const float d = w.deltaX != 0.0f ? w.deltaX : w.deltaY;     // rueda normal o lateral: moverse a los lados
+    onMove (viewStart() - (double) d * viewSpan() * 0.5);
+}
+
 void MainComponent::loadViewSettings()
 {
     const auto parts = juce::StringArray::fromTokens (viewIniFile().loadFileAsString().trim(), ",", "");
@@ -2866,6 +2991,7 @@ void MainComponent::loadViewSettings()
         TrackStrip::gridStrong = parts[2].getIntValue() != 0;
     }
     toolbarColour = parts.size() >= 4 ? (juce::uint32) parts[3].getHexValue64() : 0;
+    showOverview = parts.size() >= 5 ? parts[4].getIntValue() != 0 : true;
     btnColours.clear();
     juce::StringArray lines;
     lines.addLines (viewIniFile().getSiblingFile ("buttons.ini").loadFileAsString());
@@ -2877,7 +3003,8 @@ void MainComponent::loadViewSettings()
 void MainComponent::saveViewSettings()
 {
     viewIniFile().replaceWithText (juce::String (TrackStrip::gridOn ? 1 : 0) + "," + juce::String (TrackStrip::gridFixed) + ","
-                                   + juce::String (TrackStrip::gridStrong ? 1 : 0) + "," + juce::String::toHexString ((juce::int64) toolbarColour));
+                                   + juce::String (TrackStrip::gridStrong ? 1 : 0) + "," + juce::String::toHexString ((juce::int64) toolbarColour)
+                                   + "," + juce::String (showOverview ? 1 : 0));
     juce::String t;
     for (auto& kv : btnColours) t << kv.first << "=" << juce::String::toHexString ((juce::int64) kv.second) << "\n";
     viewIniFile().getSiblingFile ("buttons.ini").replaceWithText (t);
@@ -2929,6 +3056,7 @@ namespace
 void MainComponent::showViewMenu()
 {
     juce::PopupMenu m;
+    m.addItem (2, U ("Vista general de la canci\xc3\xb3n (encima de la l\xc3\xadnea de tiempo)"), true, showOverview);
     m.addItem (1, U ("Mostrar la rejilla en los canales"), true, TrackStrip::gridOn);
     m.addSeparator();
     m.addSectionHeader (U ("Tama\xc3\xb1o de la rejilla"));
@@ -3010,6 +3138,7 @@ void MainComponent::showViewMenu()
             juce::CallOutBox::launchAsynchronously (std::move (box), viewBtn.getScreenBounds(), nullptr);
             return;
         }
+        if (r == 2) { showOverview = ! showOverview; overview.setVisible (showOverview); resized(); saveViewSettings(); return; }
         if (r == 1) TrackStrip::gridOn = ! TrackStrip::gridOn;
         else if (r == 10) TrackStrip::gridFixed = 0.0;
         else if (r == 11) TrackStrip::gridFixed = 4.0;
@@ -3264,6 +3393,12 @@ MainComponent::MainComponent()
         return true;
     };
     ruler.onFit = [this] { setZoom (1.0, 0.0); };
+    addChildComponent (overview);
+    overview.totalSeconds = [this] { return viewSeconds(); };
+    overview.viewStart = [this] { return viewStart; };
+    overview.viewSpan = [this] { return viewSeconds() / zoom; };
+    overview.onMove = [this] (double start) { viewStart = start; clampView(); };
+    overview.setTooltip (U ("Toda la canci\xc3\xb3n: haz clic o arrastra para ir a esa parte; la rueda del rat\xc3\xb3n te mueve a los lados"));
     viewport.onBarWheel = [this] (float dy) { zoomRows (dy); };
     vZoomBox.onZoom = [this] (float dy) { zoomRows (dy); };
     vZoomBox.setTooltip (U ("Zoom vertical: rueda del rat\xc3\xb3n aqu\xc3\xad (o arrastra arriba y abajo)"));
@@ -3408,7 +3543,8 @@ MainComponent::MainComponent()
     addChildComponent (chat);
     chat.setSize (340, 440);
     chat.onSend  = [this] (const juce::String& t) { sendChat (t); };
-    chat.onClose = [this] { chat.setVisible (false); };
+    chat.onClose = [this] { if (engine.isDictating()) { engine.stopDictation(); chat.setMicState (0); } chat.setVisible (false); };
+    chat.onMic   = [this] { toggleDictation(); };
     chat.addLine ("Jhivi", U ("\xc2\xa1Hola! Soy Jhivi, tu asistente. Prueba: \"haz una mezcla r\xc3\xa1pida\", \"sube la voz\", \"agrega un canal\" o \"graba\"."));
     bubble.onDoubleClick = [this] { toggleChat(); };
     bubble.onMoved = [this] (bool finished)
@@ -4979,6 +5115,69 @@ void MainComponent::deleteTrack (int track)
         });
 }
 
+// Dictado: hablas al microfono, Whisper (en tu PC) lo pasa a texto y se envia a Jhivi
+void MainComponent::toggleDictation()
+{
+    if (dictBusy) return;
+    if (engine.isDictating()) { finishDictation(); return; }
+    if (engine.getSampleRate() <= 0.0)
+    {
+        chat.addLine ("Jhivi", U ("No tengo micr\xc3\xb3" "fono: elige la entrada en Audio..."));
+        return;
+    }
+    dictBuf.clear();
+    dictStartMs = juce::Time::getMillisecondCounterHiRes();
+    engine.startDictation();
+    chat.setMicState (1);
+}
+
+void MainComponent::finishDictation()
+{
+    engine.stopDictation();
+    engine.readDictation (dictBuf);
+    const double sr = engine.getSampleRate();
+    if (dictBuf.size() < (size_t) (sr * 0.4))
+    {
+        chat.setMicState (0);
+        chat.addLine ("Jhivi", U ("No te o\xc3\xad nada. Pulsa Mic y habla un poco m\xc3\xa1s."));
+        return;
+    }
+    const auto dir = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("output");
+    dir.createDirectory();
+    const auto wav = dir.getChildFile ("dictado_jhivi.wav");
+    wav.deleteFile();
+    {
+        juce::AudioBuffer<float> b (1, (int) dictBuf.size());
+        b.copyFrom (0, 0, dictBuf.data(), (int) dictBuf.size());
+        const float pk = b.getMagnitude (0, b.getNumSamples());
+        if (pk > 0.0001f && pk < 0.5f) b.applyGain (0.5f / pk);              // voz bajita: se sube para que se entienda mejor
+        juce::WavAudioFormat fmt;
+        std::unique_ptr<juce::OutputStream> os (wav.createOutputStream());
+        if (os != nullptr)
+            if (auto* w = fmt.createWriterFor (os.get(), sr, 1, 16, {}, 0))
+            {
+                os.release();
+                std::unique_ptr<juce::AudioFormatWriter> writer (w);
+                writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            }
+    }
+    dictBuf.clear();
+    dictBusy = true;
+    chat.setMicState (2);
+    juce::Component::SafePointer<MainComponent> sp (this);
+    songClient.transcribe (wav, U ("Jhivi, Pillo Studio, canal, voz, beat, coros, reverb, eco, compresor, ecualizador, mezcla, master, tempo, BPM, volumen, pan."),
+        [sp] (juce::String m) { if (sp != nullptr) sp->setStatus (m); },
+        [sp] (juce::String text, juce::String err)
+        {
+            if (sp == nullptr) return;
+            sp->dictBusy = false;
+            sp->chat.setMicState (0);
+            if (err.isNotEmpty()) { sp->chat.addLine ("Jhivi", U ("No pude entenderte: ") + err); return; }
+            if (text.isEmpty()) { sp->chat.addLine ("Jhivi", U ("No entend\xc3\xad nada. \xc2\xbfLo repites?")); return; }
+            sp->sendChat (text);
+        });
+}
+
 void MainComponent::sendChat (const juce::String& text)
 {
     chat.addLine (U ("T\xc3\xba"), text);
@@ -5319,6 +5518,11 @@ void MainComponent::showAudioSettings()
 
 void MainComponent::timerCallback()
 {
+    if (engine.isDictating())
+    {
+        engine.readDictation (dictBuf);
+        if (juce::Time::getMillisecondCounterHiRes() - dictStartMs > 30000.0) finishDictation();   // maximo 30 s por orden
+    }
     bubble.setWorking ((autoMixer != nullptr && autoMixer->isThreadRunning()) || songClient.isBusy() || llm.isBusy() || job.busy());
     // las ventanas auxiliares pertenecen a la ventana principal (ver NativeOwner)
     if (! ownerSet && getPeer() != nullptr && getTopLevelComponent() != nullptr)
@@ -5479,6 +5683,9 @@ void MainComponent::resized()
 
     // Pistas (ocupan todo el ancho)
     area.reduce (10, 0);
+    overview.setVisible (showOverview);
+    if (showOverview)
+        overview.setBounds (area.removeFromTop (overviewH).withTrimmedRight (20));
     {
         auto rr = area.removeFromTop (24);
         vZoomBox.setBounds (rr.removeFromRight (20).reduced (0, 2));
@@ -5489,6 +5696,8 @@ void MainComponent::resized()
     layoutTracks();
     ruler.left = viewport.getX() + kHeaderW - ruler.getX();
     ruler.usable = juce::jmax (1, viewport.getMaximumVisibleWidth() - kHeaderW - 4);
+    overview.left = viewport.getX() + kHeaderW - overview.getX();
+    overview.usable = ruler.usable;
 
     // Jhivi flotante: siempre dentro de la ventana
     bubble.setTopLeftPosition (juce::jlimit (0, juce::jmax (0, getWidth() - bubble.getWidth()), bubble.getX()),

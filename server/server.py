@@ -417,6 +417,83 @@ def train_stop():
     return {"ok": True}
 
 
+# ---------------------------------------------------------------------------
+# Dictado (voz a texto) para el chat de Jhivi. Lo instala Instalar_Dictado.bat.
+_stt_proc = None
+_stt_lock = threading.Lock()
+_stt_last = 0.0
+STT_IDLE_SECONDS = 600  # si no se usa en 10 min se cierra y libera la GPU
+
+
+def _stt_start():
+    global _stt_proc
+    cfg = read_config()
+    py = cfg.get("stt_python", "")
+    if not py or not Path(py).exists():
+        raise HTTPException(status_code=500, detail="El dictado no esta instalado: ejecuta Instalar_Dictado.bat")
+    script = Path(__file__).with_name("stt_worker.py")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    env = _hf_env()
+    log = open(Path.home() / "SongForge" / "stt.log", "a", encoding="utf-8")
+    _stt_proc = subprocess.Popen([py, str(script), cfg.get("stt_model", "small")],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+                                 text=True, encoding="utf-8", creationflags=flags, env=env, bufsize=1)
+    first = _stt_proc.stdout.readline()
+    if not first:
+        _stt_proc = None
+        raise HTTPException(status_code=500, detail="El dictado no arranco. Revisa ~/SongForge/stt.log")
+    threading.Thread(target=_stt_idle_watch, daemon=True).start()
+
+
+def _stt_idle_watch():
+    global _stt_proc
+    while True:
+        time.sleep(30)
+        with _stt_lock:
+            if _stt_proc is None:
+                return
+            if time.time() - _stt_last > STT_IDLE_SECONDS:
+                try:
+                    _stt_proc.kill()
+                except OSError:
+                    pass
+                _stt_proc = None
+                return
+
+
+class SttRequest(BaseModel):
+    path: str
+    lang: str = "es"
+    prompt: str = ""
+
+
+@app.post("/stt")
+def stt(req: SttRequest):
+    """Pasa una grabacion corta (wav) a texto con Whisper."""
+    global _stt_proc, _stt_last
+    import json as _json
+    if not Path(req.path).exists():
+        raise HTTPException(status_code=400, detail="No encuentro la grabacion")
+    with _stt_lock:
+        _stt_last = time.time()
+        if _stt_proc is None or _stt_proc.poll() is not None:
+            _stt_start()
+        try:
+            _stt_proc.stdin.write(_json.dumps({"path": req.path, "lang": req.lang, "prompt": req.prompt}) + "\n")
+            _stt_proc.stdin.flush()
+            line = _stt_proc.stdout.readline()
+        except OSError:
+            line = ""
+        _stt_last = time.time()
+    if not line:
+        _stt_proc = None
+        raise HTTPException(status_code=500, detail="El dictado se cerro. Revisa ~/SongForge/stt.log")
+    reply = _json.loads(line)
+    if "error" in reply:
+        raise HTTPException(status_code=500, detail="Fallo el dictado: " + reply["error"])
+    return {"text": reply.get("text", "")}
+
+
 @app.get("/health")
 def health():
     return {"ok": True}
