@@ -43,6 +43,7 @@ struct Track
     std::atomic<float> pan    { 0.0f };     // -1 (izq) .. +1 (der)
     std::atomic<juce::uint32> colour { 0 }; // 0 = color por defecto
     std::atomic<bool>  armed  { false };    // lista para grabar
+    std::atomic<int>   outTo  { -1 };       // salida: -1 = master, otro numero = canal al que se envia (ruteo)
     static constexpr int maxInserts = 8;
     std::unique_ptr<juce::AudioPluginInstance> inserts[maxInserts];   // plugins VST3 de efecto
     juce::CriticalSection fxLock;
@@ -79,7 +80,7 @@ struct Track
 class Engine : public juce::AudioIODeviceCallback
 {
 public:
-    static constexpr int maxTracks = 16;
+    static constexpr int maxTracks = 32;
     static constexpr double maxRecordSeconds = 240.0;
 
     Engine();
@@ -145,6 +146,8 @@ public:
     std::atomic<int> activeTracks { 4 };
     int getNumTracks() const { return activeTracks.load(); }
     bool addTrack();                        // false si ya hay el maximo
+    bool setRoute (int from, int to);            // ruteo de salida de un canal (to = -1 master); false si crearia un ciclo
+    int getRoute (int track) const { return (track >= 0 && track < maxTracks) ? tracks[(size_t) track].outTo.load() : -1; }
     bool removeTrack (int trackIndex);      // borra el canal y sube los de abajo; false si es el unico
 
     // Plugins VST3 (efectos en la pista)
@@ -227,6 +230,7 @@ private:
     juce::AudioDeviceManager dm;
     juce::AudioFormatManager formats;
     juce::AudioBuffer<float> scratch { 2, 16384 };
+    juce::AudioBuffer<float> busBuf { 2 * maxTracks, 16384 };   // entradas de los canales que reciben otros canales
     juce::AudioBuffer<float> fxBuf { 8, 16384 };
     std::atomic<bool> playing { false }, recording { false };
     std::atomic<juce::int64> pos { 0 };

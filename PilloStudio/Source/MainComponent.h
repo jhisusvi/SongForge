@@ -226,7 +226,7 @@ private:
     int idx;
     juce::Label nameLabel, panLabel, revLabel, instLabel;
     juce::Slider panKnob, revKnob, fader;
-    juce::TextButton armBtn { "R" }, muteBtn { "M" }, soloBtn { "S" }, addFxBtn { "+" }, instBtn, rollBtn { "PR" };
+    juce::TextButton armBtn { "R" }, muteBtn { "M" }, soloBtn { "S" }, addFxBtn { "+" }, instBtn, rollBtn { "PR" }, routeBtn;
     juce::OwnedArray<juce::TextButton> insertBtns, bypassBtns, removeBtns;
     juce::Array<int> insertSlots;
     juce::String signature;

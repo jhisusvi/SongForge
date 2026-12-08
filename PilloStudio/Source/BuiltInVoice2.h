@@ -26,6 +26,8 @@ public:
                        BusesProperties().withInput ("In", juce::AudioChannelSet::stereo(), true).withOutput ("Out", juce::AudioChannelSet::stereo(), true),
                        layout()) {}
 
+    juce::AudioProcessorEditor* createEditor() override;
+
     static Layout layout()
     {
         Layout l;
@@ -131,6 +133,8 @@ public:
                       BusesProperties().withInput ("In", juce::AudioChannelSet::stereo(), true).withOutput ("Out", juce::AudioChannelSet::stereo(), true),
                       layout()) {}
 
+    juce::AudioProcessorEditor* createEditor() override;
+
     static Layout layout()
     {
         Layout l;
@@ -210,13 +214,17 @@ private:
 class PilloAire : public Base
 {
 public:
+    std::atomic<float> outPk { 0.0f };
     PilloAire() : Base ("pillo:aire", "Pillo Aire", false,
                         BusesProperties().withInput ("In", juce::AudioChannelSet::stereo(), true).withOutput ("Out", juce::AudioChannelSet::stereo(), true),
                         layout()) {}
 
+    juce::AudioProcessorEditor* createEditor() override;
+
     static Layout layout()
     {
         Layout l;
+        l.add (bparam ("on", "Activo", true));
         l.add (fparam ("mid", "Aire medio", 0.0f, 100.0f, 40.0f, 0.5f));
         l.add (fparam ("high", "Aire alto", 0.0f, 100.0f, 20.0f, 0.5f));
         l.add (fparam ("trim", "Nivel", -12.0f, 12.0f, 0.0f, 0.5f, "dB"));
@@ -241,6 +249,7 @@ public:
         juce::ScopedNoDenormals nd;
         const int n = buf.getNumSamples(), nch = juce::jmin (2, buf.getNumChannels());
         if (nch < 1) return;
+        if (get ("on") < 0.5f) { outPk.store (buf.getMagnitude (0, 0, n)); return; }
         const float mid = get ("mid"), high = get ("high");
         if (mid != lastMid || high != lastHigh)
         {
@@ -265,6 +274,7 @@ public:
             if (mid > 0.01f) sMid[c].processSamples (d, n);
             if (high > 0.01f) sHigh[c].processSamples (d, n);
         }
+        outPk.store (juce::jmax (buf.getMagnitude (0, 0, n), nch > 1 ? buf.getMagnitude (1, 0, n) : 0.0f));
     }
 
 private:
@@ -281,6 +291,8 @@ public:
     PilloSala() : Base ("pillo:sala", "Pillo Sala", false,
                         BusesProperties().withInput ("In", juce::AudioChannelSet::stereo(), true).withOutput ("Out", juce::AudioChannelSet::stereo(), true),
                         layout()) {}
+
+    juce::AudioProcessorEditor* createEditor() override;
 
     static Layout layout()
     {
@@ -376,9 +388,12 @@ private:
 class PilloRack : public Base
 {
 public:
+    std::atomic<float> grDb { 0.0f }, deGr { 0.0f }, outPk { 0.0f };
     PilloRack() : Base ("pillo:rack", "Pillo Rack", false,
                         BusesProperties().withInput ("In", juce::AudioChannelSet::stereo(), true).withOutput ("Out", juce::AudioChannelSet::stereo(), true),
                         layout()) {}
+
+    juce::AudioProcessorEditor* createEditor() override;
 
     static Layout layout()
     {
@@ -433,6 +448,7 @@ public:
         const float gd = 1.0f + drive * 0.7f, bias = 0.05f * drive / 10.0f;
         const float biasOff = std::tanh (bias), dnorm = 1.0f / (0.6f + 0.4f * gd);
 
+        float grNow = 1.0f, pkOut = 0.0f, deMin = 1.0f;
         const float aA = std::exp (-1.0f / (0.01f * (float) sampleRate));
         const float thr = -10.0f - peak * 2.4f;
         const float deA = std::exp (-1.0f / (0.001f * (float) sampleRate)), deR = std::exp (-1.0f / (0.04f * (float) sampleRate));
@@ -458,6 +474,7 @@ public:
                 deEnv = lv > deEnv ? deA * deEnv + (1.0f - deA) * lv : deR * deEnv + (1.0f - deR) * lv;
                 const float over = juce::jmax (0.0f, juce::Decibels::gainToDecibels (deEnv, -80.0f) + 24.0f);
                 const float gr = juce::Decibels::decibelsToGain (-juce::jmin (12.0f, over * deess * 0.15f));
+                deMin = juce::jmin (deMin, gr);
                 for (int c = 0; c < nch; ++c) x[c] = x[c] - hi[c] * (1.0f - gr);
             }
             // nivelador: la liberacion depende del nivel (mas rapida con picos fuertes)
@@ -468,6 +485,7 @@ public:
             env = lv > env ? aA * env + (1.0f - aA) * lv : aR * env + (1.0f - aR) * lv;
             const float over = juce::jmax (0.0f, juce::Decibels::gainToDecibels (env, -80.0f) - thr);
             const float cg = peak > 0.01f ? juce::Decibels::decibelsToGain (-over * 0.75f) : 1.0f;
+            grNow = juce::jmin (grNow, cg);
             for (int c = 0; c < nch; ++c)
             {
                 const float dryS = x[c];
@@ -476,8 +494,13 @@ public:
                 const float a = std::abs (o);
                 if (a > 0.89f) o = (o < 0.0f ? -1.0f : 1.0f) * (0.89f + 0.09f * std::tanh ((a - 0.89f) / 0.09f));
                 buf.setSample (c, i, o);
+                pkOut = juce::jmax (pkOut, std::abs (o));
             }
         }
+        const float g0 = juce::Decibels::gainToDecibels (grNow, -40.0f), g1 = juce::Decibels::gainToDecibels (deMin, -40.0f);
+        grDb.store (grDb.load() * 0.6f + g0 * 0.4f);
+        deGr.store (deGr.load() * 0.6f + g1 * 0.4f);
+        outPk.store (pkOut);
     }
 
 private:

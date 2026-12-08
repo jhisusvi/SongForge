@@ -10,6 +10,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_dsp/juce_dsp.h>
 #include <atomic>
+#include <complex>
 #include <cmath>
 #include <map>
 #include <memory>

@@ -1834,10 +1834,41 @@ MixerStrip::MixerStrip (Engine& e, int index) : engine (e), idx (index)
     instBtn.onClick = [this] { if (onOpenInstrument) onOpenInstrument (idx); };
     rollBtn.onClick = [this] { if (onOpenRoll) onOpenRoll (idx); };
 
+    routeBtn.setTooltip (U ("Salida del canal: al master o a otro canal (ruteo)"));
+    routeBtn.onClick = [this]
+    {
+        juce::PopupMenu m;
+        m.addSectionHeader (U ("Enviar la salida de este canal a:"));
+        m.addItem (1, "Master", true, engine.getRoute (idx) < 0);
+        m.addSeparator();
+        const int n = engine.getNumTracks();
+        for (int j = 0; j < n; ++j)
+        {
+            if (j == idx) continue;
+            bool loop = false;                      // no se puede enviar a un canal que ya envia a este
+            int cur = j;
+            for (int hop = 0; hop < Engine::maxTracks && ! loop; ++hop)
+            {
+                if (cur == idx) loop = true;
+                const int nx = engine.getRoute (cur);
+                if (nx < 0) break;
+                cur = nx;
+            }
+            m.addItem (100 + j, juce::String (j + 1) + ". " + engine.tracks[(size_t) j].name, ! loop, engine.getRoute (idx) == j);
+        }
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&routeBtn), [this] (int r)
+        {
+            if (r == 0) return;
+            engine.setRoute (idx, r == 1 ? -1 : r - 100);
+            refresh();
+            if (onTrackChanged) onTrackChanged (idx);
+        });
+    };
+
     instLabel.setJustificationType (juce::Justification::centred);
     instLabel.setColour (juce::Label::textColourId, theme::muted);
 
-    for (juce::Component* c : { (juce::Component*) &nameLabel, (juce::Component*) &panLabel, (juce::Component*) &revLabel,
+    for (juce::Component* c : { (juce::Component*) &nameLabel, (juce::Component*) &routeBtn, (juce::Component*) &panLabel, (juce::Component*) &revLabel,
                                 (juce::Component*) &instLabel, (juce::Component*) &panKnob, (juce::Component*) &revKnob,
                                 (juce::Component*) &fader, (juce::Component*) &armBtn, (juce::Component*) &muteBtn,
                                 (juce::Component*) &soloBtn, (juce::Component*) &addFxBtn, (juce::Component*) &instBtn,
@@ -1893,6 +1924,13 @@ void MixerStrip::refresh()
     armBtn.setToggleState (t.armed.load(), juce::dontSendNotification);
     muteBtn.setToggleState (t.mute.load(), juce::dontSendNotification);
     soloBtn.setToggleState (t.solo.load(), juce::dontSendNotification);
+    {
+        const int rt = engine.getRoute (idx);
+        const bool ok = rt >= 0 && rt < engine.getNumTracks();
+        const auto txt = ok ? juce::String (juce::CharPointer_UTF8 ("\xe2\x86\x92 ")) + engine.tracks[(size_t) rt].name : juce::String (juce::CharPointer_UTF8 ("\xe2\x86\x92 Master"));
+        if (routeBtn.getButtonText() != txt) routeBtn.setButtonText (txt);
+        routeBtn.setColour (juce::TextButton::buttonColourId, ok ? juce::Colour (0xffb9d3f2) : theme::panelDk);
+    }
 
     const bool inst = t.isInstrument.load();
     juce::String inName;
@@ -1961,6 +1999,7 @@ void MixerStrip::resized()
     armBtn.setBounds (btns.removeFromLeft (bw).reduced (1, 0));
     muteBtn.setBounds (btns.removeFromLeft (bw).reduced (1, 0));
     soloBtn.setBounds (btns.reduced (1, 0));
+    routeBtn.setBounds (r.removeFromTop (26).reduced (1, 2));
 
     r.removeFromBottom (4);
     auto faderArea = r.reduced (0, 4);
