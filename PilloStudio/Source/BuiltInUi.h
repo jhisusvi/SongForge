@@ -1206,4 +1206,5 @@ namespace builtin
     #include "BuiltInVoiceUi.h"
     #include "BuiltInVoice2Ui.h"
     #include "BuiltInCompUi.h"
+    #include "BuiltInSpaceUi.h"
 }

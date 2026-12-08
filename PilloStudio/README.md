@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v59
+- **Nuevo efecto Pillo Espacio**: coloca la voz en el espacio. Deslizador **Delante / Atrás** (presencia y cercanía o más oscura, más baja y con más ambiente) y **Arriba / Abajo** (más brillo o más calidez), y tres espacios: **Cuarto, Estudio y Sala**. En el centro, un escenario con la voz como una luz que puedes arrastrar (doble clic = centro), con anillos que muestran los rebotes. Presets: Centro, Un poco atrás, Coros atrás, Al frente, Arriba y brillante y Lejos en la sala.
+
 ## v58
 - **Entrenar voces en la nube** (opcional): en Voces > "+ Entrenar una voz" hay una opción nueva **Dónde entrenar: En la nube (Modal, más rápido)**. Sube los audios, entrena en una GPU A100 y descarga el modelo a tu PC; al terminar los audios se borran de la nube. Se configura una vez con **Instalar_Nube.bat** (cuenta gratis en modal.com; con tarjeta añadida Modal regala 30 $ de crédito al mes). "En mi PC" sigue igual que siempre.
 
