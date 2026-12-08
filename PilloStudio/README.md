@@ -32,6 +32,13 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v65
+- **Nuevo efecto Pillo Voz Pro**: canal de voz en 4 módulos con estilos (flechas < >), encendido y nivel propios. DINÁMICA (Limpio, Válvula, FET, Válvula + FET, Óptico: puerta, compresión, color, de-esser y foco), TONO (Natural, Claro, Cálido, Brillante, Al frente: graves, medios, agudos, aire, cortes), ESPACIO (8 estilos: reverb, duración, delay a tempo y ducking de cada uno) y EFECTOS (Coro, Doble, Ensanchar, Flanger, Radio, Lo-Fi; antes o después del espacio). 6 presets.
+- **Nuevo efecto Pillo Vocal FX** (fondo blanco, fila de 8 módulos arriba y 3 secciones):
+  1. AFINACIÓN Y TONO: afinador (nota, escala, buscar tono, teclado de notas permitidas, velocidad, profundidad) y cambio de tono (tono, formante aproximado, En vivo / Mezcla).
+  2. CANAL: Analógico (Vintage, Moderno, Cinta, Válvula; color, saturar, estado sólido), Dinámica (Enfocada, Suave, Agresiva, Nivelada; puerta, de-esser, comprimir, orden DIN→EQ / EQ→DIN) y EQ (Rango completo, Brillante, Cálida, Al frente; ganancia, escala, barro, agudos, aire).
+  3. EFECTOS: Modulación, Delay (con envío a la reverb) y Reverb, con FX Duck.
+
 ## v64
 - **Generar canción, nueva ventana al estilo de Suno**: modos **Sencillo** (describes la canción y la IA escribe estilo y letra) y **Avanzado**; "En mi PC" o "En la nube" arriba a la derecha; botones **+ Audio** (canción o instrumental de referencia: toma su estilo y sonido), **+ Voz** (una de tus voces del módulo de Voces o un artista: al terminar separa y cambia la voz) y **+ Inspo** (ideas de estilo).
 - **Letra, Estilos y Más opciones** son secciones desplegables con resumen y papelera. Letra: Instrumental y "Escribir con Jhivi". Estilos: etiquetas para pulsar. Más opciones: Excluir estilos, Voz (Hombre/Mujer), Duración (Personalizada/Auto), Modo Max, Rareza, Influencia del estilo, Variedad, Separar en pistas y Cambiar la voz.

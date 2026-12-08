@@ -1213,4 +1213,5 @@ namespace builtin
     #include "BuiltInFetUi.h"
     #include "BuiltInMagiaUi.h"
     #include "BuiltInEqProUi.h"
+    #include "BuiltInVoxUi.h"
 }
