@@ -32,6 +32,11 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v61
+- **Nuevo efecto Pillo Reverb**: reverb completa con 7 tipos (Hall, Iglesia, Placa, Cuarto 1, Cuarto 2, Ambiente y No lineal) y 3 tamaños; Predelay, Difusión, Duración, Agudos cola, Filtro salida, Corte graves y Mezcla; dibujo de la cola y medidores de entrada y salida con su ganancia. Presets: Hall grande, Placa para voz, Cuarto natural, Iglesia, Ambiente corto y Bombo no lineal.
+- **Nuevo efecto Pillo Rebote**: delay analógico con tiempo en ms o por notas (normal, con punto, tresillo), botón TAP, Groove, Feel, modos Simple / Doble / Ping-Pong / Ritmo, Corte graves y agudos, Saturación y 6 estilos (Cinta de estudio, Analógico, Digital, Lo-Fi, Radio, Cinta vieja). Línea de tiempo con las repeticiones. Presets: Eco de voz 1/4, Slapback, Ping-Pong con punto, Doble ancho, Radio vieja y Ritmo de tresillos.
+- Arreglado: las pantallitas de opciones de los efectos (Pillo Eco y otros) no siempre cambiaban al pulsarlas. Los nombres con tilde se ven bien en mayúsculas.
+
 ## v60
 - **Nuevo efecto Pillo Color**: ecualizador de armónicos de 5 bandas. Al subir una banda la satura y le añade armónicos (colores Suave, Válvula, Cinta o Brillo); al bajarla recorta limpio. Cada banda trabaja en Estéreo, Centro o Lados. Curva con puntos de colores (arrastrar = Hz y dB, rueda = ancho, doble clic = 0 dB), tabla de valores que se arrastran, Entrada, Salida, Mezcla e Intensidad (Sutil, Normal, Fuerte). Funciona a 2x de muestreo para que no ensucie los agudos. Presets: Plano, Voz con aire, Voz con cuerpo, Bajo que se oye y Master brillante.
 

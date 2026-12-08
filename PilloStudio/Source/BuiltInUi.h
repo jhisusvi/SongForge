@@ -1208,4 +1208,6 @@ namespace builtin
     #include "BuiltInCompUi.h"
     #include "BuiltInSpaceUi.h"
     #include "BuiltInColorUi.h"
+    #include "BuiltInVerbUi.h"
+    #include "BuiltInReboteUi.h"
 }

@@ -66,6 +66,17 @@ struct FaceLnF : public juce::LookAndFeel_V4
     }
 };
 
+// Mayusculas que respetan las tildes y la enie (toUpperCase de JUCE no las cambia)
+inline juce::String upperEs (const juce::String& t)
+{
+    return t.toUpperCase().replace (juce::String::fromUTF8 ("\xc3\xa1"), juce::String::fromUTF8 ("\xc3\x81"))
+                          .replace (juce::String::fromUTF8 ("\xc3\xa9"), juce::String::fromUTF8 ("\xc3\x89"))
+                          .replace (juce::String::fromUTF8 ("\xc3\xad"), juce::String::fromUTF8 ("\xc3\x8d"))
+                          .replace (juce::String::fromUTF8 ("\xc3\xb3"), juce::String::fromUTF8 ("\xc3\x93"))
+                          .replace (juce::String::fromUTF8 ("\xc3\xba"), juce::String::fromUTF8 ("\xc3\x9a"))
+                          .replace (juce::String::fromUTF8 ("\xc3\xb1"), juce::String::fromUTF8 ("\xc3\x91"));
+}
+
 //==========================================================================
 // Perilla con nombre y valor
 class FaceKnob : public juce::Component
@@ -114,7 +125,7 @@ public:
         {
             g.setColour (isLight ? juce::Colour (0xff4a555a) : juce::Colour (0xffd2d2d6));
             g.setFont (juce::FontOptions (11.5f, juce::Font::bold));
-            g.drawText (name.toUpperCase(), 0, getHeight() - labelH + 2, getWidth(), 14, juce::Justification::centred);
+            g.drawText (upperEs (name), 0, getHeight() - labelH + 2, getWidth(), 14, juce::Justification::centred);
             if (! inside)
             {
                 g.setColour (isLight ? juce::Colour (0xff7d878c) : juce::Colour (0xff8e8e96));
@@ -176,7 +187,7 @@ public:
         if (param == nullptr) return;
         const int n = param->choices.size();
         const int v = juce::jlimit (0, n - 1, param->getIndex() + d);
-        pa->setValueAsCompleteGesture (param->convertTo0to1 ((float) v));
+        pa->setValueAsCompleteGesture ((float) v);   // el adjunto espera el valor real (indice), no el normalizado
     }
     void mouseDown (const juce::MouseEvent& e) override { step (e.x < getWidth() / 2 ? -1 : 1); }
     void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& w) override { step (w.deltaY > 0 ? -1 : 1); }
