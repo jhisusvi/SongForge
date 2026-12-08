@@ -278,10 +278,10 @@ void SongClient::ttsVoices (std::function<void (juce::StringArray)> onDone)
 
 void SongClient::startTraining (const juce::String& name, const juce::File& datasetDir, int steps, bool singing,
                                 std::function<void (juce::String)> onStatus,
-                                std::function<void (juce::String)> onDone)
+                                std::function<void (juce::String)> onDone, bool cloud)
 {
     auto st = state;
-    juce::Thread::launch ([st, name, datasetDir, steps, singing, onStatus, onDone]
+    juce::Thread::launch ([st, name, datasetDir, steps, singing, onStatus, onDone, cloud]
     {
         auto say = [onStatus] (const juce::String& m)
         {
@@ -302,6 +302,7 @@ void SongClient::startTraining (const juce::String& name, const juce::File& data
         obj->setProperty ("dataset", datasetDir.getFullPathName());
         obj->setProperty ("steps", steps);
         obj->setProperty ("singing", singing);
+        obj->setProperty ("cloud", cloud);
         juce::var reply;
         if (callServer (*st, say, "/train", juce::JSON::toString (juce::var (obj)), 60 * 1000, reply))
             finish (reply["started"].toString() == "1" || (bool) reply["started"] ? juce::String()

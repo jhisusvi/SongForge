@@ -331,6 +331,7 @@ class TrainRequest(BaseModel):
     dataset: str         # carpeta con clips de audio (1-30 s) de la voz
     steps: int = 1000
     singing: bool = True
+    cloud: bool = False  # True = entrenar en la nube (Modal) con cloud_train.py
 
 
 def _train_config(folder: Path, singing: bool):
@@ -366,9 +367,17 @@ def train(req: TrainRequest):
         if TRAIN["running"]:
             raise HTTPException(status_code=409, detail="Ya hay un entrenamiento en marcha")
         steps = max(100, min(20000, req.steps))
-        cmd = [py, "train.py", "--config", str(config), "--dataset-dir", req.dataset, "--run-name", name,
-               "--batch-size", "2", "--max-steps", str(steps), "--max-epochs", "1000",
-               "--save-every", str(max(100, min(500, steps // 2))), "--num-workers", "0"]
+        if req.cloud:
+            if cfg.get("cloud_ready", "") != "1":
+                raise HTTPException(status_code=500, detail="La nube no esta configurada: ejecuta Instalar_Nube.bat")
+            out_dir = Path(folder) / "runs" / name
+            cmd = [py, "-m", "modal", "run", str(Path(__file__).with_name("cloud_train.py")),
+                   "--name", name, "--dataset", req.dataset, "--steps", str(steps),
+                   "--singing" if req.singing else "--no-singing", "--out", str(out_dir)]
+        else:
+            cmd = [py, "train.py", "--config", str(config), "--dataset-dir", req.dataset, "--run-name", name,
+                   "--batch-size", "2", "--max-steps", str(steps), "--max-epochs", "1000",
+                   "--save-every", str(max(100, min(500, steps // 2))), "--num-workers", "0"]
         log_path = Path.home() / "SongForge" / f"train_{name}.log"
         TRAIN.update(running=True, name=name, returncode=None, log=str(log_path), started=time.time(), steps=steps)
         threading.Thread(target=_train_worker, args=(cmd, folder, log_path), daemon=True).start()

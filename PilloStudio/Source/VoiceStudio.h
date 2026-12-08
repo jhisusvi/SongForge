@@ -64,6 +64,7 @@ private:
 
     juce::Label title, srcLabel, hint;
     juce::ListBox voiceList { "voces", this };
+    bool trainCloud = false;                  // entrenar en la nube (Modal) en vez de en la tarjeta grafica
     juce::TextButton newSampleBtn { "+ Voz con una muestra" }, trainBtn { "+ Entrenar una voz" }, deleteBtn { "Borrar voz" },
                      stopTrainBtn { "Parar entrenamiento" }, convertBtn { "CONVERTIR" };
     juce::TextButton mixBtn { "Voces mixtas..." }, ttsBtn { "Texto a voz..." }, harmBtn { "Armonias..." }, saveBtn { "Guardar voz" };

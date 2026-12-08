@@ -60,7 +60,8 @@ public:
     // Entrenamiento de una voz (el servidor lo hace en segundo plano; se consulta con trainStatus)
     void startTraining (const juce::String& name, const juce::File& datasetDir, int steps, bool singing,
                         std::function<void (juce::String)> onStatus,
-                        std::function<void (juce::String)> onDone);          // onDone: error ("" = arrancado)
+                        std::function<void (juce::String)> onDone,           // onDone: error ("" = arrancado)
+                        bool cloud = false);                                 // true = en la nube (Modal), mas rapido
     void trainStatus (std::function<void (juce::var)> onDone);               // var vacio si no hay respuesta
     void stopTraining();
 

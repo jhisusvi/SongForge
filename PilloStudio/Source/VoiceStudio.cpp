@@ -331,6 +331,7 @@ void VoiceStudio::startTrainDialog()
     aw->addComboBox ("src", sources, "Datos para entrenar:");
     aw->addComboBox ("kind", juce::StringArray (T ("Voz cantada"), "Voz hablada"), "Tipo de voz:");
     aw->addTextEditor ("steps", "1000", T ("Pasos de entrenamiento (1000 recomendado):"));
+    aw->addComboBox ("where", juce::StringArray (T ("En mi PC (tarjeta gr\xc3\xa1" "fica)"), T ("En la nube (Modal, m\xc3\xa1s r\xc3\xa1pido)")), T ("D\xc3\xb3nde entrenar:"));
     aw->addButton ("Entrenar", 1, juce::KeyPress (juce::KeyPress::returnKey));
     aw->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
     if (auto* c = aw->getComboBoxComponent ("src")) c->setSelectedItemIndex (srcTracks.isEmpty() ? 0 : 2, juce::dontSendNotification);
@@ -344,6 +345,7 @@ void VoiceStudio::startTrainDialog()
         const int steps = juce::jlimit (200, 20000, aw->getTextEditorContents ("steps").getIntValue() > 0
                                                        ? aw->getTextEditorContents ("steps").getIntValue() : 1000);
         const bool singing = aw->getComboBoxComponent ("kind")->getSelectedItemIndex() == 0;
+        sp->trainCloud = aw->getComboBoxComponent ("where")->getSelectedItemIndex() == 1;
         const int srcIdx = aw->getComboBoxComponent ("src")->getSelectedItemIndex();
 
         if (srcIdx >= 2)
@@ -464,10 +466,11 @@ void VoiceStudio::trainFrom (const juce::String& voiceName, std::vector<juce::Fi
                         sp->hooks.showProblem (T ("No pude empezar el entrenamiento"), err);
                         return;
                     }
-                    sp->log (T ("Entrenando... puedes seguir usando Pillo Studio. Te aviso al terminar."));
+                    sp->log (sp->trainCloud ? T ("Entrenando en la nube... (sube los audios, entrena y descarga el modelo). Puedes seguir usando Pillo Studio.")
+                                            : T ("Entrenando... puedes seguir usando Pillo Studio. Te aviso al terminar."));
                     sp->stopTrainBtn.setVisible (true);
                     sp->resized();
-                });
+                }, sp->trainCloud);
         });
     });
 }
