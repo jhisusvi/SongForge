@@ -1640,6 +1640,7 @@ namespace builtin
     #include "BuiltInVoice2.h"
     #include "BuiltInComp.h"
     #include "BuiltInSpace.h"
+    #include "BuiltInColor.h"
 }
 
 #include "BuiltInUi.h"
@@ -1665,13 +1666,14 @@ namespace builtin
         if (ident == "pillo:rack")    return std::make_unique<PilloRack>();
         if (ident == "pillo:valvula") return std::make_unique<PilloValvula>();
         if (ident == "pillo:espacio") return std::make_unique<PilloEspacio>();
+        if (ident == "pillo:color")   return std::make_unique<PilloColor>();
         return nullptr;
     }
 
     inline juce::Array<juce::PluginDescription> descriptions()
     {
         juce::Array<juce::PluginDescription> out;
-        for (const char* id : { "pillo:synth", "pillo:shape", "pillo:bass", "pillo:sampler", "pillo:tape", "pillo:gate", "pillo:tune", "pillo:key", "pillo:vocal", "pillo:rack", "pillo:valvula", "pillo:eq", "pillo:aire", "pillo:eco", "pillo:sala", "pillo:espacio" })
+        for (const char* id : { "pillo:synth", "pillo:shape", "pillo:bass", "pillo:sampler", "pillo:tape", "pillo:gate", "pillo:tune", "pillo:key", "pillo:vocal", "pillo:rack", "pillo:valvula", "pillo:eq", "pillo:color", "pillo:aire", "pillo:eco", "pillo:sala", "pillo:espacio" })
             if (auto p = create (id))
             {
                 juce::PluginDescription d;

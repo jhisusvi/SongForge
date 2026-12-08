@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v60
+- **Nuevo efecto Pillo Color**: ecualizador de armónicos de 5 bandas. Al subir una banda la satura y le añade armónicos (colores Suave, Válvula, Cinta o Brillo); al bajarla recorta limpio. Cada banda trabaja en Estéreo, Centro o Lados. Curva con puntos de colores (arrastrar = Hz y dB, rueda = ancho, doble clic = 0 dB), tabla de valores que se arrastran, Entrada, Salida, Mezcla e Intensidad (Sutil, Normal, Fuerte). Funciona a 2x de muestreo para que no ensucie los agudos. Presets: Plano, Voz con aire, Voz con cuerpo, Bajo que se oye y Master brillante.
+
 ## v59
 - **Nuevo efecto Pillo Espacio**: coloca la voz en el espacio. Deslizador **Delante / Atrás** (presencia y cercanía o más oscura, más baja y con más ambiente) y **Arriba / Abajo** (más brillo o más calidez), y tres espacios: **Cuarto, Estudio y Sala**. En el centro, un escenario con la voz como una luz que puedes arrastrar (doble clic = centro), con anillos que muestran los rebotes. Presets: Centro, Un poco atrás, Coros atrás, Al frente, Arriba y brillante y Lejos en la sala.
 
