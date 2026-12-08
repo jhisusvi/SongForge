@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v55
+- **Nuevo efecto Pillo Válvula**: compresor de válvula con medidor de aguja de la reducción de ganancia y válvulas que se encienden según la saturación. Controles: Entrada, Auto ganancia, Umbral, Ataque y Liberación (de lento a rápido), Graves (para que el bajo y el bombo no hagan bombear), Filtro de graves en la detección, Válvula (saturación), Ganancia, Mezcla (compresión en paralelo) y Activo. Trae 5 presets: Inicial, Voz suave, Voz al frente, Bus de coros y Paralelo gordo.
+
 ## v51
 - **Boton Vista** (junto a Perfiles): aqui van las opciones de personalizacion. De momento: mostrar u ocultar la rejilla de los canales, su tamano (automatico segun el zoom, compases, negras, corcheas, semicorcheas o fusas) y "Rejilla mas visible". Se recuerda al cerrar y abrir Pillo.
 
