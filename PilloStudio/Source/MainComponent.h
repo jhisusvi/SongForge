@@ -214,7 +214,7 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    static constexpr int stripW = 128, bandH = 10, nameH = 26, instH = 30, rowH = 24, maxRows = 9;
+    static constexpr int stripW = 128, bandH = 10, nameH = 26, instH = 30, rowH = 19, maxRows = 16;
 
     std::function<void (int track)> onTrackChanged;                 // nombre o color cambiado aqui
     std::function<void (int track, juce::Component*)> onAddFx;
@@ -662,8 +662,8 @@ private:
     void exportMix();
     void saveProject();
     void saveChangesNow();
-    void addVoiceChain (int track);
-    void addVoiceChain2 (int track);
+    void saveVoiceChain (int track);     // guarda los efectos del canal en un archivo .cadena
+    void openVoiceChain (int track);     // carga un archivo .cadena en el canal
     juce::File currentProject;
     void openProject();
     void showAudioSettings();

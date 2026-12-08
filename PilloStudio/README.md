@@ -32,6 +32,11 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v56
+- **Hasta 15 efectos por canal** (antes 8), en el menú FX y en el mixer.
+- **Guardar y abrir cadenas de voz**: en el menú FX del canal, "Guardar cadena de voz..." guarda todos los efectos del canal con sus ajustes y bypass en un archivo .cadena (por defecto en la carpeta SongForge/cadenas), y "Abrir cadena de voz..." la carga en el canal (sustituye sus efectos). Sirve para cadenas de grabación o de mezcla a tu gusto.
+- Se quitan las opciones fijas "Cadena de voz para grabar" y "Cadena de voz 2".
+
 ## v55
 - **Nuevo efecto Pillo Válvula**: compresor de válvula con medidor de aguja de la reducción de ganancia y válvulas que se encienden según la saturación. Controles: Entrada, Auto ganancia, Umbral, Ataque y Liberación (de lento a rápido), Graves (para que el bajo y el bombo no hagan bombear), Filtro de graves en la detección, Válvula (saturación), Ganancia, Mezcla (compresión en paralelo) y Activo. Trae 5 presets: Inicial, Voz suave, Voz al frente, Bus de coros y Paralelo gordo.
 
@@ -87,7 +92,7 @@ Son disenos originales, no copias de plugins comerciales.
 ## v29
 - Boton **Guardar cambios** junto a Actualizar: guarda el proyecto actual sin preguntar (el boton del modulo de voces pasa a llamarse "Guardar voz").
 - Efectos de voz propios: **Pillo Gate** (supresor de ruido), **Pillo Tune** (afinador por escala), **Pillo Key** (detecta la tonalidad y la envia a Tune), **Pillo Vocal** (cadena vocal con 6 deslizadores).
-- FX del canal > "Cadena de voz para grabar": carga Gate > Tune > Vocal de una vez.
+- FX del canal > "Guardar cadena de voz..." guarda los efectos del canal (orden, ajustes y bypass) en un archivo .cadena; "Abrir cadena de voz..." la carga en cualquier canal.
 
 ## v28
 - Modulo de voces: **Guardar cambios** (guarda transposicion, calidad y tipo de voz en cada voz).

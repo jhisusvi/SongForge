@@ -4272,7 +4272,7 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         im.addItem (9002, "Abrir piano roll");
         im.addSeparator();
         for (int k = 0; k < insts.size() && k < 900; ++k)
-            im.addItem (20000 + k, insts[k].name + "  (" + insts[k].manufacturerName + ")");
+            im.addItem (30000 + k, insts[k].name + "  (" + insts[k].manufacturerName + ")");
         if (insts.isEmpty())
             im.addItem (-1, U ("(no hay instrumentos: pulsa Plugins VST3)"), false);
         menu.addSubMenu ("Cargar instrumento (solo MIDI)", im);
@@ -4324,8 +4324,8 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
     }
     if (! engine.tracks[(size_t) track].isInstrument.load())
     {
-        menu.addItem (9041, U ("Cadena de voz para grabar (Gate + Tune + Vocal)"));
-        menu.addItem (9042, U ("Cadena de voz 2 (Rack + EQ + Aire + Eco + Sala)"));
+        menu.addItem (9041, U ("Guardar cadena de voz..."), engine.getNumTracks() > 0);
+        menu.addItem (9042, U ("Abrir cadena de voz..."));
     }
     if (! engine.tracks[(size_t) track].isInstrument.load())
     {
@@ -4357,8 +4357,8 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
         if (r == 9070) { tuneTrack (track); return; }
         if (r == 9071) { fitTempoTrack (track); return; }
         if (r == 9031) { openVoices(); return; }
-        if (r == 9041) { addVoiceChain (track); return; }
-        if (r == 9042) { addVoiceChain2 (track); return; }
+        if (r == 9041) { saveVoiceChain (track); return; }
+        if (r == 9042) { openVoiceChain (track); return; }
         if (r == 9030)
         {
             if (! startVoiceConversion (track, false))
@@ -4377,9 +4377,9 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
                 setStatus (U ("No puedo: el canal no tiene audio."));
             return;
         }
-        if (r >= 20000)
+        if (r >= 30000)
         {
-            const int k = r - 20000;
+            const int k = r - 30000;
             if (k >= insts.size()) return;
             setStatus ("Cargando " + insts[k].name + "...");
             const auto err = engine.setInstrument (track, insts[k]);
@@ -5189,61 +5189,99 @@ void MainComponent::saveChangesNow()
                                                    : U ("No pude guardar los cambios del proyecto."));
 }
 
-// Cadena para grabar voces: supresor de ruido -> afinador -> cadena vocal (en los 3 primeros efectos libres)
-void MainComponent::addVoiceChain (int track)
+// Cadenas de voz: guardar y abrir los efectos de un canal (orden, ajustes y bypass) en un archivo .cadena
+namespace
 {
-    if (track < 0 || track >= engine.getNumTracks()) return;
-    const char* ids[3] = { "pillo:gate", "pillo:tune", "pillo:vocal" };
-    int added = 0;
-    for (auto* id : ids)
-        for (auto& d : engine.pluginTypes())
-            if (d.fileOrIdentifier == id)
-            {
-                for (int slot = 0; slot < Track::maxInserts; ++slot)
-                    if (engine.getInsert (track, slot) == nullptr)
-                    {
-                        if (engine.setInsert (track, slot, d).isEmpty()) ++added;
-                        break;
-                    }
-                break;
-            }
-    syncAll();
-    setStatus (added == 3 ? U ("Cadena de voz lista en \"") + engine.tracks[(size_t) track].name + U ("\": Gate > Tune > Vocal. Arma el canal y graba.")
-                          : U ("No pude a\xc3\xb1" "adir toda la cadena (faltan efectos libres en este canal)."));
+    juce::File chainsDir()
+    {
+        auto d = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("cadenas");
+        d.createDirectory();
+        return d;
+    }
 }
 
-// Segunda cadena de voz: Rack (empuje, EQ, de-esser, nivelador) > EQ > Aire > Eco > Sala
-void MainComponent::addVoiceChain2 (int track)
+void MainComponent::saveVoiceChain (int track)
 {
     if (track < 0 || track >= engine.getNumTracks()) return;
-    struct Fx { const char* id; std::vector<std::pair<const char*, float>> params; };
-    const Fx chain[5] = {
-        { "pillo:rack", { { "drive", 3.0f }, { "deess", 4.0f }, { "peak", 4.0f }, { "gain", 3.0f } } },
-        { "pillo:eq",   { { "hpf", 80.0f }, { "m1F", 300.0f }, { "m1G", -2.0f }, { "m2F", 3000.0f }, { "m2G", 1.5f } } },
-        { "pillo:aire", { { "mid", 40.0f }, { "high", 20.0f } } },
-        { "pillo:eco",  { { "wet", 0.18f }, { "fb", 30.0f } } },
-        { "pillo:sala", { { "mix", 0.18f } } } };
-    int added = 0;
-    for (auto& fx : chain)
-        for (auto& d : engine.pluginTypes())
-            if (d.fileOrIdentifier == fx.id)
+    bool any = false;
+    for (int s = 0; s < Track::maxInserts; ++s) if (engine.getInsert (track, s) != nullptr) any = true;
+    if (! any) { setStatus (U ("Este canal no tiene efectos que guardar.")); return; }
+
+    chooser = std::make_unique<juce::FileChooser> (U ("Guardar cadena de voz"),
+                  chainsDir().getChildFile (juce::File::createLegalFileName (engine.tracks[(size_t) track].name) + ".cadena"), "*.cadena");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::warnAboutOverwriting,
+                          [this, track] (const juce::FileChooser& fc)
+    {
+        auto f = fc.getResult();
+        if (f == juce::File() || track >= engine.getNumTracks()) return;
+        f = f.withFileExtension ("cadena");
+        auto& t = engine.tracks[(size_t) track];
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("pilloCadena", 1);
+        root->setProperty ("name", f.getFileNameWithoutExtension());
+        juce::Array<juce::var> fx;
+        juce::StringArray names;
+        for (int s = 0; s < Track::maxInserts; ++s)
+            if (auto* p = engine.getInsert (track, s))
             {
-                for (int slot = 0; slot < Track::maxInserts; ++slot)
-                    if (engine.getInsert (track, slot) == nullptr)
-                    {
-                        if (engine.setInsert (track, slot, d).isEmpty())
-                        {
-                            ++added;
-                            if (auto* b = dynamic_cast<builtin::Base*> (engine.getInsert (track, slot)))
-                                for (auto& pr : fx.params) b->setParam (pr.first, pr.second);
-                        }
-                        break;
-                    }
-                break;
+                auto* fo = new juce::DynamicObject();
+                if (auto xml = p->getPluginDescription().createXml())
+                    fo->setProperty ("desc", xml->toString());
+                juce::MemoryBlock mb;
+                p->getStateInformation (mb);
+                fo->setProperty ("state", mb.toBase64Encoding());
+                fo->setProperty ("slot", s);
+                fo->setProperty ("bypass", t.insertBypass[s].load());
+                fx.add (juce::var (fo));
+                names.add (p->getName());
             }
-    syncAll();
-    setStatus (added == 5 ? U ("Cadena de voz 2 lista en \"") + engine.tracks[(size_t) track].name + U ("\": Rack > EQ > Aire > Eco > Sala. Arma el canal y graba.")
-                          : U ("No pude a\xc3\xb1" "adir toda la cadena 2 (faltan efectos libres en este canal)."));
+        root->setProperty ("inserts", fx);
+        const bool ok = f.replaceWithText (juce::JSON::toString (juce::var (root)));
+        setStatus (ok ? U ("Cadena \"") + f.getFileNameWithoutExtension() + U ("\" guardada: ") + names.joinIntoString (" > ")
+                      : U ("No pude guardar la cadena."));
+    });
+}
+
+void MainComponent::openVoiceChain (int track)
+{
+    if (track < 0 || track >= engine.getNumTracks()) return;
+    chooser = std::make_unique<juce::FileChooser> (U ("Abrir cadena de voz"), chainsDir(), "*.cadena");
+    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [this, track] (const juce::FileChooser& fc)
+    {
+        const auto f = fc.getResult();
+        if (! f.existsAsFile() || track >= engine.getNumTracks()) return;
+        const auto root = juce::JSON::parse (f);
+        auto* fx = root["inserts"].getArray();
+        if (fx == nullptr) { setStatus (U ("Ese archivo no es una cadena de Pillo Studio.")); return; }
+
+        auto& t = engine.tracks[(size_t) track];
+        for (int s = 0; s < Track::maxInserts; ++s) engine.removeInsert (track, s);
+        int n = 0, failed = 0;
+        for (auto& fv : *fx)
+        {
+            juce::PluginDescription d;
+            bool ok = false;
+            if (auto xml = juce::XmlDocument::parse (fv.getProperty ("desc", {}).toString()))
+                if (d.loadFromXml (*xml))
+                {
+                    juce::MemoryBlock mb;
+                    mb.fromBase64Encoding (fv.getProperty ("state", {}).toString());
+                    const int slot = juce::jlimit (0, Track::maxInserts - 1, (int) fv.getProperty ("slot", 0));
+                    if (engine.setInsert (track, slot, d, &mb).isEmpty())
+                    {
+                        t.insertBypass[slot] = (bool) fv.getProperty ("bypass", false);
+                        ok = true;
+                    }
+                }
+            ok ? ++n : ++failed;
+        }
+        syncAll();
+        juce::String msg = U ("Cadena \"") + f.getFileNameWithoutExtension() + U ("\" cargada en \"") + t.name + "\" (" + juce::String (n) + U (" efectos)");
+        if (failed > 0) msg << U (". No encontr\xc3\xa9 ") << failed << U (" plugin(s): b\xc3\xbascalos con Buscar plugins VST3.");
+        setStatus (msg + ".");
+    });
 }
 
 void MainComponent::openProject()

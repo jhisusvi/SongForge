@@ -44,7 +44,7 @@ struct Track
     std::atomic<juce::uint32> colour { 0 }; // 0 = color por defecto
     std::atomic<bool>  armed  { false };    // lista para grabar
     std::atomic<int>   outTo  { -1 };       // salida: -1 = master, otro numero = canal al que se envia (ruteo)
-    static constexpr int maxInserts = 8;
+    static constexpr int maxInserts = 15;
     std::unique_ptr<juce::AudioPluginInstance> inserts[maxInserts];   // plugins VST3 de efecto
     juce::CriticalSection fxLock;
     std::atomic<bool> insertBypass[maxInserts];
