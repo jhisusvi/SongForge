@@ -3263,100 +3263,6 @@ void TimeRuler::paint (juce::Graphics& g)
     }
 }
 
-//==============================================================================
-SongPanel::SongPanel()
-{
-    styleLbl.setText (U ("Estilo (ej: pop latino, 90 bpm, guitarra ac\xc3\xbastica)"), juce::dontSendNotification);
-    lyricsLbl.setText (U ("Letra (usa [verse], [chorus]...). D\xc3\xa9jala vac\xc3\xad" "a para una instrumental."), juce::dontSendNotification);
-    durLbl.setText (U ("Duraci\xc3\xb3n (s)"), juce::dontSendNotification);
-    voiceLbl.setText ("Voz", juce::dontSendNotification);
-    styleBox.setText ("instrumental 80s hiphop");
-    lyricsBox.setMultiLine (true, true);
-    lyricsBox.setReturnKeyStartsNewLine (true);
-    durSlider.setSliderStyle (juce::Slider::LinearHorizontal);
-    durSlider.setRange (10.0, 240.0, 1.0);
-    durSlider.setValue (60.0, juce::dontSendNotification);
-    durSlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 56, 22);
-    voiceBox.addItem ("Auto", 1);
-    voiceBox.addItem ("Hombre", 2);
-    voiceBox.addItem ("Mujer", 3);
-    voiceBox.setSelectedId (1, juce::dontSendNotification);
-    profileLbl.setText ("Artista", juce::dontSendNotification);
-    profileBox.addItem (U ("Voz activa del m\xc3\xb3" "dulo de Voces"), 1);
-    profileBox.setSelectedId (1, juce::dontSendNotification);
-    profileBox.onChange = [this]
-    {
-        if (profileBox.getSelectedId() > 1)       // elegir un artista implica separar y cambiar la voz
-        {
-            sepToggle.setToggleState (true, juce::dontSendNotification);
-            voiceToggle.setToggleState (true, juce::dontSendNotification);
-        }
-    };
-    sepToggle.setButtonText (U ("Al terminar, separar en voz, bater\xc3\xad" "a, bajo y otros"));
-    voiceToggle.setButtonText (U ("Y cambiar la voz a la voz activa del m\xc3\xb3" "dulo de Voces"));
-    cloudToggle.setButtonText (U ("Generar en la nube (Modal, m\xc3\xa1s r\xc3\xa1pido)"));
-    cloudToggle.setTooltip (U ("Usa una GPU potente de Modal en vez de tu tarjeta. Se configura una vez con Instalar_Nube.bat."));
-    sepToggle.onClick = [this] { if (! sepToggle.getToggleState()) voiceToggle.setToggleState (false, juce::dontSendNotification); };
-    voiceToggle.onClick = [this] { if (voiceToggle.getToggleState()) sepToggle.setToggleState (true, juce::dontSendNotification); };
-    status.setColour (juce::Label::textColourId, theme::muted);
-    status.setText (U ("Se crear\xc3\xa1 un canal nuevo con la canci\xc3\xb3n."), juce::dontSendNotification);
-
-    genBtn.onClick = [this]
-    {
-        SongRequest r;
-        r.style = styleBox.getText().trim();
-        r.lyrics = lyricsBox.getText();
-        r.duration = durSlider.getValue();
-        r.vocal = juce::jmax (0, voiceBox.getSelectedId() - 1);
-        r.autoSeparate = sepToggle.getToggleState();
-        r.autoVoice = voiceToggle.getToggleState();
-        r.cloud = cloudToggle.getToggleState();
-        if (profileBox.getSelectedId() > 1) r.profile = profileBox.getText();
-        if (r.style.isEmpty())
-        {
-            setStatus (U ("Escribe un estilo primero."));
-            return;
-        }
-        if (onGenerate) onGenerate (r);
-    };
-
-    for (juce::Component* c : { (juce::Component*) &styleLbl, (juce::Component*) &lyricsLbl, (juce::Component*) &durLbl,
-                                (juce::Component*) &voiceLbl, (juce::Component*) &profileLbl, (juce::Component*) &profileBox, (juce::Component*) &status, (juce::Component*) &styleBox,
-                                (juce::Component*) &lyricsBox, (juce::Component*) &durSlider, (juce::Component*) &voiceBox,
-                                (juce::Component*) &genBtn, (juce::Component*) &sepToggle, (juce::Component*) &voiceToggle, (juce::Component*) &cloudToggle })
-        addAndMakeVisible (c);
-}
-
-void SongPanel::resized()
-{
-    auto r = getLocalBounds().reduced (14);
-    styleLbl.setBounds (r.removeFromTop (22));
-    styleBox.setBounds (r.removeFromTop (30));
-    r.removeFromTop (8);
-    auto row = r.removeFromTop (30);
-    durLbl.setBounds (row.removeFromLeft (90));
-    durSlider.setBounds (row);
-    r.removeFromTop (6);
-    auto row2 = r.removeFromTop (30);
-    voiceLbl.setBounds (row2.removeFromLeft (90));
-    voiceBox.setBounds (row2.removeFromLeft (160));
-    r.removeFromTop (6);
-    auto row3 = r.removeFromTop (30);
-    profileLbl.setBounds (row3.removeFromLeft (90));
-    profileBox.setBounds (row3.removeFromLeft (260));
-    r.removeFromTop (6);
-    sepToggle.setBounds (r.removeFromTop (24));
-    voiceToggle.setBounds (r.removeFromTop (24));
-    cloudToggle.setBounds (r.removeFromTop (24));
-    r.removeFromTop (6);
-    lyricsLbl.setBounds (r.removeFromTop (22));
-    auto bottom = r.removeFromBottom (60);
-    genBtn.setBounds (bottom.removeFromTop (36));
-    status.setBounds (bottom);
-    r.removeFromBottom (8);
-    lyricsBox.setBounds (r);
-}
-
 void PluginScanner::run()
 {
     const auto deadMans = engine.getPluginDataDir().getChildFile ("scan_dead.txt");
@@ -3817,8 +3723,22 @@ void MainComponent::openSongPanel()
     {
         songWin = std::make_unique<SongWindow>();
         songWin->panel->onGenerate = [this] (const SongRequest& r) { startGeneration (r, false); };
+        songWin->panel->onWriteLyrics = [this] (const juce::String& idea, bool instr, std::function<void (juce::String, juce::String, juce::String, juce::String)> cb)
+        { writeSongWithJhivi (idea, instr, std::move (cb)); };
+        songWin->panel->onAddToProject = [this] (const songui::SongItem& it)
+        { addSongToProject (it.file, it.title + (it.version.isNotEmpty() ? " " + it.version : juce::String()), it.sep, it.voice, it.profile, false, it.voiceId); };
     }
     songWin->panel->setProfiles (listProfiles(), activeProfileName());
+    {
+        VoiceLibrary lib;                                   // voces entrenadas y de muestra del modulo de Voces
+        juce::StringArray names, ids;
+        for (auto& v : lib.voices)
+        {
+            names.add (v.name + (v.kind == "trained" ? U ("  (entrenada)") : juce::String()));
+            ids.add (v.id);
+        }
+        songWin->panel->setVoices (names, ids);
+    }
     songWin->setVisible (true);
     songWin->toFront (true);
 }
@@ -3835,7 +3755,8 @@ bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
     setStatus ("Generando: " + req.style);
 
     juce::Component::SafePointer<MainComponent> sp (this);
-    const auto trackName = "IA: " + req.style.substring (0, 14);
+    const auto trackName = req.title.isNotEmpty() ? req.title.substring (0, 24) : "IA: " + req.style.substring (0, 14);
+    const bool toLibrary = ! fromChat && songWin != nullptr;     // desde la ventana: van a "Tus canciones"
 
     songClient.generate (req,
         [sp] (juce::String msg)
@@ -3844,57 +3765,106 @@ bool MainComponent::startGeneration (const SongRequest& req, bool fromChat)
             sp->setStatus (msg);
             if (sp->songWin != nullptr) sp->songWin->panel->setStatus (msg);
         },
-        [sp, fromChat, trackName, doSep = req.autoSeparate, doVoice = req.autoVoice, profile = req.profile] (juce::File file, juce::String err)
+        [sp, fromChat, trackName, toLibrary, req] (juce::Array<juce::File> files, juce::String err)
         {
             if (sp == nullptr) return;
-            auto finishMsg = [sp, fromChat] (const juce::String& m)
+            if (sp->songWin != nullptr) sp->songWin->panel->setBusy (false);
+            if (err.isNotEmpty() || files.isEmpty())
             {
+                const auto m = U ("No pude generar la canci\xc3\xb3n: ") + err;
                 sp->setStatus (m);
-                if (sp->songWin != nullptr) { sp->songWin->panel->setStatus (m); sp->songWin->panel->setBusy (false); }
+                if (sp->songWin != nullptr) sp->songWin->panel->setStatus (m);
                 if (fromChat) sp->chat.addLine ("Jhivi", m);
-            };
-            if (err.isNotEmpty())
-            {
-                finishMsg ("No pude generar la canci\xc3\xb3n: " + err);
                 return;
             }
-            auto& eng = sp->engine;
-            if (! eng.addTrack())
+            if (toLibrary && sp->songWin != nullptr)
             {
-                finishMsg (juce::String::fromUTF8 ("La canci\xc3\xb3n est\xc3\xa1 lista pero no quedan canales libres. Archivo: ") + file.getFullPathName());
+                sp->songWin->panel->addResults (req, files);
+                const auto m = files.size() > 1 ? U ("Listo: 2 versiones nuevas en \"Tus canciones\". Esc\xc3\xbatalas y a\xc3\xb1" "ade la que m\xc3\xa1s te guste al proyecto.")
+                                                : U ("Listo: canci\xc3\xb3n nueva en \"Tus canciones\".");
+                sp->songWin->panel->setStatus (m);
+                sp->setStatus (m);
                 return;
             }
-            const int t = eng.getNumTracks() - 1;
-            eng.clearTrack (t);
-            auto& tr = eng.tracks[(size_t) t];
-            tr.name = trackName;
-            tr.armed = false; tr.solo = false; tr.mute = false;
-            const bool ok = eng.importFile (t, file);
-            sp->syncStripCount();
-            if (t < sp->strips.size()) sp->strips[t]->syncFromTrack();
-            finishMsg (ok ? juce::String::fromUTF8 ("Listo, la canci\xc3\xb3n est\xc3\xa1 en el canal \"") + trackName + juce::String::fromUTF8 ("\". Dale a Play.")
-                          : juce::String::fromUTF8 ("Se gener\xc3\xb3 pero no pude leer el archivo: ") + file.getFullPathName());
-            if (ok && doSep)
-                sp->startSeparation (t, fromChat, [sp, doVoice, fromChat, profile] (int vocalsTrack)
-                {
-                    if (sp == nullptr || ! doVoice || vocalsTrack < 0) return;
-                    if (profile.isNotEmpty()) sp->applyProfile (profile, -1, true);      // deja activa la voz y las armonias del artista
-                    auto say = [sp, fromChat] (const juce::String& m) { sp->setStatus (m); if (fromChat) sp->chat.addLine ("Jhivi", m); };
-                    auto* vs = sp->ensureVoiceStudio();
-                    if (vs == nullptr || ! vs->hasUsableVoice())
-                    {
-                        say (U ("Separ\xc3\xa9 las pistas, pero no hay una voz activa. Elige o crea una en el m\xc3\xb3" "dulo de Voces y pulsa CONVERTIR."));
-                        return;
-                    }
-                    if (vs->convertTrack (vocalsTrack))
-                    {
-                        sp->engine.tracks[(size_t) vocalsTrack].mute = true;      // se oye la voz nueva, no la original
-                        sp->syncAll();
-                        say (U ("Cambiando la voz... el canal nuevo aparecer\xc3\xa1 cuando termine."));
-                    }
-                });
+            sp->addSongToProject (files[0], trackName, req.autoSeparate, req.autoVoice, req.profile, fromChat, req.voiceId);
         });
     return true;
+}
+
+// Pone una cancion generada en un canal nuevo (y, si se pidio, separa y cambia la voz)
+void MainComponent::addSongToProject (const juce::File& file, const juce::String& trackName, bool doSep, bool doVoice, const juce::String& profile, bool fromChat, const juce::String& voiceId)
+{
+    juce::Component::SafePointer<MainComponent> sp (this);
+    auto finishMsg = [sp, fromChat] (const juce::String& m)
+    {
+        sp->setStatus (m);
+        if (sp->songWin != nullptr) sp->songWin->panel->setStatus (m);
+        if (fromChat) sp->chat.addLine ("Jhivi", m);
+    };
+    auto& eng = engine;
+    if (! eng.addTrack())
+    {
+        finishMsg (U ("La canci\xc3\xb3n est\xc3\xa1 lista pero no quedan canales libres. Archivo: ") + file.getFullPathName());
+        return;
+    }
+    const int t = eng.getNumTracks() - 1;
+    eng.clearTrack (t);
+    auto& tr = eng.tracks[(size_t) t];
+    tr.name = trackName;
+    tr.armed = false; tr.solo = false; tr.mute = false;
+    const bool ok = eng.importFile (t, file);
+    syncStripCount();
+    if (t < strips.size()) strips[t]->syncFromTrack();
+    finishMsg (ok ? U ("Listo, la canci\xc3\xb3n est\xc3\xa1 en el canal \"") + trackName + U ("\". Dale a Play.")
+                  : U ("Se gener\xc3\xb3 pero no pude leer el archivo: ") + file.getFullPathName());
+    if (ok && doSep)
+        startSeparation (t, fromChat, [sp, doVoice, fromChat, profile, voiceId] (int vocalsTrack)
+        {
+            if (sp == nullptr || ! doVoice || vocalsTrack < 0) return;
+            if (profile.isNotEmpty()) sp->applyProfile (profile, -1, true);      // deja activa la voz y las armonias del artista
+            auto say = [sp, fromChat] (const juce::String& m) { sp->setStatus (m); if (fromChat) sp->chat.addLine ("Jhivi", m); };
+            auto* vs = sp->ensureVoiceStudio();
+            if (vs != nullptr && voiceId.isNotEmpty() && vs->library.find (voiceId) != nullptr)
+            {
+                vs->library.activeId = voiceId;          // la voz elegida en "+ Voz" pasa a ser la activa
+                vs->library.save();
+                vs->repaint();
+            }
+            if (vs == nullptr || ! vs->hasUsableVoice())
+            {
+                say (U ("Separ\xc3\xa9 las pistas, pero no hay una voz activa. Elige o crea una en el m\xc3\xb3" "dulo de Voces y pulsa CONVERTIR."));
+                return;
+            }
+            if (vs->convertTrack (vocalsTrack))
+            {
+                sp->engine.tracks[(size_t) vocalsTrack].mute = true;      // se oye la voz nueva, no la original
+                sp->syncAll();
+                say (U ("Cambiando la voz... el canal nuevo aparecer\xc3\xa1 cuando termine."));
+            }
+        });
+}
+
+// Jhivi (modelo local) escribe titulo, estilo y letra a partir de una idea
+void MainComponent::writeSongWithJhivi (const juce::String& idea, bool instrumental, std::function<void (juce::String, juce::String, juce::String, juce::String)> cb)
+{
+    if (llm.isBusy()) { cb ({}, {}, {}, U ("Jhivi est\xc3\xa1 ocupado, prueba en un momento")); return; }
+    const juce::String system = U (
+        "Eres Jhivi, compositor profesional de m\xc3\xbasica urbana y latina en espa\xc3\xb1ol. A partir de la idea del usuario creas una canci\xc3\xb3n completa.\n"
+        "Responde SOLO con JSON: {\"title\": \"...\", \"style\": \"...\", \"lyrics\": \"...\"}\n"
+        "- title: t\xc3\xadtulo corto y pegadizo en espa\xc3\xb1ol.\n"
+        "- style: etiquetas de estilo EN INGL\xc3\x89S separadas por comas (g\xc3\xa9nero, subg\xc3\xa9nero, tempo en bpm, instrumentos, ambiente, tipo de voz). "
+        "Ej: \"latin reggaeton, 95 bpm, dembow drums, piano, uplifting, male vocals\". M\xc3\xa1ximo 12 etiquetas.\n"
+        "- lyrics: letra en espa\xc3\xb1ol con etiquetas de estructura en ingl\xc3\xa9s entre corchetes en l\xc3\xadneas propias: [Intro], [Verse], [Pre-Chorus], [Chorus], [Verse], [Chorus], [Bridge], [Chorus], [Outro]. "
+        "Rima y m\xc3\xa9trica cuidadas, coro pegadizo que se repite igual, versos de 4 a 8 l\xc3\xadneas. Respeta el mensaje de la idea (si es cristiana, letra cristiana).");
+    const juce::String user = (instrumental ? U ("Canci\xc3\xb3n INSTRUMENTAL (deja lyrics vac\xc3\xado). Idea: ") : U ("Idea: ")) + idea;
+    llm.ask (system, user, [cb] (juce::String json, juce::String err)
+    {
+        if (err.isNotEmpty()) { cb ({}, {}, {}, err); return; }
+        const auto v = juce::JSON::parse (json);
+        auto title = v["title"].toString().trim(), style = v["style"].toString().trim(), lyrics = v["lyrics"].toString().trim();
+        if (style.isEmpty() && lyrics.isEmpty()) { cb ({}, {}, {}, U ("la respuesta no se entendi\xc3\xb3")); return; }
+        cb (title, style, lyrics.replace ("\\n", "\n"), {});
+    });
 }
 
 void MainComponent::showProblem (const juce::String& title, const juce::String& msg)

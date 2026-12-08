@@ -425,51 +425,19 @@ private:
     std::function<void (PianoRollWindow*)> onClose;
 };
 
-class SongPanel : public juce::Component
-{
-public:
-    SongPanel();
-    std::function<void (const SongRequest&)> onGenerate;
-    void setStatus (const juce::String& s) { status.setText (s, juce::dontSendNotification); }
-    void setBusy (bool b) { genBtn.setEnabled (! b); }
-    void setFields (const juce::String& style, const juce::String& lyrics)
-    {
-        if (style.isNotEmpty()) styleBox.setText (style);
-        lyricsBox.setText (lyrics);
-    }
-    void setProfiles (const juce::StringArray& names, const juce::String& active)
-    {
-        const auto cur = profileBox.getSelectedId() > 1 ? profileBox.getText() : active;
-        profileBox.clear (juce::dontSendNotification);
-        profileBox.addItem (juce::String::fromUTF8 ("Voz activa del m\xc3\xb3" "dulo de Voces"), 1);
-        for (int i = 0; i < names.size(); ++i) profileBox.addItem (names[i], 2 + i);
-        int id = 1;
-        for (int i = 0; i < names.size(); ++i) if (names[i] == cur) id = 2 + i;
-        profileBox.setSelectedId (id, juce::dontSendNotification);
-    }
-    void resized() override;
-private:
-    juce::Label profileLbl;
-    juce::ComboBox profileBox;
-    juce::Label styleLbl, lyricsLbl, durLbl, voiceLbl, status;
-    juce::TextEditor styleBox, lyricsBox;
-    juce::Slider durSlider;
-    juce::ComboBox voiceBox;
-    juce::ToggleButton sepToggle, voiceToggle, cloudToggle;
-    juce::TextButton genBtn { "Generar" };
-};
+#include "SongStudio.h"
 
 class SongWindow : public juce::DocumentWindow
 {
 public:
-    SongWindow() : juce::DocumentWindow (juce::String::fromUTF8 ("Generar canci\xc3\xb3n con IA"), juce::Colour (0xffe8e8e8), juce::DocumentWindow::closeButton)
+    SongWindow() : juce::DocumentWindow (juce::String::fromUTF8 ("Generar canci\xc3\xb3n con IA"), juce::Colour (0xff101014), juce::DocumentWindow::closeButton)
     {
         panel = new SongPanel();
         setUsingNativeTitleBar (true);
         setContentOwned (panel, true);
         setResizable (true, false);
-        setResizeLimits (420, 380, 1200, 1000);
-        centreWithSize (560, 560);
+        setResizeLimits (820, 560, 1800, 1400);
+        centreWithSize (1080, 760);
         setVisible (true);
     }
     void closeButtonPressed() override { setVisible (false); }    // se conserva el texto
@@ -707,6 +675,8 @@ private:
     void closeWindowsFor (juce::AudioPluginInstance* p);
     void scanPlugins();
     bool startGeneration (const SongRequest& req, bool fromChat);
+    void addSongToProject (const juce::File& file, const juce::String& trackName, bool doSep, bool doVoice, const juce::String& profile, bool fromChat, const juce::String& voiceId = {});
+    void writeSongWithJhivi (const juce::String& idea, bool instrumental, std::function<void (juce::String, juce::String, juce::String, juce::String)> cb);
     bool startSeparation (int track, bool fromChat, std::function<void (int)> onVocals = {});
     bool startAudioToMidi (int track, bool fromChat, int cloneMode = -1);
     bool startHarmonies (int track, std::vector<int> semis);

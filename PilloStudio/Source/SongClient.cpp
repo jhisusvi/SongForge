@@ -61,14 +61,19 @@ namespace
         auto* obj = new juce::DynamicObject();
         obj->setProperty ("style", r.style);
         obj->setProperty ("lyrics", r.lyrics);
-        obj->setProperty ("exclude", juce::String());
+        obj->setProperty ("exclude", r.exclude);
         obj->setProperty ("other", juce::String());
         obj->setProperty ("duration", r.duration);
-        obj->setProperty ("auto_duration", false);
+        obj->setProperty ("auto_duration", r.autoDuration);
         obj->setProperty ("vocal_gender", juce::String (genders[juce::jlimit (0, 2, r.vocal)]));
-        obj->setProperty ("max_mode", false);
-        obj->setProperty ("weirdness", 30.0);
-        obj->setProperty ("style_influence", 50.0);
+        obj->setProperty ("max_mode", r.maxMode);
+        obj->setProperty ("weirdness", (double) r.weirdness);
+        obj->setProperty ("style_influence", (double) r.styleInfluence);
+        obj->setProperty ("versions", juce::jlimit (1, 2, r.versions));
+        obj->setProperty ("instrumental", r.instrumental);
+        obj->setProperty ("variety", (double) r.variety);
+        obj->setProperty ("sample_query", r.sampleQuery);
+        obj->setProperty ("reference_audio", r.referenceAudio);
         obj->setProperty ("cloud", r.cloud);
         return juce::JSON::toString (juce::var (obj));
     }
@@ -332,7 +337,7 @@ void SongClient::stopTraining()
 
 void SongClient::generate (const SongRequest& req,
                            std::function<void (juce::String)> onStatus,
-                           std::function<void (juce::File, juce::String)> onDone)
+                           std::function<void (juce::Array<juce::File>, juce::String)> onDone)
 {
     bool expected = false;
     if (! state->busy.compare_exchange_strong (expected, true))
@@ -345,7 +350,7 @@ void SongClient::generate (const SongRequest& req,
         {
             juce::MessageManager::callAsync ([onStatus, m] { onStatus (m); });
         };
-        auto finish = [st, onDone] (const juce::File& f, const juce::String& err)
+        auto finish = [st, onDone] (const juce::Array<juce::File>& f, const juce::String& err)
         {
             st->busy = false;
             juce::MessageManager::callAsync ([onDone, f, err] { onDone (f, err); });
@@ -364,14 +369,17 @@ void SongClient::generate (const SongRequest& req,
         juce::URL url = juce::URL ("http://127.0.0.1:8765/generate").withPOSTData (buildBody (req));
         auto options = juce::URL::InputStreamOptions (juce::URL::ParameterHandling::inPostData)
                            .withExtraHeaders ("Content-Type: application/json")
-                           .withConnectionTimeoutMs (15 * 60 * 1000);
+                           .withConnectionTimeoutMs (45 * 60 * 1000);    // la primera vez en la nube descarga los modelos
 
         if (auto stream = url.createInputStream (options))
         {
             auto reply = juce::JSON::parse (stream->readEntireStreamAsString());
-            const auto path = reply["path"].toString();
-            if (path.isNotEmpty())
-                finish (juce::File (path), {});
+            juce::Array<juce::File> files;
+            if (auto* arr = reply["paths"].getArray())
+                for (auto& p : *arr) files.add (juce::File (p.toString()));
+            if (files.isEmpty() && reply["path"].toString().isNotEmpty()) files.add (juce::File (reply["path"].toString()));
+            if (! files.isEmpty())
+                finish (files, {});
             else
                 finish ({}, "Error del servidor: " + reply["detail"].toString());
         }

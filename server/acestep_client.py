@@ -89,17 +89,21 @@ def build_payload(req) -> dict:
     parts.append((req.style or "").strip() or "pop")
     if req.other.strip():
         parts.append(req.other.strip())
-    if req.exclude.strip():
-        parts.append("no " + req.exclude.strip())  # experimental: puede no hacer efecto
+    thinking_pre = THINKING or req.max_mode or bool(getattr(req, "sample_query", ""))
+    if req.exclude.strip() and not thinking_pre:
+        parts.append("no " + req.exclude.strip())  # sin modelo de lenguaje no hay negativo: se intenta en el texto
 
-    thinking = THINKING or req.max_mode
+    instrumental = getattr(req, "instrumental", False) or not (req.lyrics or "").strip()
+    if instrumental:
+        parts.append("instrumental, no vocals")
+    thinking = thinking_pre
     payload = {
         "prompt": ", ".join(parts),
-        "lyrics": prepare_lyrics(req.lyrics),
+        "lyrics": "[Instrumental]" if instrumental else prepare_lyrics(req.lyrics),
         "audio_format": "wav",
         "vocal_language": detect_language(req.lyrics),
         "thinking": thinking,
-        "batch_size": 1,
+        "batch_size": max(1, min(2, int(getattr(req, "versions", 1) or 1))),
         "inference_steps": 8,  # valor recomendado para los modelos turbo
     }
 
@@ -112,6 +116,25 @@ def build_payload(req) -> dict:
     if thinking:
         payload["lm_temperature"] = round(0.5 + req.weirdness / 100 * 0.9, 2)
         payload["lm_cfg_scale"] = round(1.0 + req.style_influence / 100 * 3.0, 2)
+        payload["lm_top_p"] = round(0.8 + getattr(req, "variety", 50.0) / 100 * 0.18, 3)
+        if req.exclude.strip():
+            payload["lm_negative_prompt"] = req.exclude.strip()
+
+    # modo Sencillo: ACE-Step escribe estilo, letra y datos a partir de la descripcion (como el modo simple de Suno)
+    query = (getattr(req, "sample_query", "") or "").strip()
+    if query:
+        payload["sample_mode"] = True
+        payload["sample_query"] = query
+        payload["vocal_language"] = detect_language(query) if len(query.split()) > 3 else LANGUAGE
+        if not (req.lyrics or "").strip() and not getattr(req, "instrumental", False):
+            payload.pop("lyrics", None)
+            payload["prompt"] = ", ".join(p for p in parts if p != "instrumental, no vocals") if (req.style or "").strip() else ""
+
+    # audio de referencia: toma el estilo y el sonido de esa cancion
+    ref = (getattr(req, "reference_audio", "") or "").strip()
+    if ref:
+        payload["reference_audio_path"] = ref
+        payload["audio_cover_strength"] = 0.35
 
     return payload
 
@@ -132,10 +155,13 @@ def generate(req, out_path: Path) -> None:
 
             if status == 1:
                 results = json.loads(item["result"])
-                audio_url = results[0]["file"]
-                with urllib.request.urlopen(ACESTEP_URL + audio_url, timeout=120) as audio:
-                    out_path.write_bytes(audio.read())
-                return
+                paths = []
+                for k, res in enumerate(results):
+                    dest = out_path if k == 0 else out_path.with_name(out_path.stem + f"_{k + 1}" + out_path.suffix)
+                    with urllib.request.urlopen(ACESTEP_URL + res["file"], timeout=120) as audio:
+                        dest.write_bytes(audio.read())
+                    paths.append(dest)
+                return paths
             if status == 2:
                 raise RuntimeError("ACE-Step no pudo generar la cancion: " + str(item.get("result")))
 

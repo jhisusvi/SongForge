@@ -15,6 +15,14 @@ struct SongRequest
     juce::String profile;         // perfil de artista cuya voz se usa al cambiar la voz ("" = voz activa)
     bool autoVoice = false;      // ademas: cambiar la voz con la voz activa del modulo de Voces
     bool cloud = false;          // generar en la nube (Modal) en vez de con ACE-Step en tu PC
+    juce::String title, exclude;  // titulo (nombre del canal) y estilos que no quieres
+    bool instrumental = false, autoDuration = false, maxMode = false;   // maxMode: la IA planifica la cancion (mas calidad)
+    float weirdness = 30.0f, styleInfluence = 50.0f;                   // 0-100 (solo con maxMode)
+    int versions = 1;                                                    // 1 o 2 versiones
+    float variety = 50.0f;                                               // 0-100: cuanto cambian las versiones entre si
+    juce::String sampleQuery;      // modo Sencillo: descripcion; la IA de canciones escribe estilo y letra
+    juce::String referenceAudio;   // audio de referencia (toma su estilo y sonido)
+    juce::String voiceId;          // voz entrenada del modulo de Voces que se pone al terminar ("" = la activa)
 };
 
 // Habla con el servidor local de SongForge (127.0.0.1:8765): lo enciende si hace falta y genera.
@@ -28,7 +36,7 @@ public:
     bool isBusy() const { return state->busy.load(); }
     void generate (const SongRequest& req,
                    std::function<void (juce::String)> onStatus,
-                   std::function<void (juce::File, juce::String)> onDone);   // onDone: archivo, error ("" = bien)
+                   std::function<void (juce::Array<juce::File>, juce::String)> onDone);   // onDone: versiones generadas, error ("" = bien)
 
     // Separa un audio en voz/bateria/bajo/otros (Demucs). onDone: archivos (vocals, drums, bass, other) y error
     void separate (const juce::File& wav,

@@ -59,8 +59,12 @@ class AceStep:
         cache.commit()
 
     @modal.method()
-    def generate(self, payload: dict) -> bytes:
+    def generate(self, payload: dict, ref_audio: bytes = b"", ref_name: str = "") -> list:
         import urllib.request
+        if ref_audio:
+            ref = Path("/tmp") / ("ref_" + (ref_name or "audio.wav"))
+            ref.write_bytes(ref_audio)
+            payload["reference_audio_path"] = str(ref)
 
         def post(path, body, timeout=60):
             req = urllib.request.Request("http://127.0.0.1:8001" + path, data=json.dumps(body).encode(),
@@ -74,11 +78,12 @@ class AceStep:
             time.sleep(2)
             item = post("/query_result", {"task_id_list": [task]})["data"][0]
             if item.get("status") == 1:
-                url = json.loads(item["result"])[0]["file"]
-                with urllib.request.urlopen("http://127.0.0.1:8001" + url, timeout=300) as a:
-                    data = a.read()
+                out = []
+                for res in json.loads(item["result"]):
+                    with urllib.request.urlopen("http://127.0.0.1:8001" + res["file"], timeout=300) as a:
+                        out.append(a.read())
                 cache.commit()
-                return data
+                return out
             if item.get("status") == 2:
                 raise RuntimeError("ACE-Step no pudo generar la cancion: " + str(item.get("result"))[:300])
         raise RuntimeError("Tiempo agotado esperando a ACE-Step en la nube")
@@ -86,10 +91,17 @@ class AceStep:
 
 def call(job: str, out: str):
     payload = json.loads(Path(job).read_text(encoding="utf-8"))
+    ref_bytes, ref_name = b"", ""
+    ref = payload.pop("reference_audio_path", "")
+    if ref and Path(ref).exists():
+        ref_bytes, ref_name = Path(ref).read_bytes(), Path(ref).name      # el audio de referencia viaja con la peticion
     cls = modal.Cls.from_name(APP_NAME, "AceStep")
-    data = cls().generate.remote(payload)
-    Path(out).write_bytes(data)
-    print("Cancion guardada en", out)
+    datas = cls().generate.remote(payload, ref_bytes, ref_name)
+    dest = Path(out)
+    for k, data in enumerate(datas):
+        p = dest if k == 0 else dest.with_name(dest.stem + f"_{k + 1}" + dest.suffix)
+        p.write_bytes(data)
+        print("Cancion guardada en", p)
 
 
 if __name__ == "__main__":

@@ -32,6 +32,12 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v64
+- **Generar canción, nueva ventana al estilo de Suno**: modos **Sencillo** (describes la canción y la IA escribe estilo y letra) y **Avanzado**; "En mi PC" o "En la nube" arriba a la derecha; botones **+ Audio** (canción o instrumental de referencia: toma su estilo y sonido), **+ Voz** (una de tus voces del módulo de Voces o un artista: al terminar separa y cambia la voz) y **+ Inspo** (ideas de estilo).
+- **Letra, Estilos y Más opciones** son secciones desplegables con resumen y papelera. Letra: Instrumental y "Escribir con Jhivi". Estilos: etiquetas para pulsar. Más opciones: Excluir estilos, Voz (Hombre/Mujer), Duración (Personalizada/Auto), Modo Max, Rareza, Influencia del estilo, Variedad, Separar en pistas y Cambiar la voz.
+- Cada vez que creas salen **2 versiones**. Todo queda en **Tus canciones** (a la derecha, se guarda): Escuchar o "+ Al proyecto".
+- Excluir estilos ahora funciona de verdad con Modo Max (negativo del modelo de lenguaje).
+
 ## v63
 - **Generar canciones en la nube** (opcional): en "Generar canción" hay una casilla nueva **Generar en la nube (Modal, más rápido)**. Usa ACE-Step 1.5 en una GPU L40S de Modal con las mismas opciones que en tu PC; la GPU se queda encendida 5 minutos por si pides otra y luego se apaga sola. Usa la misma cuenta que el entrenamiento de voces: vuelve a ejecutar **Instalar_Nube.bat** (ahora también sube el generador a tu cuenta).
 

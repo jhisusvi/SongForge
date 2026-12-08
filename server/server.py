@@ -123,6 +123,11 @@ class GenerateRequest(BaseModel):
     weirdness: float = 30.0  # 0-100
     style_influence: float = 50.0  # 0-100
     cloud: bool = False  # True = generar en la nube (Modal) con cloud_song.py
+    versions: int = 1    # 1 o 2 versiones de la misma cancion (como Suno)
+    instrumental: bool = False
+    variety: float = 50.0        # 0-100: cuanto se parecen las versiones entre si
+    sample_query: str = ""       # modo Sencillo: descripcion; el modelo de lenguaje de ACE-Step escribe estilo y letra
+    reference_audio: str = ""    # audio de referencia (estilo y sonido)
 
 
 def generate_test_tone(req: GenerateRequest, path: Path) -> None:
@@ -141,12 +146,13 @@ def generate_test_tone(req: GenerateRequest, path: Path) -> None:
         w.writeframes(bytes(frames))
 
 
-def generate_audio(req: GenerateRequest, path: Path) -> None:
+def generate_audio(req: GenerateRequest, path: Path) -> list:
     if BACKEND == "test":
         generate_test_tone(req, path)
     else:
         wait_for_acestep()
-        acestep_client.generate(req, path)
+        return acestep_client.generate(req, path)
+    return [path]
 
 
 class SeparateRequest(BaseModel):
@@ -528,7 +534,7 @@ def bye():
     return {"clients": _clients}
 
 
-def generate_cloud(req: GenerateRequest, path: Path) -> None:
+def generate_cloud(req: GenerateRequest, path: Path) -> list:
     """Genera la cancion con ACE-Step en una GPU de Modal (lo prepara Instalar_Nube.bat)."""
     import json as _json
     cfg = read_config()
@@ -554,6 +560,8 @@ def generate_cloud(req: GenerateRequest, path: Path) -> None:
     if proc.returncode != 0 or not path.exists():
         tail = ([ln for ln in (proc.stderr or "").splitlines() if ln.strip()] or ["error desconocido"])[-1]
         raise RuntimeError("Fallo la nube: " + tail[:300])
+    second = path.with_name(path.stem + "_2" + path.suffix)
+    return [path] + ([second] if second.exists() else [])
 
 
 @app.post("/generate")
@@ -561,12 +569,13 @@ def generate(req: GenerateRequest):
     path = OUT_DIR / f"song_{int(time.time())}.wav"
     try:
         if req.cloud and BACKEND != "test":
-            generate_cloud(req, path)
+            paths = generate_cloud(req, path)
         else:
-            generate_audio(req, path)
+            paths = generate_audio(req, path)
     except Exception as exc:  # el plugin muestra este mensaje en su barra de estado
         raise HTTPException(status_code=500, detail=str(exc))
-    return {"path": str(path)}
+    paths = [str(p) for p in (paths or [path])]
+    return {"path": paths[0], "paths": paths}
 
 
 if __name__ == "__main__":
