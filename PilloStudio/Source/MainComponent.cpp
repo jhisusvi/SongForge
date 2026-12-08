@@ -3294,6 +3294,8 @@ SongPanel::SongPanel()
     };
     sepToggle.setButtonText (U ("Al terminar, separar en voz, bater\xc3\xad" "a, bajo y otros"));
     voiceToggle.setButtonText (U ("Y cambiar la voz a la voz activa del m\xc3\xb3" "dulo de Voces"));
+    cloudToggle.setButtonText (U ("Generar en la nube (Modal, m\xc3\xa1s r\xc3\xa1pido)"));
+    cloudToggle.setTooltip (U ("Usa una GPU potente de Modal en vez de tu tarjeta. Se configura una vez con Instalar_Nube.bat."));
     sepToggle.onClick = [this] { if (! sepToggle.getToggleState()) voiceToggle.setToggleState (false, juce::dontSendNotification); };
     voiceToggle.onClick = [this] { if (voiceToggle.getToggleState()) sepToggle.setToggleState (true, juce::dontSendNotification); };
     status.setColour (juce::Label::textColourId, theme::muted);
@@ -3308,6 +3310,7 @@ SongPanel::SongPanel()
         r.vocal = juce::jmax (0, voiceBox.getSelectedId() - 1);
         r.autoSeparate = sepToggle.getToggleState();
         r.autoVoice = voiceToggle.getToggleState();
+        r.cloud = cloudToggle.getToggleState();
         if (profileBox.getSelectedId() > 1) r.profile = profileBox.getText();
         if (r.style.isEmpty())
         {
@@ -3320,7 +3323,7 @@ SongPanel::SongPanel()
     for (juce::Component* c : { (juce::Component*) &styleLbl, (juce::Component*) &lyricsLbl, (juce::Component*) &durLbl,
                                 (juce::Component*) &voiceLbl, (juce::Component*) &profileLbl, (juce::Component*) &profileBox, (juce::Component*) &status, (juce::Component*) &styleBox,
                                 (juce::Component*) &lyricsBox, (juce::Component*) &durSlider, (juce::Component*) &voiceBox,
-                                (juce::Component*) &genBtn, (juce::Component*) &sepToggle, (juce::Component*) &voiceToggle })
+                                (juce::Component*) &genBtn, (juce::Component*) &sepToggle, (juce::Component*) &voiceToggle, (juce::Component*) &cloudToggle })
         addAndMakeVisible (c);
 }
 
@@ -3344,6 +3347,7 @@ void SongPanel::resized()
     r.removeFromTop (6);
     sepToggle.setBounds (r.removeFromTop (24));
     voiceToggle.setBounds (r.removeFromTop (24));
+    cloudToggle.setBounds (r.removeFromTop (24));
     r.removeFromTop (6);
     lyricsLbl.setBounds (r.removeFromTop (22));
     auto bottom = r.removeFromBottom (60);

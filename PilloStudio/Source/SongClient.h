@@ -14,6 +14,7 @@ struct SongRequest
     bool autoSeparate = false;   // al terminar: separar en voz/bateria/bajo/otros
     juce::String profile;         // perfil de artista cuya voz se usa al cambiar la voz ("" = voz activa)
     bool autoVoice = false;      // ademas: cambiar la voz con la voz activa del modulo de Voces
+    bool cloud = false;          // generar en la nube (Modal) en vez de con ACE-Step en tu PC
 };
 
 // Habla con el servidor local de SongForge (127.0.0.1:8765): lo enciende si hace falta y genera.

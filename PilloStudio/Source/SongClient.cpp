@@ -69,6 +69,7 @@ namespace
         obj->setProperty ("max_mode", false);
         obj->setProperty ("weirdness", 30.0);
         obj->setProperty ("style_influence", 50.0);
+        obj->setProperty ("cloud", r.cloud);
         return juce::JSON::toString (juce::var (obj));
     }
 }

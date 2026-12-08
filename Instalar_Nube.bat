@@ -54,13 +54,22 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+echo.
+echo Subiendo a tu cuenta de Modal el generador de canciones (ACE-Step en la nube)...
+echo La primera vez tarda unos minutos porque prepara el entorno.
+"%PY%" -m modal deploy "%~dp0server\cloud_song.py"
+if errorlevel 1 (
+  echo No se pudo subir el generador de canciones. Mandame una captura de esta ventana.
+  echo ^(El entrenamiento de voces en la nube puede funcionar igualmente.^)
+  pause
+)
 findstr /v /b "cloud_ready=" "%CFG%" > "%CFG%.tmp"
 move /y "%CFG%.tmp" "%CFG%" >nul
 >>"%CFG%" echo cloud_ready=1
 echo.
 echo Listo. Cierra Pillo Studio y FL Studio un momento (para reiniciar el servidor)
 echo y vuelve a abrir Pillo Studio. En Voces ^> "+ Entrenar una voz" elige
-echo "Donde entrenar: En la nube".
+echo "Donde entrenar: En la nube", y en "Generar cancion" marca "Generar en la nube".
 echo La primera vez tarda unos minutos mas porque Modal prepara el entorno.
 pause
 exit /b 0

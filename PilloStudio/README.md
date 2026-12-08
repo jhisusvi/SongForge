@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v63
+- **Generar canciones en la nube** (opcional): en "Generar canción" hay una casilla nueva **Generar en la nube (Modal, más rápido)**. Usa ACE-Step 1.5 en una GPU L40S de Modal con las mismas opciones que en tu PC; la GPU se queda encendida 5 minutos por si pides otra y luego se apaga sola. Usa la misma cuenta que el entrenamiento de voces: vuelve a ejecutar **Instalar_Nube.bat** (ahora también sube el generador a tu cuenta).
+
 ## v62
 - **Nuevo efecto Pillo Magia**: toque final de una perilla para bus o master. Cantidad mueve a la vez una curva de tono, compresión en 3 bandas, saturación suave y volumen; EQ de Agudos / Medios / Graves, limitador con techo, medidores de entrada, salida y reducción por banda. Presets: Inicial, Bus de voces, Bus de batería, Master suave y Master fuerte.
 - **Nuevo efecto Pillo EQ Pro**: ecualizador de 8 bandas con analizador. Doble clic = nueva banda, arrastrar = Hz y dB, rueda = ancho, clic derecho = tipo o quitar. Tipos: Campana, Estante bajo / alto, Corte de graves / agudos (12, 24 o 48 dB/oct), Notch y Banda. Presets: Plano, Voz limpia, Bombo y bajo, Quitar ruido de 50 Hz.

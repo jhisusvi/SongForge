@@ -122,6 +122,7 @@ class GenerateRequest(BaseModel):
     max_mode: bool = False
     weirdness: float = 30.0  # 0-100
     style_influence: float = 50.0  # 0-100
+    cloud: bool = False  # True = generar en la nube (Modal) con cloud_song.py
 
 
 def generate_test_tone(req: GenerateRequest, path: Path) -> None:
@@ -527,11 +528,42 @@ def bye():
     return {"clients": _clients}
 
 
+def generate_cloud(req: GenerateRequest, path: Path) -> None:
+    """Genera la cancion con ACE-Step en una GPU de Modal (lo prepara Instalar_Nube.bat)."""
+    import json as _json
+    cfg = read_config()
+    py = cfg.get("seedvc_python", "")
+    if cfg.get("cloud_ready", "") != "1" or not py or not Path(py).exists():
+        raise RuntimeError("La nube no esta configurada: ejecuta Instalar_Nube.bat")
+    payload = acestep_client.build_payload(req)
+    job = path.with_suffix(".json")
+    job.write_text(_json.dumps(payload), encoding="utf-8")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run([py, str(Path(__file__).with_name("cloud_song.py")), "call", str(job), str(path)],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          creationflags=flags, env=_hf_env(), timeout=40 * 60)
+    try:
+        with open(Path.home() / "SongForge" / "cloud_song.log", "a", encoding="utf-8") as log:
+            log.write(proc.stdout + "\n" + proc.stderr + "\n")
+    except OSError:
+        pass
+    try:
+        job.unlink()
+    except OSError:
+        pass
+    if proc.returncode != 0 or not path.exists():
+        tail = ([ln for ln in (proc.stderr or "").splitlines() if ln.strip()] or ["error desconocido"])[-1]
+        raise RuntimeError("Fallo la nube: " + tail[:300])
+
+
 @app.post("/generate")
 def generate(req: GenerateRequest):
     path = OUT_DIR / f"song_{int(time.time())}.wav"
     try:
-        generate_audio(req, path)
+        if req.cloud and BACKEND != "test":
+            generate_cloud(req, path)
+        else:
+            generate_audio(req, path)
     except Exception as exc:  # el plugin muestra este mensaje en su barra de estado
         raise HTTPException(status_code=500, detail=str(exc))
     return {"path": str(path)}

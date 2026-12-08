@@ -455,7 +455,7 @@ private:
     juce::TextEditor styleBox, lyricsBox;
     juce::Slider durSlider;
     juce::ComboBox voiceBox;
-    juce::ToggleButton sepToggle, voiceToggle;
+    juce::ToggleButton sepToggle, voiceToggle, cloudToggle;
     juce::TextButton genBtn { "Generar" };
 };
 
