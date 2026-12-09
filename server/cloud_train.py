@@ -17,7 +17,7 @@ GPU = "A100"
 app = modal.App("pillo-voces")
 
 image = (
-    modal.Image.debian_slim(python_version="3.10")
+    modal.Image.debian_slim(python_version="3.11")  # Modal 1.7+ ya no acepta 3.10
     .apt_install("git", "ffmpeg", "libsndfile1")
     .pip_install("torch", "torchvision", "torchaudio", index_url="https://download.pytorch.org/whl/cu121")
     .run_commands(
@@ -25,6 +25,10 @@ image = (
         "grep -v -i -E '^(--|torch|#|resemblyzer|webrtcvad)' /seedvc/requirements.txt > /tmp/req.txt",
         "pip install -r /tmp/req.txt",
         "pip install webrtcvad-wheels soundfile && pip install --no-deps resemblyzer",
+        # Algunas dependencias cambian torch por otra version; se vuelve a poner el trio a juego
+        "pip install --force-reinstall torch==2.4.0 torchvision==0.19.0 torchaudio==2.4.0 --index-url https://download.pytorch.org/whl/cu121",
+        # Seed-VC instala un protobuf viejo que rompe a Modal dentro del contenedor
+        "pip install -U 'protobuf>=4.25,<6'",
     )
     .env({"HF_HUB_DISABLE_XET": "1", "PYTHONUNBUFFERED": "1"})
 )

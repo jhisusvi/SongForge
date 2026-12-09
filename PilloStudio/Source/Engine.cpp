@@ -857,12 +857,65 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
     }
 
     mixBlock (out[0], out[1], numSamples, p, running, false);
+    if (numOut >= 2 && out[0] != nullptr && out[1] != nullptr)
+        renderGuide (out[0], out[1], numSamples, p, running);
     if (! running)
         return;
     if (metronome.load())
         addClick (out[0], out[1], numSamples, p);
 
     pos = p + numSamples;
+}
+
+// Pillo Canta: voz guia sencilla (seno con un poco de armonicos), con ataque/salida suaves y portamento corto
+void Engine::renderGuide (float* L, float* R, int n, juce::int64 p, bool running)
+{
+    const bool notesOn = running && guideOn.load();
+    int aud = auditionLeft.load();
+    if (! notesOn && aud <= 0 && guideEnv < 1.0e-4f)
+        return;
+    const juce::SpinLock::ScopedTryLockType sl (guideLock);
+    if (! sl.isLocked())
+        return;
+    const double sr = sampleRate, spb = 60.0 / juce::jmax (30.0, bpm.load());
+    const float lvl = guideLevel.load();
+    const int audP = auditionPitch.load();
+    const float att = 1.0f / (float) (0.012 * sr), rel = 1.0f / (float) (0.07 * sr);
+    const double glide = 1.0 - std::exp (-1.0 / (0.03 * sr));
+    int pitch = -1;
+    for (int i = 0; i < n; ++i)
+    {
+        if ((i & 31) == 0)
+        {
+            pitch = -1;
+            if (aud > 0) pitch = audP;
+            else if (notesOn)
+            {
+                const double beat = (double) (p + i) / sr / spb;
+                for (auto& g : guideNotes)
+                {
+                    if (g.start > beat) break;
+                    if (beat < g.start + g.len - 0.03) pitch = g.pitch;
+                }
+            }
+        }
+        if (aud > 0) --aud;
+        const bool on = pitch >= 0;
+        if (on)
+        {
+            const double target = 440.0 * std::pow (2.0, (pitch - 69) / 12.0);
+            guideHz = guideHz <= 0.0 || guideEnv < 1.0e-3f ? target : guideHz + (target - guideHz) * glide;
+            guideEnv = juce::jmin (1.0f, guideEnv + att);
+        }
+        else guideEnv = juce::jmax (0.0f, guideEnv - rel);
+        if (guideEnv <= 0.0f || guideHz <= 0.0) continue;
+        guidePhase += guideHz / sr;
+        if (guidePhase >= 1.0) guidePhase -= 1.0;
+        const double ph = guidePhase * juce::MathConstants<double>::twoPi;
+        const float v = (float) (std::sin (ph) + 0.28 * std::sin (2.0 * ph) + 0.1 * std::sin (3.0 * ph)) * 0.7f * lvl * guideEnv;
+        L[i] += v; R[i] += v;
+    }
+    auditionLeft = aud;
 }
 
 //==============================================================================

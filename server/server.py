@@ -163,18 +163,22 @@ class SeparateRequest(BaseModel):
 @app.post("/separate")
 def separate(req: SeparateRequest):
     """Separa una cancion en voz/bateria/bajo/otros (Demucs). Lo instala Instalar_Separador.bat."""
-    py = read_config().get("demucs_python", "")
+    clean = req.model == "voz_limpia"
+    cfg = read_config()
+    py = cfg.get("voxsep_python" if clean else "demucs_python", "")
     if not py or not Path(py).exists():
-        raise HTTPException(status_code=500, detail="El separador no esta instalado: ejecuta Instalar_Separador.bat")
+        raise HTTPException(status_code=500, detail=("La separacion de voz limpia no esta instalada: ejecuta Instalar_Voz_Limpia.bat"
+                                                     if clean else "El separador no esta instalado: ejecuta Instalar_Separador.bat"))
     src = Path(req.path)
     if not src.exists():
         raise HTTPException(status_code=400, detail="No encuentro el audio a separar")
-    out = OUT_DIR / f"stems_{int(time.time())}"
+    out = OUT_DIR / (f"voz_limpia_{int(time.time())}" if clean else f"stems_{int(time.time())}")
     out.mkdir(parents=True, exist_ok=True)
-    script = Path(__file__).with_name("separate.py")
+    script = Path(__file__).with_name("separate_voice.py" if clean else "separate.py")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    proc = subprocess.run([py, str(script), str(src), str(out), req.model],
-                          capture_output=True, text=True, creationflags=flags)
+    args = [py, str(script), str(src), str(out)] + ([] if clean else [req.model])
+    proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          creationflags=flags, env=_hf_env() if clean else None)
     try:
         with open(Path.home() / "SongForge" / "separate.log", "a", encoding="utf-8") as log:
             log.write(proc.stdout + "\n" + proc.stderr + "\n")
@@ -183,7 +187,7 @@ def separate(req: SeparateRequest):
     if proc.returncode != 0:
         tail = (proc.stderr.strip().splitlines() or ["error desconocido"])[-1]
         raise HTTPException(status_code=500, detail="Fallo el separador: " + tail)
-    stems = {n: str(out / f"{n}.wav") for n in ("vocals", "drums", "bass", "other") if (out / f"{n}.wav").exists()}
+    stems = {n: str(out / f"{n}.wav") for n in ("vocals", "backing", "drums", "bass", "other") if (out / f"{n}.wav").exists()}
     return {"stems": stems}
 
 
@@ -339,6 +343,7 @@ class TrainRequest(BaseModel):
     steps: int = 1000
     singing: bool = True
     cloud: bool = False  # True = entrenar en la nube (Modal) con cloud_train.py
+    clean: bool = True   # aparta antes los clips con musica o repetidos (clean_dataset.py)
 
 
 def _train_config(folder: Path, singing: bool):
@@ -348,9 +353,17 @@ def _train_config(folder: Path, singing: bool):
     return found[0] if found else None
 
 
-def _train_worker(cmd, folder, log_path):
+def _train_worker(cmd, folder, log_path, clean_cmd=None):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     with open(log_path, "w", encoding="utf-8", errors="replace") as log:
+        if clean_cmd:
+            log.write("Revisando los clips (aparto los que tienen musica o estan repetidos)...\n")
+            log.flush()
+            try:
+                subprocess.run(clean_cmd, stdout=log, stderr=subprocess.STDOUT, creationflags=flags, env=_hf_env(), timeout=3600)
+            except Exception as exc:  # noqa: BLE001
+                log.write(f"Limpieza saltada: {exc}\n")
+            log.flush()
         proc = subprocess.Popen(cmd, cwd=folder, stdout=log, stderr=subprocess.STDOUT, creationflags=flags, env=_hf_env())
         TRAIN["proc"] = proc
         code = proc.wait()
@@ -378,7 +391,7 @@ def train(req: TrainRequest):
             if cfg.get("cloud_ready", "") != "1":
                 raise HTTPException(status_code=500, detail="La nube no esta configurada: ejecuta Instalar_Nube.bat")
             out_dir = Path(folder) / "runs" / name
-            cmd = [py, "-m", "modal", "run", str(Path(__file__).with_name("cloud_train.py")),
+            cmd = [py, "-m", "modal", "run", "--detach", str(Path(__file__).with_name("cloud_train.py")),
                    "--name", name, "--dataset", req.dataset, "--steps", str(steps),
                    "--singing" if req.singing else "--no-singing", "--out", str(out_dir)]
         else:
@@ -387,7 +400,8 @@ def train(req: TrainRequest):
                    "--save-every", str(max(100, min(500, steps // 2))), "--num-workers", "0"]
         log_path = Path.home() / "SongForge" / f"train_{name}.log"
         TRAIN.update(running=True, name=name, returncode=None, log=str(log_path), started=time.time(), steps=steps)
-        threading.Thread(target=_train_worker, args=(cmd, folder, log_path), daemon=True).start()
+        clean_cmd = [py, str(Path(__file__).with_name("clean_dataset.py")), req.dataset] if req.clean else None
+        threading.Thread(target=_train_worker, args=(cmd, folder, log_path, clean_cmd), daemon=True).start()
     return {"started": True, "name": name}
 
 

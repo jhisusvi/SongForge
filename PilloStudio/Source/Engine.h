@@ -97,6 +97,18 @@ public:
     bool isPlaying() const   { return playing.load(); }
     bool isRecording() const { return recording.load(); }
     double getSampleRate() const { return sampleRate; }
+
+    // Pillo Canta: melodia guia (suena al reproducir mientras la ventana esta abierta) y nota de prueba al tocar el teclado
+    struct GuideNote { double start, len; int pitch; };
+    void setGuideNotes (std::vector<GuideNote> n)
+    {
+        std::sort (n.begin(), n.end(), [] (const GuideNote& a, const GuideNote& b) { return a.start < b.start; });
+        const juce::SpinLock::ScopedLockType sl (guideLock);
+        guideNotes = std::move (n);
+    }
+    void auditionNote (int pitch, double seconds = 0.5) { auditionPitch = pitch; auditionLeft = (int) (seconds * sampleRate); }
+    std::atomic<bool> guideOn { false };
+    std::atomic<float> guideLevel { 0.3f };
     // Dictado para Jhivi: copia el microfono (sin grabar en ningun canal) mientras esta activo
     void startDictation() { dictFifo.reset(); dictating = true; }
     void stopDictation()  { dictating = false; }
@@ -238,6 +250,12 @@ private:
     std::unique_ptr<juce::AudioPluginInstance> createPrepared (const juce::PluginDescription&, const juce::MemoryBlock*, juce::String& err);
     juce::CriticalSection renderLock;
     void addClick (float* outL, float* outR, int n, juce::int64 start);
+    void renderGuide (float* outL, float* outR, int n, juce::int64 start, bool running);
+    juce::SpinLock guideLock;
+    std::vector<GuideNote> guideNotes;
+    std::atomic<int> auditionPitch { -1 }, auditionLeft { 0 };
+    double guidePhase = 0.0, guideHz = 0.0;
+    float guideEnv = 0.0f;
     static void pushUndo (Track& t);        // con t.lock tomado
 
     juce::AudioDeviceManager dm;

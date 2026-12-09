@@ -32,6 +32,17 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v67
+- **Nuevo: Separar voz limpia (para entrenar)** en el menú FX de un canal. Saca la voz principal con 3 pasadas de modelos Roformer en tu GPU: 1) voz / instrumental, 2) quita coros y voces de fondo, 3) quita reverb y eco. Crea los canales "voz limpia", "coros" e "instrumental" y te dice dónde está el archivo para entrenar. Se instala una vez con **Instalar_Voz_Limpia.bat** (entorno propio, descarga unos 3-4 GB).
+- **Entrenar una voz ahora revisa los clips antes**: aparta los que tienen música o batería coladas, poca voz o están repetidos (quedan en la carpeta "descartados" de la voz, no se borran) y elige como muestra el clip limpio más largo.
+- **Nombre del proyecto siempre a la vista**: arriba a la derecha y en la barra de la ventana ("Proyecto: mi_cancion"); si no está guardado, en rojo "Nuevo (sin guardar)".
+- **Plantillas de mezcla en el Mixer** (botón **Plantillas** en el Master): guarda con un nombre volúmenes, panoramas, reverb, filtro, compresor, ruteo y efectos de cada canal más el master, y ábrela en otro proyecto (empareja los canales por nombre y si no, por orden). Se guardan en SongForge\plantillas_mezcla.
+- **Pillo Canta**: ahora suena. Clic en el teclado del piano roll para oír la nota, las notas suenan al dibujarlas o moverlas, y con **Oír guía** la melodía suena al reproducir junto al proyecto.
+- **Pillo Canta, afinador**: detecta la tonalidad del instrumental del proyecto (Auto) o la eliges tú; las filas fuera de la escala salen oscuras, **Afinar** hace que las notas nuevas o movidas caigan en la escala y **Ajustar escala** corrige de una vez las que estén fuera.
+- **Pillo Canta, zoom como en la playlist**: barra de desplazamiento abajo y botones - / + (acercar o alejar a lo ancho) y ↕- / ↕+ (más o menos notas a lo alto); también Ctrl + rueda.
+- **Pillo Canta, goma**: herramienta nueva junto al lápiz para borrar notas (clic o arrastrar sobre ellas); también con clic derecho o la tecla Supr.
+- Entrenamiento en la nube más robusto: sigue en la nube aunque el PC se suspenda o pierda la conexión un momento; y arreglado el arranque (protobuf / torch).
+
 ## v66
 - **Nuevo: Pillo Canta** (botón arriba, junto a Generar canción): un cantante virtual. Dibujas la melodía en el piano roll, escribes la letra (sílabas con guion: guí-a, no-che; **+** alarga la vocal anterior) y pulsas **Repartir**, o pides la letra a Jhivi con **Escribir con Jhivi**. **Generar voz** crea una voz guía que canta tus notas exactas (con transiciones y vibrato) y la pasa por la voz que elijas del módulo de Voces (mejor una entrenada). El resultado llega como canal nuevo, empezando en el compás 1.
 - Estilos vocales mezclables (Suave, Urbano, Potente, Susurro: tono, timbre y dicción) y ajustes por nota (vibrato, velocidad, respiración, tensión, transición) más género.

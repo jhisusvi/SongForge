@@ -132,14 +132,15 @@ juce::String SongClient::ensureServer (State& st, const std::function<void (cons
 
 void SongClient::separate (const juce::File& wav,
                            std::function<void (juce::String)> onStatus,
-                           std::function<void (std::map<juce::String, juce::File>, juce::String)> onDone)
+                           std::function<void (std::map<juce::String, juce::File>, juce::String)> onDone,
+                           const juce::String& model)
 {
     bool expected = false;
     if (! state->busy.compare_exchange_strong (expected, true))
         return;
 
     auto st = state;
-    juce::Thread::launch ([st, wav, onStatus, onDone]
+    juce::Thread::launch ([st, wav, onStatus, onDone, model]
     {
         auto say = [onStatus] (const juce::String& m)
         {
@@ -158,10 +159,12 @@ void SongClient::separate (const juce::File& wav,
             return;
         }
 
-        say ("Separando las pistas... puede tardar uno o dos minutos.");
+        say (model == "voz_limpia"
+                 ? juce::String::fromUTF8 ("Sacando la voz limpia (3 pasadas: voz, sin coros, sin reverb)... un par de minutos.")
+                 : juce::String ("Separando las pistas... puede tardar uno o dos minutos."));
         auto* obj = new juce::DynamicObject();
         obj->setProperty ("path", wav.getFullPathName());
-        obj->setProperty ("model", juce::String ("htdemucs"));
+        obj->setProperty ("model", model);
         juce::var reply;
         if (callServer (*st, say, "/separate", juce::JSON::toString (juce::var (obj)), 20 * 60 * 1000, reply))
         {

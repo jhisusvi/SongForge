@@ -246,11 +246,12 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
     std::function<void()> onAutoMix;
+    std::function<void (juce::Component*)> onTemplates;     // guardar / abrir plantilla de mezcla
 
 private:
     Engine& engine;
     juce::Slider fader;
-    juce::TextButton onBtn { "Master ON" }, autoBtn { "Auto mezcla" };
+    juce::TextButton onBtn { "Master ON" }, autoBtn { "Auto mezcla" }, tplBtn { "Plantillas" };
     juce::Label title, target;
     float dispL = 0.0f, dispR = 0.0f;
     juce::Rectangle<int> meterArea;
@@ -270,6 +271,7 @@ public:
     std::function<void (int track, int slot)> onOpenInsert, onRemoveInsert;
     std::function<void (int track)> onOpenInstrument, onOpenRoll;
     std::function<void()> onAutoMix;
+    std::function<void (juce::Component*)> onTemplates;
 
 private:
     void timerCallback() override;
@@ -660,6 +662,8 @@ private:
     void saveVoiceChain (int track);     // guarda los efectos del canal en un archivo .cadena
     void openVoiceChain (int track);     // carga un archivo .cadena en el canal
     juce::File currentProject;
+    juce::String projectTitle;
+    juce::Rectangle<int> projectTitleArea;      // nombre del proyecto (arriba a la derecha)
     void openProject();
     void showAudioSettings();
     void sendChat (const juce::String& text);
@@ -678,7 +682,7 @@ private:
     bool startGeneration (const SongRequest& req, bool fromChat);
     void addSongToProject (const juce::File& file, const juce::String& trackName, bool doSep, bool doVoice, const juce::String& profile, bool fromChat, const juce::String& voiceId = {});
     void writeSongWithJhivi (const juce::String& idea, bool instrumental, std::function<void (juce::String, juce::String, juce::String, juce::String)> cb);
-    bool startSeparation (int track, bool fromChat, std::function<void (int)> onVocals = {});
+    bool startSeparation (int track, bool fromChat, std::function<void (int)> onVocals = {}, bool cleanVoice = false);
     bool startAudioToMidi (int track, bool fromChat, int cloneMode = -1);
     bool startHarmonies (int track, std::vector<int> semis);
     bool startVoiceConversion (int track, bool fromChat);
@@ -694,10 +698,15 @@ private:
     bool ownerSet = false;
     VoiceStudio* voiceStudio = nullptr;
     void openSongPanel();
+    void showMixTemplateMenu (juce::Component* target);         // plantillas del mixer
+    void saveMixTemplate();
+    void openMixTemplate (const juce::File& f);
     void openCanta();                                                   // Pillo Canta (cantante virtual)
     void cantaGenerate (const juce::String& json, const canta::Settings& st);
     int addWavChannel (const juce::String& name, const juce::File& wav);
     juce::Array<float> projectPeaks (double perBeat);
+    void detectProjectKey();                                            // tonalidad del audio del proyecto (para Pillo Canta)
+    void pushCantaGuide();
     std::unique_ptr<canta::CantaWindow> cantaWin;
     void addInstrumentTrack();
     void openRoll (int track);

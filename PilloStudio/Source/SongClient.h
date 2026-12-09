@@ -39,9 +39,11 @@ public:
                    std::function<void (juce::Array<juce::File>, juce::String)> onDone);   // onDone: versiones generadas, error ("" = bien)
 
     // Separa un audio en voz/bateria/bajo/otros (Demucs). onDone: archivos (vocals, drums, bass, other) y error
+    // model "voz_limpia": voz principal limpia (Roformer: sin instrumental, coros ni reverb) -> vocals, backing, other
     void separate (const juce::File& wav,
                    std::function<void (juce::String)> onStatus,
-                   std::function<void (std::map<juce::String, juce::File>, juce::String)> onDone);
+                   std::function<void (std::map<juce::String, juce::File>, juce::String)> onDone,
+                   const juce::String& model = "htdemucs");
 
     // Cambio de voz (Seed-VC). 'reference' = muestra de la voz destino.
     struct VoiceOptions

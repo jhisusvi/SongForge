@@ -45,6 +45,8 @@ namespace canta
             setColour (juce::TextEditor::outlineColourId, col::line);
             setColour (juce::TextEditor::focusedOutlineColourId, col::accent);
             setColour (juce::Label::textColourId, col::text);
+            setColour (juce::ScrollBar::thumbColourId, col::accent.withAlpha (0.7f));
+            setColour (juce::ScrollBar::trackColourId, col::panel2);
         }
 
         void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
@@ -90,7 +92,7 @@ namespace canta
     class Btn : public juce::Button
     {
     public:
-        enum Icon { none, play, stop, loop, rec, home, select, pencil, curve, wave };
+        enum Icon { none, play, stop, loop, rec, home, select, pencil, curve, wave, eraser };
         Btn (juce::String t, Icon i = none, bool primary = false) : juce::Button (t), icon (i), prim (primary) {}
         bool active = false;
         void paintButton (juce::Graphics& g, bool over, bool down) override
@@ -135,6 +137,16 @@ namespace canta
                     p.startNewSubPath (c.x - s * 1.2f, c.y + s * 0.6f);
                     p.cubicTo (c.x - s * 0.4f, c.y - s * 1.4f, c.x + s * 0.4f, c.y + s * 1.4f, c.x + s * 1.2f, c.y - s * 0.6f);
                     g.strokePath (p, juce::PathStrokeType (1.8f)); break;
+                case eraser:
+                {
+                    juce::Path e; e.addRoundedRectangle (-s * 1.1f, -s * 0.5f, s * 2.2f, s * 1.0f, 2.0f);
+                    e.applyTransform (juce::AffineTransform::rotation (-0.6f).translated (c.x, c.y));
+                    g.strokePath (e, juce::PathStrokeType (1.8f));
+                    juce::Path tip; tip.addRectangle (-s * 1.1f, -s * 0.5f, s * 0.9f, s * 1.0f);
+                    tip.applyTransform (juce::AffineTransform::rotation (-0.6f).translated (c.x, c.y));
+                    g.fillPath (tip);
+                    break;
+                }
                 case wave:
                     for (int k = -3; k <= 3; ++k) { float hh = s * (0.4f + 0.6f * std::abs (std::sin (k * 1.3f)));
                         g.fillRect (c.x + k * s * 0.38f - 0.8f, c.y - hh, 1.6f, hh * 2.0f); }
@@ -250,23 +262,55 @@ namespace canta
 
     // ---------- Piano roll con letra y curva de tono ----------
 
-    class Roll : public juce::Component
+    class Roll : public juce::Component, public juce::SettableTooltipClient
     {
     public:
         Roll() { setWantsKeyboardFocus (true); }
         std::vector<Note>* notes = nullptr;
-        int selected = -1, tool = 1;               // 0 seleccionar, 1 lapiz, 2 curva
+        int selected = -1, tool = 1;               // 0 seleccionar, 1 lapiz, 3 goma (borrar notas)
         int lowPitch = 57, highPitch = 74;
         double viewStart = 0.0, viewBeats = 16.0, grid = 0.5, playhead = 0.0;
         bool showCurve = true, showWave = true;
         std::function<void (int)> onSelect;
         std::function<void()> onView, onChanged;   // zona visible cambiada / notas cambiadas
+        std::function<void (int)> onAudition;      // tocar una nota de prueba
+        int scaleRoot = -1; bool scaleMinor = false, snap = false;   // tonalidad (-1 = sin tonalidad)
+
+        bool inScale (int p) const
+        {
+            if (scaleRoot < 0) return true;
+            static const int major[] = { 0, 2, 4, 5, 7, 9, 11 }, minor[] = { 0, 2, 3, 5, 7, 8, 10 };
+            const int d = ((p - scaleRoot) % 12 + 12) % 12;
+            for (int k : (scaleMinor ? minor : major)) if (k == d) return true;
+            return false;
+        }
+        int snapPitch (int p) const
+        {
+            if (scaleRoot < 0 || inScale (p)) return p;
+            return inScale (p - 1) ? p - 1 : p + 1;   // la nota de la escala mas cercana
+        }
 
         static constexpr int keyW = 46;
         float rowH() const { return (float) getHeight() / (float) (highPitch - lowPitch + 1); }
         float xOf (double beat) const { return keyW + (float) ((beat - viewStart) / viewBeats) * (getWidth() - keyW); }
         double beatOf (float x) const { return viewStart + (x - keyW) / (double) (getWidth() - keyW) * viewBeats; }
 
+        void zoomH (double factor)          // <1 acerca, >1 aleja (centrado)
+        {
+            const double mid = viewStart + viewBeats * 0.5;
+            viewBeats = juce::jlimit (2.0, 96.0, viewBeats * factor);
+            viewStart = juce::jmax (0.0, mid - viewBeats * 0.5);
+            if (onView) onView();
+            repaint();
+        }
+        void zoomV (int rowsDelta)          // filas visibles (+ aleja, - acerca)
+        {
+            const int mid = (lowPitch + highPitch) / 2;
+            const int span = juce::jlimit (8, 60, highPitch - lowPitch + rowsDelta);
+            lowPitch = juce::jlimit (12, 120 - span, mid - span / 2); highPitch = lowPitch + span;
+            if (onView) onView();
+            repaint();
+        }
         // Rueda: hacia los lados. Mayus + rueda: arriba/abajo. Ctrl + rueda: zoom
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
         {
@@ -298,6 +342,9 @@ namespace canta
                 const bool black = juce::MidiMessage::isMidiNoteBlack (p);
                 const float y = (highPitch - p) * rh;
                 g.setColour (black ? col::bg.darker (0.25f) : col::bg);
+                if (scaleRoot >= 0)
+                    g.setColour (! inScale (p) ? juce::Colour (0xff0c0a0f)
+                                               : (((p - scaleRoot) % 12 + 12) % 12 == 0 ? juce::Colour (0xff3a2430) : col::panel2));
                 g.fillRect ((float) keyW, y, (float) getWidth() - keyW, rh);
                 g.setColour (col::line.withAlpha (0.45f)); g.drawHorizontalLine ((int) y, (float) keyW, (float) getWidth());
                 g.setColour (black ? juce::Colour (0xff2a2530) : juce::Colour (0xffd9d3de));
@@ -333,8 +380,10 @@ namespace canta
 
         void mouseDown (const juce::MouseEvent& e) override
         {
-            if (notes == nullptr || e.x < keyW) return;
+            if (e.x < keyW) { if (onAudition) onAudition (pitchOf (e.position.y)); return; }
+            if (notes == nullptr) return;
             grabKeyboardFocus();
+            if (tool == 3 || e.mods.isRightButtonDown()) { erasing = true; eraseAt (e.position); return; }
             dragIdx = hit (e.position); resizing = false;
             if (dragIdx >= 0)
             {
@@ -342,10 +391,13 @@ namespace canta
                 resizing = e.position.x > xOf (n.start + n.len) - 6;
                 dragStart = n.start; dragLen = n.len; dragPitch = n.pitch; downBeat = beatOf (e.position.x); downPitch = pitchOf (e.position.y);
                 select (dragIdx);
+                if (onAudition && ! resizing) onAudition (n.pitch);
             }
             else if (tool == 1)
             {
-                Note n; n.start = std::floor (beatOf (e.position.x) / grid) * grid; n.len = grid; n.pitch = pitchOf (e.position.y);
+                Note n; n.start = std::floor (beatOf (e.position.x) / grid) * grid; n.len = grid;
+                n.pitch = snap ? snapPitch (pitchOf (e.position.y)) : pitchOf (e.position.y);
+                if (onAudition) onAudition (n.pitch);
                 n.lyric = "la"; n.phon = "l a";
                 if (! notes->empty()) { auto& last = notes->back(); n.vibDepth = last.vibDepth; n.vibRate = last.vibRate;
                                          n.breath = last.breath; n.tension = last.tension; n.glide = last.glide; }
@@ -357,11 +409,19 @@ namespace canta
         }
         void mouseDrag (const juce::MouseEvent& e) override
         {
+            if (erasing) { eraseAt (e.position); return; }
             if (dragIdx < 0 || notes == nullptr) return;
             auto& n = (*notes)[(size_t) dragIdx];
             const double db = std::round ((beatOf (e.position.x) - downBeat) / grid) * grid;
             if (resizing) n.len = juce::jmax (grid, dragLen + db);
-            else { n.start = juce::jmax (0.0, dragStart + db); n.pitch = juce::jlimit (lowPitch, highPitch, dragPitch + pitchOf (e.position.y) - downPitch); }
+            else
+            {
+                n.start = juce::jmax (0.0, dragStart + db);
+                int np = juce::jlimit (lowPitch, highPitch, dragPitch + pitchOf (e.position.y) - downPitch);
+                if (snap) np = snapPitch (np);
+                if (np != n.pitch && onAudition) onAudition (np);
+                n.pitch = np;
+            }
             repaint();
         }
         void mouseMove (const juce::MouseEvent& e) override
@@ -371,6 +431,7 @@ namespace canta
             setMouseCursor (edge ? juce::MouseCursor::LeftRightResizeCursor
                                  : h >= 0 ? juce::MouseCursor::DraggingHandCursor
                                           : tool == 1 ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor);
+            if (tool == 3) setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
         }
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
@@ -387,7 +448,12 @@ namespace canta
             };
             ed->onReturnKey = finish; ed->onFocusLost = finish; ed->onEscapeKey = finish;
         }
-        void mouseUp (const juce::MouseEvent&) override { if (dragIdx >= 0 && onChanged) onChanged(); dragIdx = -1; }
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            if (erasing) { erasing = false; if (erased && onChanged) onChanged(); erased = false; return; }
+            if (dragIdx >= 0 && onChanged) onChanged();
+            dragIdx = -1;
+        }
         bool keyPressed (const juce::KeyPress& k) override
         {
             if ((k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) && selected >= 0 && notes != nullptr)
@@ -419,7 +485,15 @@ namespace canta
         }
 
     private:
-        int dragIdx = -1, dragPitch = 0, downPitch = 0; bool resizing = false;
+        int dragIdx = -1, dragPitch = 0, downPitch = 0; bool resizing = false, erasing = false, erased = false;
+        void eraseAt (juce::Point<float> p)
+        {
+            const int h = hit (p);
+            if (h < 0 || notes == nullptr) return;
+            notes->erase (notes->begin() + h);
+            erased = true;
+            select (-1);
+        }
         double dragStart = 0, dragLen = 0, downBeat = 0;
 
         void select (int i) { selected = i; if (onSelect) onSelect (i); repaint(); }
@@ -692,7 +766,7 @@ namespace canta
     };
 
     // ======================================================================
-    class CantaPanel : public juce::Component, private juce::Timer
+    class CantaPanel : public juce::Component, private juce::Timer, private juce::ScrollBar::Listener
     {
     public:
         // Lo conecta la ventana principal
@@ -701,6 +775,25 @@ namespace canta
         std::function<void()> onPlay, onStop, onHome;
         std::function<double()> getSeconds;          // posicion del transporte
         std::function<double()> getBpm;
+        std::function<void (int)> onAudition;        // tocar una nota (teclado / al dibujar)
+        std::function<void (const std::vector<Note>&)> onNotesChanged;   // para la melodia guia del motor
+        std::function<void()> onDetectKey;           // pide detectar la tonalidad del proyecto
+        bool guideWanted() const { return bGuide.active; }
+
+        // Tonalidad detectada del instrumental (root 0..11, -1 = no se pudo)
+        void setDetectedKey (int root, bool minor)
+        {
+            detRoot = root; detMinor = minor;
+            const bool autoSel = keyBox.getSelectedId() == 1;
+            keyBox.changeItemText (1, root < 0 ? es ("Auto: sin detectar") : "Auto: " + keyName (root, minor));
+            if (autoSel) { keyBox.setSelectedId (1, juce::dontSendNotification); applyKey(); }
+            repaint();
+        }
+        static juce::String keyName (int root, bool minor)
+        {
+            static const char* n[] = { "Do", "Do#", "Re", "Mib", "Mi", "Fa", "Fa#", "Sol", "Lab", "La", "Sib", "Si" };
+            return juce::String (n[(root % 12 + 12) % 12]) + (minor ? " menor" : " mayor");
+        }
 
         CantaPanel()
         {
@@ -708,7 +801,16 @@ namespace canta
             roll.notes = &notes; lanes.notes = &notes;
             roll.onSelect = [this] (int i) { showNote (i); };
             roll.onView = [this] { syncLanes(); };
-            roll.onChanged = [this] { syncLanes(); save(); };
+            hBar.setAutoHide (false);
+            hBar.addListener (this);
+            addAndMakeVisible (hBar);
+            for (auto* b : { &zHin, &zHout, &zVin, &zVout }) addAndMakeVisible (b);
+            zHin.setTooltip ("Acercar (horizontal)"); zHout.setTooltip ("Alejar (horizontal)");
+            zVin.setTooltip ("Notas mas altas (acercar vertical)"); zVout.setTooltip ("Ver mas notas (alejar vertical)");
+            zHin.onClick = [this] { roll.zoomH (0.8); };  zHout.onClick = [this] { roll.zoomH (1.25); };
+            zVin.onClick = [this] { roll.zoomV (-4); };   zVout.onClick = [this] { roll.zoomV (4); };
+            roll.onChanged = [this] { syncLanes(); save(); notesChanged(); };
+            roll.onAudition = [this] (int p) { if (onAudition) onAudition (p); };
             lanes.onJump = [this] (double b) { roll.viewStart = juce::jmax (0.0, b); roll.repaint(); syncLanes(); };
             side.onNoteKnob = [this]
             {
@@ -716,6 +818,24 @@ namespace canta
                 else for (auto& n : notes) side.writeNote (n);
                 roll.repaint();
             };
+            keyBox.addItem (es ("Auto: detectando..."), 1);
+            keyBox.addItem (es ("Sin tonalidad"), 2);
+            for (int m = 0; m < 2; ++m)
+                for (int r = 0; r < 12; ++r) keyBox.addItem (keyName (r, m == 1), 10 + m * 12 + r);
+            keyBox.setSelectedId (1, juce::dontSendNotification);
+            keyBox.setTooltip (es ("Tonalidad del instrumental (Auto = la detecta Pillo). Las filas fuera de la escala salen m\xc3\xa1s oscuras"));
+            keyBox.onChange = [this] { applyKey(); };
+            bSnap.setTooltip (es ("Afinar: las notas nuevas o movidas caen siempre en la escala"));
+            bSnap.active = true;
+            bSnap.onClick = [this] { bSnap.active = ! bSnap.active; roll.snap = bSnap.active; repaint(); };
+            bFit.setTooltip (es ("Ajusta a la escala las notas que est\xc3\xa1n fuera (solo las mueve un semitono)"));
+            bFit.onClick = [this] { fitToScale(); };
+            bGuide.active = true;
+            bGuide.setTooltip (es ("O\xc3\xadr la melod\xc3\xad" "a guia al reproducir (y al tocar el teclado)"));
+            bGuide.onClick = [this] { bGuide.active = ! bGuide.active; repaint(); };
+            roll.setTooltip (es ("Rueda: mover \xc2\xb7 May\xc3\xbas+rueda: tono \xc2\xb7 Ctrl+rueda: zoom \xc2\xb7 Doble clic: s\xc3\xadlaba \xc2\xb7 Supr: borrar \xc2\xb7 Clic en el teclado: o\xc3\xadr la nota"));
+            for (auto* c : std::initializer_list<juce::Component*> { &keyBox, &bSnap, &bFit, &bGuide })
+                addAndMakeVisible (c);
             for (auto* c : std::initializer_list<juce::Component*> { &bPlay, &bStop, &bHome, &fSig, &fTempo, &fTime,
                                                                      &bLyrics, &bGenerate, &lanes, &roll, &side, &tSel, &tPen, &tCurve, &tWave,
                                                                      &grid, &lyrics, &bSpread, &bClear })
@@ -724,8 +844,10 @@ namespace canta
             grid.addItem ("Rejilla 1/4", 1); grid.addItem ("Rejilla 1/8", 2); grid.addItem ("Rejilla 1/16", 3);
             grid.setSelectedId (2, juce::dontSendNotification);
             grid.onChange = [this] { roll.grid = grid.getSelectedId() == 1 ? 1.0 : grid.getSelectedId() == 2 ? 0.5 : 0.25; roll.repaint(); };
-            auto setTool = [this] (int t) { roll.tool = t; tSel.active = t == 0; tPen.active = t == 1; repaint(); };
-            tSel.onClick = [setTool] { setTool (0); }; tPen.onClick = [setTool] { setTool (1); };
+            auto setTool = [this] (int t) { roll.tool = t; tSel.active = t == 0; tPen.active = t == 1; tErase.active = t == 3; repaint(); };
+            tSel.onClick = [setTool] { setTool (0); }; tPen.onClick = [setTool] { setTool (1); }; tErase.onClick = [setTool] { setTool (3); };
+            tErase.setTooltip (es ("Goma: clic (o arrastra) sobre las notas para borrarlas. Tambi\xc3\xa9n con clic derecho"));
+            addAndMakeVisible (tErase);
             tCurve.onClick = [this] { tCurve.active = ! tCurve.active; roll.showCurve = tCurve.active; repaint(); };
             tSel.setTooltip ("Seleccionar y mover"); tPen.setTooltip (es ("L\xc3\xa1piz: dibuja notas")); tCurve.setTooltip ("Ver curva de tono");
             tWave.setTooltip ("Ver onda"); bHome.setTooltip ("Al principio");
@@ -736,7 +858,7 @@ namespace canta
             bSpread.onClick = [this] { spreadLyrics(); };
             bClear.onClick  = [this]
             {
-                notes.clear(); roll.selected = -1; showNote (-1); syncLanes(); save(); repaint();
+                notes.clear(); roll.selected = -1; showNote (-1); syncLanes(); save(); notesChanged(); repaint();
             };
             bGenerate.onClick = [this] { generate(); };
             bLyrics.onClick = [this] { askLyrics(); };
@@ -745,12 +867,18 @@ namespace canta
             bHome.onClick = [this] { if (onHome) onHome(); };
             load();
             if (notes.empty()) demo();
+            roll.snap = true;
             showNote (-1);
             syncLanes();
             setSize (1180, 780);
             startTimerHz (25);
         }
-        ~CantaPanel() override { stopTimer(); save(); setLookAndFeel (nullptr); }
+        ~CantaPanel() override { stopTimer(); hBar.removeListener (this); save(); setLookAndFeel (nullptr); }
+        void scrollBarMoved (juce::ScrollBar*, double start) override
+        {
+            if (std::abs (start - roll.viewStart) < 1e-6) return;
+            roll.viewStart = juce::jmax (0.0, start); roll.repaint(); syncLanes();
+        }
 
         void setVoices (const juce::StringArray& names, const juce::StringArray& ids, const juce::String& active) { side.setVoices (names, ids, active); }
         void setVoiceName() { lanes.voiceName = side.voice.getText(); lanes.repaint(); }
@@ -783,9 +911,8 @@ namespace canta
             g.setColour (col::panel); g.fillRect (tools.withLeft (0).withRight (side.getX()));
             g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)).withExtraKerningFactor (0.08f));
             g.drawText ("NOTAS Y LETRA", 12, tools.getY(), 140, tools.getHeight(), juce::Justification::centredLeft);
-            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
-            g.drawText (es ("Rueda: mover \xc2\xb7 May\xc3\xbas: tono \xc2\xb7 Ctrl: zoom \xc2\xb7 Doble clic: s\xc3\xadlaba"),
-                        grid.getRight() + 12, tools.getY(), side.getX() - grid.getRight() - 20, tools.getHeight(), juce::Justification::centredRight, true);
+            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.drawText ("Tonalidad", keyBox.getX() - 66, tools.getY(), 62, tools.getHeight(), juce::Justification::centredRight);
             g.setColour (col::panel); g.fillRect (bottom.withRight (side.getX()));
             g.setColour (col::line); g.drawHorizontalLine (bottom.getY(), 0.0f, (float) side.getX());
             g.drawHorizontalLine (tools.getY(), 0.0f, (float) side.getX());
@@ -800,6 +927,7 @@ namespace canta
             top.removeFromLeft (200);
             auto t = top.withSizeKeepingCentre (top.getWidth(), 34);
             for (auto* b : { &bHome, &bPlay, &bStop }) { b->setBounds (t.removeFromLeft (36)); t.removeFromLeft (4); }
+            bGuide.setBounds (t.removeFromLeft (96)); t.removeFromLeft (4);
             t.removeFromLeft (14);
             fSig.setBounds (t.removeFromLeft (52)); t.removeFromLeft (6);
             fTempo.setBounds (t.removeFromLeft (70)); t.removeFromLeft (6);
@@ -817,9 +945,19 @@ namespace canta
             lyrics.setBounds (lb);
             tools = r.removeFromTop (40);
             auto tb = tools.reduced (0, 6); tb.removeFromLeft (150);
-            for (auto* b : { &tSel, &tPen, &tCurve }) { b->setBounds (tb.removeFromLeft (34)); tb.removeFromLeft (4); }
+            for (auto* b : { &tSel, &tPen, &tErase, &tCurve }) { b->setBounds (tb.removeFromLeft (34)); tb.removeFromLeft (4); }
             tb.removeFromLeft (12); tWave.setBounds (tb.removeFromLeft (34)); tb.removeFromLeft (12);
             grid.setBounds (tb.removeFromLeft (130));
+
+            tb.removeFromLeft (70);
+            keyBox.setBounds (tb.removeFromLeft (140)); tb.removeFromLeft (6);
+            bSnap.setBounds (tb.removeFromLeft (62)); tb.removeFromLeft (4);
+            bFit.setBounds (tb.removeFromLeft (juce::jmin (140, tb.getWidth())));
+            {
+                auto zb = r.removeFromBottom (20);
+                for (auto* b : { &zVin, &zVout, &zHin, &zHout }) { b->setBounds (zb.removeFromRight (30).reduced (1)); }
+                hBar.setBounds (zb.withTrimmedLeft (Roll::keyW).reduced (0, 3));
+            }
             roll.setBounds (r);
             syncLanes();
         }
@@ -886,10 +1024,34 @@ namespace canta
         Btn bHome { "inicio", Btn::home }, bPlay { "play", Btn::play }, bStop { "stop", Btn::stop };
         Field fSig, fTempo, fTime;
         Btn bLyrics { es ("Escribir con Jhivi") }, bGenerate { "Generar voz", Btn::none, true };
-        Btn tSel { "sel", Btn::select }, tPen { "lapiz", Btn::pencil }, tCurve { "curva", Btn::curve }, tWave { "onda", Btn::wave };
+        Btn tSel { "sel", Btn::select }, tPen { "lapiz", Btn::pencil }, tErase { "goma", Btn::eraser }, tCurve { "curva", Btn::curve }, tWave { "onda", Btn::wave };
         juce::ComboBox grid;
         juce::TextEditor lyrics;
         Btn bSpread { "Repartir" }, bClear { "Borrar notas" };
+        juce::ComboBox keyBox;
+        juce::ScrollBar hBar { false };
+        Btn zHin { "+" }, zHout { "-" }, zVin { es ("\xe2\x86\x95+") }, zVout { es ("\xe2\x86\x95-") };
+        Btn bSnap { "Afinar" }, bFit { "Ajustar escala" }, bGuide { es ("O\xc3\xadr gu\xc3\xad" "a") };
+        int detRoot = -1; bool detMinor = false;
+
+        void applyKey()
+        {
+            const int id = keyBox.getSelectedId();
+            if (id == 1) { roll.scaleRoot = detRoot; roll.scaleMinor = detMinor; if (detRoot < 0 && onDetectKey) onDetectKey(); }
+            else if (id == 2) roll.scaleRoot = -1;
+            else { roll.scaleRoot = (id - 10) % 12; roll.scaleMinor = id >= 22; }
+            roll.repaint();
+        }
+        void fitToScale()
+        {
+            if (roll.scaleRoot < 0) { setStatus (es ("Elige o detecta antes la tonalidad")); return; }
+            int moved = 0;
+            for (auto& n : notes) { const int p = roll.snapPitch (n.pitch); if (p != n.pitch) { n.pitch = p; ++moved; } }
+            setStatus (moved > 0 ? juce::String (moved) + es (" notas ajustadas a ") + keyName (roll.scaleRoot, roll.scaleMinor)
+                                 : es ("Todas las notas ya est\xc3\xa1n en la escala"));
+            save(); notesChanged(); repaint();
+        }
+        void notesChanged() { if (onNotesChanged) onNotesChanged (notes); }
         double bpm = 95.0;
         bool busy = false;
         juce::String status;
@@ -919,6 +1081,8 @@ namespace canta
             lanes.viewBeats = juce::jmax (32.0, std::ceil ((juce::jmax (end, roll.viewStart + roll.viewBeats) + 8.0) / 4.0) * 4.0);
             lanes.winStart = roll.viewStart; lanes.winLen = roll.viewBeats;
             lanes.repaint();
+            hBar.setRangeLimits (0.0, lanes.viewBeats, juce::dontSendNotification);
+            hBar.setCurrentRange (roll.viewStart, roll.viewBeats, juce::dontSendNotification);
         }
 
         void showNote (int i)
@@ -958,7 +1122,7 @@ namespace canta
             if (syl.size() > (int) notes.size())
                 setStatus (juce::String (syl.size() - (int) notes.size()) + es (" s\xc3\xadlabas no caben: a\xc3\xb1" "ade m\xc3\xa1s notas"));
             else setStatus ({});
-            roll.selected = -1; save(); repaint();
+            roll.selected = -1; save(); notesChanged(); repaint();
         }
         void askLyrics()
         {

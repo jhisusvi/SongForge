@@ -2075,13 +2075,15 @@ MasterStrip::MasterStrip (Engine& e) : engine (e)
     onBtn.setTooltip ("Filtro de graves + compresor suave + limitador");
     onBtn.onClick = [this] { engine.masterOn = onBtn.getToggleState(); };
     autoBtn.onClick = [this] { if (onAutoMix) onAutoMix(); };
+    tplBtn.setTooltip (U ("Guardar o abrir una plantilla de mezcla (vol\xc3\xbamenes, panoramas, efectos y master)"));
+    tplBtn.onClick = [this] { if (onTemplates) onTemplates (&tplBtn); };
 
     styleFader (fader, -60.0, 6.0);
     fader.setSkewFactorFromMidPoint (-18.0);
     fader.onValueChange = [this] { engine.masterFaderDb = (float) fader.getValue(); };
 
     for (juce::Component* c : { (juce::Component*) &title, (juce::Component*) &target, (juce::Component*) &onBtn,
-                                (juce::Component*) &autoBtn, (juce::Component*) &fader })
+                                (juce::Component*) &autoBtn, (juce::Component*) &tplBtn, (juce::Component*) &fader })
         addAndMakeVisible (c);
     refresh();
 }
@@ -2106,6 +2108,7 @@ void MasterStrip::resized()
     auto top = r.removeFromTop (MixerStrip::rowH * MixerStrip::maxRows);
     onBtn.setBounds (top.removeFromTop (28).reduced (0, 2));
     autoBtn.setBounds (top.removeFromTop (28).reduced (0, 2));
+    tplBtn.setBounds (top.removeFromTop (28).reduced (0, 2));
     target.setBounds (top.removeFromTop (22));
     r.removeFromTop (84 + 28);                       // alinea el fader con los de los canales
     r.removeFromBottom (4);
@@ -2134,6 +2137,7 @@ MixerPanel::MixerPanel (Engine& e) : engine (e), master (e)
     addAndMakeVisible (viewport);
     addAndMakeVisible (master);
     master.onAutoMix = [this] { if (onAutoMix) onAutoMix(); };
+    master.onTemplates = [this] (juce::Component* c) { if (onTemplates) onTemplates (c); };
     rebuild();
     startTimerHz (30);
 }
@@ -2815,6 +2819,7 @@ void MainComponent::filesDropped (const juce::StringArray& files, int, int)
             pluginWindows.clear();
             rollWin.reset();
             const bool ok = engine.loadProject (f);
+            if (ok) currentProject = f;
             selTrack = -1;
             syncAll();
             setStatus (ok ? "Proyecto abierto: " + f.getFileName() : U ("No pude abrir ese proyecto."));
@@ -3713,6 +3718,7 @@ void MainComponent::openMixer()
         p->onOpenInstrument = [this] (int t) { openInstrumentWindow (t); };
         p->onOpenRoll       = [this] (int t) { openRoll (t); };
         p->onAutoMix        = [this] { startAutoMix (true, true, -14.0, false); };
+        p->onTemplates      = [this] (juce::Component* c) { showMixTemplateMenu (c); };
     }
     mixerWin->setVisible (true);
     mixerWin->toFront (true);
@@ -3927,6 +3933,9 @@ void MainComponent::openCanta()
         p->getSeconds = [sp] { return sp != nullptr ? sp->engine.getPositionSeconds() : 0.0; };
         p->getBpm = [sp] { return sp != nullptr ? sp->engine.bpm.load() : 95.0; };
         p->onGenerate = [sp] (const juce::String& json, const canta::Settings& st) { if (sp != nullptr) sp->cantaGenerate (json, st); };
+        p->onAudition = [sp] (int pitch) { if (sp != nullptr) sp->engine.auditionNote (pitch); };
+        p->onNotesChanged = [sp] (const std::vector<canta::Note>&) { if (sp != nullptr) sp->pushCantaGuide(); };
+        p->onDetectKey = [sp] { if (sp != nullptr) sp->detectProjectKey(); };
         p->onWriteLyrics = [sp] (const juce::String& theme, int count, std::function<void (juce::String, juce::String)> cb)
         {
             if (sp == nullptr) return;
@@ -3959,8 +3968,97 @@ void MainComponent::openCanta()
         cantaWin->panel->setVoices (names, ids, lib.activeId);
     }
     cantaWin->panel->setInstrumental (projectPeaks (8.0), 8.0);
+    pushCantaGuide();
+    detectProjectKey();
     cantaWin->setVisible (true);
     cantaWin->toFront (true);
+}
+
+void MainComponent::pushCantaGuide()
+{
+    if (cantaWin == nullptr) return;
+    std::vector<Engine::GuideNote> g;
+    for (auto& n : cantaWin->panel->notes) g.push_back ({ n.start, n.len, n.pitch });
+    engine.setGuideNotes (std::move (g));
+}
+
+// Tonalidad del audio del proyecto: croma por FFT + perfiles de Krumhansl (mayor / menor)
+void MainComponent::detectProjectKey()
+{
+    const double sr = engine.getSampleRate();
+    if (sr <= 0.0 || cantaWin == nullptr) return;
+    const int dec = juce::jmax (1, (int) std::round (sr / 11025.0));
+    const double dsr = sr / dec;
+    std::vector<float> mono;
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+    {
+        auto& t = engine.tracks[(size_t) i];
+        if (t.isInstrument.load() || t.mute.load()) continue;
+        const juce::ScopedLock sl (t.lock);
+        const int len = juce::jmin (t.length.load(), t.clip.getNumSamples(), (int) (sr * 240.0));
+        if (len <= 0 || t.clip.getNumChannels() == 0) continue;
+        const int n = len / dec;
+        if ((int) mono.size() < n) mono.resize ((size_t) n, 0.0f);
+        const float* a = t.clip.getReadPointer (0);
+        const float* b = t.clip.getNumChannels() > 1 ? t.clip.getReadPointer (1) : a;
+        for (int k = 0; k < n; ++k)
+        {
+            float acc = 0.0f;
+            for (int j = 0; j < dec; ++j) acc += a[k * dec + j] + b[k * dec + j];
+            mono[(size_t) k] += acc / (2.0f * dec);
+        }
+    }
+    juce::Component::SafePointer<MainComponent> sp (this);
+    if (mono.size() < 8192) { cantaWin->panel->setDetectedKey (-1, false); return; }
+    juce::Thread::launch ([sp, mono = std::move (mono), dsr]
+    {
+        constexpr int order = 13, N = 1 << order;
+        juce::dsp::FFT fft (order);
+        juce::dsp::WindowingFunction<float> win (N, juce::dsp::WindowingFunction<float>::hann);
+        std::vector<float> buf ((size_t) N * 2);
+        double chroma[12] = {};
+        for (size_t start = 0; start + N <= mono.size(); start += N / 2)
+        {
+            std::fill (buf.begin(), buf.end(), 0.0f);
+            std::copy (mono.begin() + (long) start, mono.begin() + (long) start + N, buf.begin());
+            win.multiplyWithWindowingTable (buf.data(), N);
+            fft.performFrequencyOnlyForwardTransform (buf.data());
+            for (int k = 1; k < N / 2; ++k)
+            {
+                const double hz = k * dsr / N;
+                if (hz < 60.0 || hz > 2500.0) continue;
+                const double midi = 69.0 + 12.0 * std::log2 (hz / 440.0);
+                const int pc = ((int) std::lround (midi) % 12 + 12) % 12;
+                chroma[pc] += std::log1p (buf[(size_t) k]);
+            }
+        }
+        static const double maj[] = { 6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88 };
+        static const double mnr[] = { 6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17 };
+        auto corr = [&] (const double* prof, int root)
+        {
+            double mx = 0, my = 0;
+            for (int i = 0; i < 12; ++i) { mx += chroma[i]; my += prof[i]; }
+            mx /= 12; my /= 12;
+            double num = 0, dx = 0, dy = 0;
+            for (int i = 0; i < 12; ++i)
+            {
+                const double x = chroma[(i + root) % 12] - mx, y = prof[i] - my;
+                num += x * y; dx += x * x; dy += y * y;
+            }
+            return num / std::sqrt (dx * dy + 1e-12);
+        };
+        int best = -1; bool bestMinor = false; double bestR = -2.0;
+        for (int r = 0; r < 12; ++r)
+        {
+            const double a = corr (maj, r), b = corr (mnr, r);
+            if (a > bestR) { bestR = a; best = r; bestMinor = false; }
+            if (b > bestR) { bestR = b; best = r; bestMinor = true; }
+        }
+        juce::MessageManager::callAsync ([sp, best, bestMinor]
+        {
+            if (sp != nullptr && sp->cantaWin != nullptr) sp->cantaWin->panel->setDetectedKey (best, bestMinor);
+        });
+    });
 }
 
 void MainComponent::cantaGenerate (const juce::String& json, const canta::Settings& st)
@@ -4224,7 +4322,7 @@ bool MainComponent::startAudioToMidi (int track, bool fromChat, int cloneMode)
     return true;
 }
 
-bool MainComponent::startSeparation (int track, bool fromChat, std::function<void (int)> onVocals)
+bool MainComponent::startSeparation (int track, bool fromChat, std::function<void (int)> onVocals, bool cleanVoice)
 {
     if (track < 0 || track >= engine.getNumTracks()) return false;
     auto& src = engine.tracks[(size_t) track];
@@ -4246,7 +4344,7 @@ bool MainComponent::startSeparation (int track, bool fromChat, std::function<voi
 
     songClient.separate (wav,
         [sp] (juce::String msg) { if (sp != nullptr) sp->setStatus (msg); },
-        [sp, fromChat, baseName, wav, onVocals] (std::map<juce::String, juce::File> files, juce::String err)
+        [sp, fromChat, baseName, wav, onVocals, cleanVoice] (std::map<juce::String, juce::File> files, juce::String err)
         {
             if (sp == nullptr) return;
             wav.deleteFile();
@@ -4262,12 +4360,16 @@ bool MainComponent::startSeparation (int track, bool fromChat, std::function<voi
                 return;
             }
             struct Item { const char* key; const char* label; };
-            static const Item items[] = { { "vocals", "voz" }, { "drums", "bater\xc3\xad" "a" }, { "bass", "bajo" }, { "other", "otros" } };
+            static const Item normal[] = { { "vocals", "voz" }, { "drums", "bater\xc3\xad" "a" }, { "bass", "bajo" }, { "other", "otros" } };
+            static const Item clean[]  = { { "vocals", "voz limpia" }, { "backing", "coros" }, { "other", "instrumental" }, { "other", nullptr } };
+            const Item* items = cleanVoice ? clean : normal;
             auto& eng = sp->engine;
             const auto shortName = baseName.substring (0, 14);
             int added = 0, vocalsTrack = -1;
-            for (auto& it : items)
+            for (int k = 0; k < 4; ++k)
             {
+                const auto& it = items[k];
+                if (it.label == nullptr) continue;
                 auto f = files.find (it.key);
                 if (f == files.end()) continue;
                 if (! eng.addTrack()) break;
@@ -4280,11 +4382,16 @@ bool MainComponent::startSeparation (int track, bool fromChat, std::function<voi
             }
             sp->syncStripCount();
             sp->syncAll();
+            if (cleanVoice && files.count ("vocals") > 0)
+                say (added > 0 ? juce::String::fromUTF8 ("Voz limpia lista en el canal \"") + shortName + juce::String::fromUTF8 (" - voz limpia\" (sin instrumental, coros ni reverb). "
+                                     "Para entrenar, el archivo est\xc3\xa1 en: ") + files["vocals"].getFullPathName()
+                               : juce::String::fromUTF8 ("Se separ\xc3\xb3 la voz pero no quedaron canales libres. Archivo: ") + files["vocals"].getFullPathName());
+            else
             say (added > 0 ? juce::String (added) + juce::String::fromUTF8 (" pistas nuevas creadas a partir de \"") + baseName
                                  + juce::String::fromUTF8 ("\" (voz, bater\xc3\xad" "a, bajo, otros). Silencia el original para o\xc3\xadrlas por separado.")
                            : juce::String::fromUTF8 ("Se separ\xc3\xb3 el audio pero no quedaron canales libres."));
             if (onVocals) onVocals (vocalsTrack);
-        });
+        }, cleanVoice ? juce::String ("voz_limpia") : juce::String ("htdemucs"));
     return true;
 }
 
@@ -4593,6 +4700,7 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
     }
     if (! engine.tracks[(size_t) track].isInstrument.load())
         menu.addItem (9010, U ("Separar en pistas (voz, bater\xc3\xad" "a, bajo, otros)"));
+        menu.addItem (9011, U ("Separar voz limpia (para entrenar: sin instrumental, coros ni reverb)"));
     menu.addItem (1, U ("Buscar plugins VST3..."));
     if (engine.getNumTracks() > 1)
         menu.addItem (9020, U ("Borrar este canal..."));
@@ -4645,6 +4753,12 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
             if (track < strips.size()) strips[track]->syncFromTrack();
             openInstrumentWindow (track);
             setStatus (insts[k].name + U (" cargado: ahora las notas suenan con \xc3\xa9l."));
+            return;
+        }
+        if (r == 9011)
+        {
+            if (! startSeparation (track, false, {}, true))
+                setStatus (U ("No puedo separar: el canal no tiene audio o hay otra tarea de IA en curso."));
             return;
         }
         if (r == 9010)
@@ -5026,6 +5140,7 @@ void MainComponent::applyTemplate (const juce::String& name, double bpm, const s
     pluginWindows.clear();
     mixerWin.reset();
     engine.newProject (chans, bpm);
+    currentProject = juce::File();
     jhivi.clearUndo();
     selTrack = -1; lastEdited = -1;
     syncStripCount();
@@ -5605,6 +5720,167 @@ void MainComponent::openVoiceChain (int track)
     });
 }
 
+// ---------------- Plantillas de mezcla (.mezcla): canales + master ----------------
+namespace
+{
+    juce::File mixTemplatesDir()
+    {
+        auto d = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("plantillas_mezcla");
+        d.createDirectory();
+        return d;
+    }
+}
+
+void MainComponent::showMixTemplateMenu (juce::Component* target)
+{
+    juce::PopupMenu m;
+    m.addItem (1, U ("Guardar plantilla de mezcla..."));
+    m.addItem (2, U ("Abrir plantilla de mezcla..."));
+    const auto files = mixTemplatesDir().findChildFiles (juce::File::findFiles, false, "*.mezcla");
+    juce::Array<juce::File> list (files);
+    std::sort (list.begin(), list.end(), [] (const juce::File& a, const juce::File& b) { return a.getLastModificationTime() > b.getLastModificationTime(); });
+    if (! list.isEmpty())
+    {
+        m.addSeparator();
+        m.addSectionHeader ("Tus plantillas");
+        for (int i = 0; i < juce::jmin (20, list.size()); ++i)
+            m.addItem (100 + i, list[i].getFileNameWithoutExtension());
+    }
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [this, list] (int r)
+    {
+        if (r == 1) saveMixTemplate();
+        else if (r == 2)
+        {
+            chooser = std::make_unique<juce::FileChooser> (U ("Abrir plantilla de mezcla"), mixTemplatesDir(), "*.mezcla");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc) { if (fc.getResult().existsAsFile()) openMixTemplate (fc.getResult()); });
+        }
+        else if (r >= 100 && r - 100 < list.size()) openMixTemplate (list[r - 100]);
+    });
+}
+
+void MainComponent::saveMixTemplate()
+{
+    auto* w = new juce::AlertWindow (U ("Guardar plantilla de mezcla"),
+                                     U ("Nombre de la plantilla (guarda vol\xc3\xbamenes, panoramas, reverb, efectos de cada canal y el master):"),
+                                     juce::MessageBoxIconType::NoIcon, this);
+    w->addTextEditor ("nombre", currentProject.getFullPathName().isNotEmpty() ? currentProject.getFileNameWithoutExtension() : juce::String ("Mi mezcla"));
+    w->addButton ("Guardar", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> sp (this);
+    w->enterModalState (true, juce::ModalCallbackFunction::create ([sp, w] (int r)
+    {
+        if (sp == nullptr || r != 1) return;
+        auto name = juce::File::createLegalFileName (w->getTextEditorContents ("nombre").trim());
+        if (name.isEmpty()) name = "Mi mezcla";
+        auto& eng = sp->engine;
+        auto* root = new juce::DynamicObject();
+        root->setProperty ("pilloMezcla", 1);
+        root->setProperty ("name", name);
+        juce::Array<juce::var> tracks;
+        for (int i = 0; i < eng.getNumTracks(); ++i)
+        {
+            auto& t = eng.tracks[(size_t) i];
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("name", t.name);
+            o->setProperty ("gainDb", t.gainDb.load()); o->setProperty ("pan", t.pan.load()); o->setProperty ("reverb", t.reverb.load());
+            o->setProperty ("mute", t.mute.load()); o->setProperty ("hpf", t.hpfOn.load()); o->setProperty ("comp", t.comp.load());
+            o->setProperty ("outTo", t.outTo.load()); o->setProperty ("colour", (juce::int64) t.colour.load());
+            juce::Array<juce::var> fx;
+            for (int s = 0; s < Track::maxInserts; ++s)
+                if (auto* p = eng.getInsert (i, s))
+                {
+                    auto* fo = new juce::DynamicObject();
+                    if (auto xml = p->getPluginDescription().createXml()) fo->setProperty ("desc", xml->toString());
+                    juce::MemoryBlock mb; p->getStateInformation (mb);
+                    fo->setProperty ("state", mb.toBase64Encoding());
+                    fo->setProperty ("slot", s);
+                    fo->setProperty ("bypass", t.insertBypass[s].load());
+                    fx.add (juce::var (fo));
+                }
+            o->setProperty ("inserts", fx);
+            tracks.add (juce::var (o));
+        }
+        root->setProperty ("tracks", tracks);
+        auto* m = new juce::DynamicObject();
+        m->setProperty ("on", eng.masterOn.load()); m->setProperty ("makeup", eng.masterMakeupDb.load());
+        m->setProperty ("target", eng.masterTarget.load()); m->setProperty ("fader", eng.masterFaderDb.load());
+        juce::Array<juce::var> eq; for (int b = 0; b < Engine::masterEqBands; ++b) eq.add (eng.masterEq[b].load());
+        m->setProperty ("eq", eq);
+        root->setProperty ("master", juce::var (m));
+        const auto f = mixTemplatesDir().getChildFile (name + ".mezcla");
+        const bool ok = f.replaceWithText (juce::JSON::toString (juce::var (root)));
+        sp->setStatus (ok ? U ("Plantilla de mezcla \"") + name + U ("\" guardada (") + juce::String (eng.getNumTracks()) + U (" canales + master).")
+                          : U ("No pude guardar la plantilla."));
+    }), true);
+}
+
+void MainComponent::openMixTemplate (const juce::File& f)
+{
+    const auto root = juce::JSON::parse (f);
+    auto* tracks = root["tracks"].getArray();
+    if (tracks == nullptr) { setStatus (U ("Ese archivo no es una plantilla de mezcla de Pillo Studio.")); return; }
+    const int n = engine.getNumTracks();
+    // empareja por nombre de canal; los que no coinciden, por posicion
+    std::vector<int> target ((size_t) tracks->size(), -1);
+    std::vector<bool> used ((size_t) n, false);
+    for (int k = 0; k < tracks->size(); ++k)
+    {
+        const auto nm = (*tracks)[k]["name"].toString().trim().toLowerCase();
+        for (int i = 0; i < n; ++i)
+            if (! used[(size_t) i] && engine.tracks[(size_t) i].name.trim().toLowerCase() == nm) { target[(size_t) k] = i; used[(size_t) i] = true; break; }
+    }
+    for (int k = 0; k < tracks->size(); ++k)
+        if (target[(size_t) k] < 0 && k < n && ! used[(size_t) k]) { target[(size_t) k] = k; used[(size_t) k] = true; }
+
+    int applied = 0, fxOk = 0, fxFail = 0;
+    for (int k = 0; k < tracks->size(); ++k)
+    {
+        const int i = target[(size_t) k];
+        if (i < 0) continue;
+        const auto& o = (*tracks)[k];
+        auto& t = engine.tracks[(size_t) i];
+        t.gainDb = (float) (double) o.getProperty ("gainDb", 0.0); t.pan = (float) (double) o.getProperty ("pan", 0.0);
+        t.reverb = (float) (double) o.getProperty ("reverb", 0.0); t.mute = (bool) o.getProperty ("mute", false);
+        t.hpfOn = (bool) o.getProperty ("hpf", false); t.comp = (float) (double) o.getProperty ("comp", 0.0);
+        const int out = (int) o.getProperty ("outTo", -1);
+        if (out >= -1 && out < n) engine.setRoute (i, out);
+        for (int s = 0; s < Track::maxInserts; ++s) { closeWindowsFor (engine.getInsert (i, s)); engine.removeInsert (i, s); }
+        if (auto* fx = o["inserts"].getArray())
+            for (auto& fv : *fx)
+            {
+                juce::PluginDescription d;
+                bool ok = false;
+                if (auto xml = juce::XmlDocument::parse (fv.getProperty ("desc", {}).toString()))
+                    if (d.loadFromXml (*xml))
+                    {
+                        juce::MemoryBlock mb;
+                        mb.fromBase64Encoding (fv.getProperty ("state", {}).toString());
+                        const int slot = juce::jlimit (0, Track::maxInserts - 1, (int) fv.getProperty ("slot", 0));
+                        if (engine.setInsert (i, slot, d, &mb).isEmpty()) { t.insertBypass[slot] = (bool) fv.getProperty ("bypass", false); ok = true; }
+                    }
+                ok ? ++fxOk : ++fxFail;
+            }
+        ++applied;
+    }
+    const auto m = root["master"];
+    if (m.isObject())
+    {
+        engine.masterOn = (bool) m.getProperty ("on", false);
+        engine.masterMakeupDb = (float) (double) m.getProperty ("makeup", 0.0);
+        engine.masterTarget = (float) (double) m.getProperty ("target", -14.0);
+        engine.masterFaderDb = (float) (double) m.getProperty ("fader", 0.0);
+        if (auto* eq = m["eq"].getArray())
+            for (int b = 0; b < juce::jmin (Engine::masterEqBands, eq->size()); ++b) engine.masterEq[b] = (float) (double) (*eq)[b];
+    }
+    syncAll();
+    juce::String msg = U ("Plantilla \"") + f.getFileNameWithoutExtension() + U ("\" aplicada a ") + juce::String (applied) + U (" canales y al master (")
+                     + juce::String (fxOk) + U (" efectos)");
+    if (tracks->size() > n) msg << U (". La plantilla tiene ") << tracks->size() << U (" canales y el proyecto ") << n << U (": los que sobran no se aplicaron");
+    if (fxFail > 0) msg << U (". No encontr\xc3\xa9 ") << fxFail << U (" plugin(s): b\xc3\xbascalos con Buscar plugins VST3");
+    setStatus (msg + ".");
+}
+
 void MainComponent::openProject()
 {
     chooser = std::make_unique<juce::FileChooser> ("Abrir proyecto",
@@ -5640,6 +5916,17 @@ void MainComponent::showAudioSettings()
 
 void MainComponent::timerCallback()
 {
+    // Pillo Canta: la melodia guia solo suena con su ventana abierta
+    engine.guideOn = cantaWin != nullptr && cantaWin->isVisible() && cantaWin->panel->guideWanted();
+    // nombre del proyecto en la barra de titulo de la ventana
+    {
+        const auto title = juce::String ("Pillo Studio  -  ")
+                         + (currentProject.getFullPathName().isNotEmpty() ? currentProject.getFileNameWithoutExtension()
+                                                                          : U ("Proyecto nuevo (sin guardar)"));
+        if (auto* top = getTopLevelComponent(); top != nullptr && top != this && top->getName() != title)
+            top->setName (title);
+        if (title != projectTitle) { projectTitle = title; repaint (projectTitleArea); }
+    }
     if (engine.isDictating())
     {
         engine.readDictation (dictBuf);
@@ -5713,6 +6000,15 @@ void MainComponent::paint (juce::Graphics& g)
 
     if (logo.isValid())
         g.drawImageWithin (logo, 12, 6, 118, 116, juce::RectanglePlacement::centred);
+
+    if (! projectTitleArea.isEmpty())
+    {
+        const bool saved = currentProject.getFullPathName().isNotEmpty();
+        const auto name = saved ? currentProject.getFileNameWithoutExtension() : U ("Nuevo (sin guardar)");
+        g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        g.setColour (saved ? theme::text : juce::Colour (0xffc0392b));
+        g.drawText (U ("Proyecto: ") + name, projectTitleArea, juce::Justification::centredRight, true);
+    }
 
     // Medidor de entrada
     g.setColour (theme::panelDk);
@@ -5801,6 +6097,7 @@ void MainComponent::resized()
     row3.removeFromLeft (8);
     meterArea = row3.removeFromLeft (200).reduced (0, 8);
     row3.removeFromLeft (10);
+    projectTitleArea = row3.removeFromRight (juce::jmin (320, row3.getWidth() / 3)).reduced (6, 0);
     statusLabel.setBounds (row3);
 
     // Pistas (ocupan todo el ancho)
