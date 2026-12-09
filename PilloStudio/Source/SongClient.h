@@ -63,6 +63,10 @@ public:
     void transcribe (const juce::File& wav, const juce::String& prompt,
                      std::function<void (juce::String)> onStatus,
                      std::function<void (juce::String, juce::String)> onDone);
+    // Pillo Canta: notas + letra (json) -> voz guia cantada. onDone: wav y error
+    void sing (const juce::String& json,
+               std::function<void (juce::String)> onStatus,
+               std::function<void (juce::File, juce::String)> onDone);
     // Lista de voces de Windows instaladas: "Nombre|es-ES"
     void ttsVoices (std::function<void (juce::StringArray)> onDone);
 

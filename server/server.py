@@ -477,6 +477,118 @@ def _stt_idle_watch():
                 return
 
 
+# ---------------- Pillo Canta: voz guia cantada a partir de notas + silabas ----------------
+class SingRequest(BaseModel):
+    notes: list            # [{start, len, pitch, lyric, vib, vibRate, breath, tension, glide}] (start/len en tiempos)
+    bpm: float = 95.0
+    style: dict = {}
+    language: str = "es"
+
+
+_VOWELS = set("aeiouáéíóúüAEIOUÁÉÍÓÚÜ")
+
+
+def _speakable(syl: str) -> str:
+    """Texto que la voz de Windows pronuncia bien suelto (sin deletrear)."""
+    t = re.sub(r"[^\wáéíóúüñÁÉÍÓÚÜÑ']", "", syl).lower()
+    if t == "y":
+        return "i"
+    return t
+
+
+def _ensure_pyworld(py: str):
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    chk = subprocess.run([py, "-c", "import pyworld, soundfile, librosa"], capture_output=True, text=True,
+                         creationflags=flags, env=_hf_env())
+    if chk.returncode == 0:
+        return
+    for cmd in ([py, "-m", "pip", "install", "pyworld", "soundfile", "librosa"],
+                ["uv", "pip", "install", "--python", py, "pyworld", "soundfile", "librosa"]):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, creationflags=flags, timeout=900, env=_hf_env())
+            if r.returncode == 0:
+                return
+        except Exception:  # noqa: BLE001
+            pass
+    raise HTTPException(status_code=500, detail="No pude instalar pyworld en el entorno de voz (Instalar_Voz.bat)")
+
+
+@app.post("/sing")
+def sing(req: SingRequest):
+    cfg = read_config()
+    py = cfg.get("seedvc_python", "")
+    if not py or not Path(py).exists():
+        raise HTTPException(status_code=500, detail="Pillo Canta usa el entorno de voz: ejecuta antes Instalar_Voz.bat")
+    notes = sorted([dict(n) for n in req.notes], key=lambda n: float(n.get("start", 0)))
+    if not notes:
+        raise HTTPException(status_code=400, detail="No hay notas")
+    # silabas sin vocal (p. ej. "s") se pegan a la anterior; "+"/"-" alargan la vocal anterior
+    texts = []
+    for n in notes:
+        lyr = str(n.get("lyric", "")).strip()
+        if lyr in ("", "+", "-"):
+            n["lyric"] = "+"
+            texts.append(None)
+            continue
+        sp = _speakable(lyr)
+        if not any(c in _VOWELS for c in sp) and texts and texts[-1]:
+            texts[-1] = texts[-1] + sp
+            n["lyric"] = "+"
+            texts.append(None)
+            continue
+        texts.append(sp or "la")
+
+    work = OUT_DIR / f"canta_{int(time.time() * 1000)}"
+    work.mkdir(parents=True, exist_ok=True)
+    uniq = {}
+    for t in texts:
+        if t and t not in uniq:
+            uniq[t] = str(work / f"s{len(uniq)}.wav")
+    lst = work / "silabas.txt"
+    lst.write_text("\n".join(f"{path}|{t}" for t, path in uniq.items()), encoding="utf-8")
+    culture = "en" if req.language == "en" else "es"
+    script = ("Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
+              f"$v = $s.GetInstalledVoices() | Where-Object {{ $_.Enabled -and $_.VoiceInfo.Culture.Name -like '{culture}*' }} | Select-Object -First 1; "
+              "if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; $s.Rate = -3; "
+              f"foreach ($l in [System.IO.File]::ReadAllLines('{lst}', [System.Text.Encoding]::UTF8)) {{ "
+              "$p = $l.Split('|'); $s.SetOutputToWaveFile($p[0]); $s.Speak($p[1]); $s.SetOutputToNull() }; $s.Dispose(); "
+              "if ($v) { 'VOZ ' + $v.VoiceInfo.Name } else { 'SIN_VOZ_IDIOMA' }")
+    try:
+        proc = _powershell(script, 600)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail="Fallo la voz de Windows: " + str(exc))
+    missing = [t for t, path in uniq.items() if not Path(path).exists()]
+    if proc.returncode != 0 or missing:
+        tail = (proc.stderr.strip().splitlines() or ["error desconocido"])[-1]
+        raise HTTPException(status_code=500, detail="Fallo la voz de Windows: " + tail)
+    note_lang = "" if "SIN_VOZ_IDIOMA" not in proc.stdout else " (no hay voz de Windows en ese idioma: uso la predeterminada)"
+
+    for n, t in zip(notes, texts):
+        n["wav"] = uniq[t] if t else ""
+    out = OUT_DIR / f"canta_guia_{int(time.time())}.wav"
+    job = work / "peticion.json"
+    import json as _json
+    job.write_text(_json.dumps({"bpm": req.bpm, "notes": notes, "style": req.style, "out": str(out)}, ensure_ascii=False), encoding="utf-8")
+    _ensure_pyworld(py)
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    pr = subprocess.run([py, str(Path(__file__).with_name("sing_guide.py")), str(job)], capture_output=True, text=True,
+                        encoding="utf-8", errors="replace", creationflags=flags, env=_hf_env(), timeout=1800)
+    try:
+        with open(Path.home() / "SongForge" / "canta.log", "a", encoding="utf-8") as log:
+            log.write(proc.stdout + "\n" + (pr.stdout or "") + "\n" + (pr.stderr or "") + "\n")
+    except OSError:
+        pass
+    if pr.returncode != 0 or not out.exists():
+        lines = [l.strip() for l in (pr.stderr or "").splitlines() if l.strip()] or ["error desconocido"]
+        raise HTTPException(status_code=500, detail="Fallo la voz guia: " + " | ".join(lines[-4:]))
+    try:
+        import shutil
+        shutil.rmtree(work, ignore_errors=True)
+    except Exception:  # noqa: BLE001
+        pass
+    return {"path": str(out), "note": note_lang}
+
+
 class SttRequest(BaseModel):
     path: str
     lang: str = "es"

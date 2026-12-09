@@ -426,6 +426,7 @@ private:
 };
 
 #include "SongStudio.h"
+#include "CantaStudio.h"
 
 class SongWindow : public juce::DocumentWindow
 {
@@ -693,6 +694,11 @@ private:
     bool ownerSet = false;
     VoiceStudio* voiceStudio = nullptr;
     void openSongPanel();
+    void openCanta();                                                   // Pillo Canta (cantante virtual)
+    void cantaGenerate (const juce::String& json, const canta::Settings& st);
+    int addWavChannel (const juce::String& name, const juce::File& wav);
+    juce::Array<float> projectPeaks (double perBeat);
+    std::unique_ptr<canta::CantaWindow> cantaWin;
     void addInstrumentTrack();
     void openRoll (int track);
     void updateKeyboard();
@@ -732,7 +738,7 @@ private:
     bool saveProfile (const juce::String& name, int track);
     bool applyProfile (const juce::String& name, int track, bool voiceOnly);
     juce::TextButton audioBtn { "Audio..." }, saveBtn { "Guardar" }, openBtn { "Abrir" }, exportBtn { "Exportar mezcla" };
-    juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, voicesBtn { "Voces" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") };
+    juce::TextButton midiBtn { "MIDI" }, mixerBtn { "Mixer" }, voicesBtn { "Voces" }, mixBtn { "Mezcla / Master" }, pluginBtn { "Plugins VST3" }, songBtn { juce::String::fromUTF8 ("Generar canci\xc3\xb3n") }, cantaBtn { "Pillo Canta" };
     juce::TextButton selBtn { "Seleccionar tramo" }, delBtn { "Borrar tramo" }, silBtn { "Silenciar tramo" }, undoBtn { "Deshacer audio" };
     juce::TextButton redoBtn { "Rehacer audio" }, editBtn { juce::String::fromUTF8 ("Edici\xc3\xb3n") }, newBtn { "Nuevo" };
     void showEditMenu();

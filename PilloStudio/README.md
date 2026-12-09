@@ -32,6 +32,12 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v66
+- **Nuevo: Pillo Canta** (botón arriba, junto a Generar canción): un cantante virtual. Dibujas la melodía en el piano roll, escribes la letra (sílabas con guion: guí-a, no-che; **+** alarga la vocal anterior) y pulsas **Repartir**, o pides la letra a Jhivi con **Escribir con Jhivi**. **Generar voz** crea una voz guía que canta tus notas exactas (con transiciones y vibrato) y la pasa por la voz que elijas del módulo de Voces (mejor una entrenada). El resultado llega como canal nuevo, empezando en el compás 1.
+- Estilos vocales mezclables (Suave, Urbano, Potente, Susurro: tono, timbre y dicción) y ajustes por nota (vibrato, velocidad, respiración, tensión, transición) más género.
+- Rueda del ratón: mover a los lados; Mayús + rueda: subir/bajar; Ctrl + rueda: zoom; doble clic: cambiar la sílaba; Supr: borrar nota. Las notas se guardan solas.
+- Usa las voces de Windows en español para las sílabas y el entorno de voz (Seed-VC); la primera vez instala pyworld automáticamente.
+
 ## v65
 - **Nuevo efecto Pillo Voz Pro**: canal de voz en 4 módulos con estilos (flechas < >), encendido y nivel propios. DINÁMICA (Limpio, Válvula, FET, Válvula + FET, Óptico: puerta, compresión, color, de-esser y foco), TONO (Natural, Claro, Cálido, Brillante, Al frente: graves, medios, agudos, aire, cortes), ESPACIO (8 estilos: reverb, duración, delay a tempo y ducking de cada uno) y EFECTOS (Coro, Doble, Ensanchar, Flanger, Radio, Lo-Fi; antes o después del espacio). 6 presets.
 - **Nuevo efecto Pillo Vocal FX** (fondo blanco, fila de 8 módulos arriba y 3 secciones):

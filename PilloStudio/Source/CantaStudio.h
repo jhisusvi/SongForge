@@ -1,0 +1,1018 @@
+#pragma once
+// Pillo Canta: cantante virtual. Escribes notas + letra en un piano roll,
+// Pillo genera una voz guia y la convierte a una voz del Modulo de voces.
+#include <juce_gui_extra/juce_gui_extra.h>
+#include <juce_audio_basics/juce_audio_basics.h>
+
+namespace canta
+{
+    inline juce::String es (const char* s) { return juce::String::fromUTF8 (s); }
+
+    namespace col
+    {
+        const juce::Colour bg     { 0xff141118 };
+        const juce::Colour panel  { 0xff1d1922 };
+        const juce::Colour panel2 { 0xff26212c };
+        const juce::Colour line   { 0xff332c3a };
+        const juce::Colour text   { 0xffece6f0 };
+        const juce::Colour dim    { 0xff8f8698 };
+        const juce::Colour accent { 0xffff4d6d };   // rouge
+        const juce::Colour gold   { 0xffffc857 };
+        const juce::Colour blue   { 0xff5fa8d3 };
+    }
+
+    struct Note
+    {
+        double start = 0, len = 1;   // en tiempos (negras)
+        int pitch = 60;
+        juce::String lyric, phon;
+        float vibDepth = 0.4f, vibRate = 0.5f, breath = 0.2f, tension = 0.5f, glide = 0.5f;
+    };
+
+    struct LnF : public juce::LookAndFeel_V4
+    {
+        LnF()
+        {
+            setColour (juce::ComboBox::backgroundColourId, col::panel2);
+            setColour (juce::ComboBox::textColourId, col::text);
+            setColour (juce::ComboBox::outlineColourId, col::line);
+            setColour (juce::ComboBox::arrowColourId, col::dim);
+            setColour (juce::PopupMenu::backgroundColourId, col::panel2);
+            setColour (juce::PopupMenu::textColourId, col::text);
+            setColour (juce::PopupMenu::highlightedBackgroundColourId, col::accent);
+            setColour (juce::TextEditor::backgroundColourId, col::panel2);
+            setColour (juce::TextEditor::textColourId, col::text);
+            setColour (juce::TextEditor::outlineColourId, col::line);
+            setColour (juce::TextEditor::focusedOutlineColourId, col::accent);
+            setColour (juce::Label::textColourId, col::text);
+        }
+
+        void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
+                               float a0, float a1, juce::Slider& s) override
+        {
+            auto r = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (3.0f);
+            auto d = juce::jmin (r.getWidth(), r.getHeight());
+            r = r.withSizeKeepingCentre (d, d);
+            const auto c = r.getCentre();
+            const float rad = d * 0.5f, ang = a0 + pos * (a1 - a0);
+            const bool on = s.isEnabled();
+            const auto acc = s.findColour (juce::Slider::rotarySliderFillColourId);
+
+            juce::Path bgArc; bgArc.addCentredArc (c.x, c.y, rad - 2, rad - 2, 0, a0, a1, true);
+            g.setColour (col::line);
+            g.strokePath (bgArc, juce::PathStrokeType (2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            juce::Path v; v.addCentredArc (c.x, c.y, rad - 2, rad - 2, 0, a0, ang, true);
+            g.setColour (on ? acc : col::dim);
+            g.strokePath (v, juce::PathStrokeType (2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            g.setColour (col::panel2.brighter (0.08f));
+            g.fillEllipse (r.reduced (rad * 0.32f));
+            juce::Point<float> p (c.x + std::sin (ang) * rad * 0.52f, c.y - std::cos (ang) * rad * 0.52f);
+            g.setColour (col::text);
+            g.drawLine ({ c.getPointOnCircumference (rad * 0.12f, ang), p }, 1.8f);
+        }
+
+        void drawLinearSlider (juce::Graphics& g, int x, int y, int w, int h, float pos, float, float,
+                               juce::Slider::SliderStyle, juce::Slider& s) override
+        {
+            auto r = juce::Rectangle<float> ((float) x, (float) y + h * 0.5f - 2.0f, (float) w, 4.0f);
+            g.setColour (col::line); g.fillRoundedRectangle (r, 2.0f);
+            g.setColour (s.findColour (juce::Slider::trackColourId));
+            g.fillRoundedRectangle (r.withRight (pos), 2.0f);
+            g.setColour (col::text);
+            g.fillEllipse (juce::Rectangle<float> (12, 12).withCentre ({ pos, r.getCentreY() }));
+        }
+
+        juce::Font getComboBoxFont (juce::ComboBox&) override { return juce::Font (juce::FontOptions (13.5f)); }
+    };
+
+    // ---------- Boton plano con icono o texto ----------
+    class Btn : public juce::Button
+    {
+    public:
+        enum Icon { none, play, stop, loop, rec, home, select, pencil, curve, wave };
+        Btn (juce::String t, Icon i = none, bool primary = false) : juce::Button (t), icon (i), prim (primary) {}
+        bool active = false;
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (1.0f);
+            juce::Colour f = prim ? col::accent : (active ? col::accent.withAlpha (0.22f) : col::panel2);
+            if (over) f = f.brighter (0.12f);
+            if (down) f = f.darker (0.1f);
+            g.setColour (f); g.fillRoundedRectangle (r, 6.0f);
+            if (! prim) { g.setColour (active ? col::accent : col::line); g.drawRoundedRectangle (r, 6.0f, 1.0f); }
+            const auto fg = prim ? juce::Colours::white : (active ? col::accent : col::text);
+            g.setColour (fg);
+            if (icon == none)
+            {
+                g.setFont (juce::Font (juce::FontOptions (13.5f, prim ? juce::Font::bold : juce::Font::plain)));
+                g.drawText (getButtonText(), getLocalBounds(), juce::Justification::centred);
+                return;
+            }
+            auto c = r.getCentre(); const float s = juce::jmin (r.getWidth(), r.getHeight()) * 0.28f;
+            juce::Path p;
+            switch (icon)
+            {
+                case play:  p.addTriangle (c.x - s * 0.7f, c.y - s, c.x - s * 0.7f, c.y + s, c.x + s, c.y); g.fillPath (p); break;
+                case stop:  g.fillRoundedRectangle (juce::Rectangle<float> (s * 1.7f, s * 1.7f).withCentre (c), 2.0f); break;
+                case rec:   g.setColour (col::accent); g.fillEllipse (juce::Rectangle<float> (s * 1.8f, s * 1.8f).withCentre (c)); break;
+                case loop:
+                    p.addCentredArc (c.x, c.y, s, s * 0.8f, 0, 0.6f, 5.6f, true);
+                    g.strokePath (p, juce::PathStrokeType (1.8f));
+                    { juce::Path a; const float ax = c.x + s * std::sin (5.6f), ay = c.y - s * 0.8f * std::cos (5.6f);
+                      a.addTriangle (ax - 4, ay - 3, ax + 3, ay - 4, ax, ay + 3); g.fillPath (a); }
+                    break;
+                case home:  p.addTriangle (c.x - s, c.y, c.x + s * 0.2f, c.y - s, c.x + s * 0.2f, c.y + s); g.fillPath (p);
+                            g.fillRect (c.x - s * 1.2f, c.y - s, 2.0f, s * 2.0f); break;
+                case select:
+                    p.startNewSubPath (c.x - s * 0.6f, c.y - s); p.lineTo (c.x - s * 0.6f, c.y + s * 0.8f);
+                    p.lineTo (c.x - s * 0.1f, c.y + s * 0.3f); p.lineTo (c.x + s * 0.7f, c.y + s * 0.3f); p.closeSubPath();
+                    g.fillPath (p); break;
+                case pencil:
+                    p.startNewSubPath (c.x - s, c.y + s); p.lineTo (c.x + s * 0.7f, c.y - s * 0.7f);
+                    g.strokePath (p, juce::PathStrokeType (3.0f, juce::PathStrokeType::mitered, juce::PathStrokeType::butt)); break;
+                case curve:
+                    p.startNewSubPath (c.x - s * 1.2f, c.y + s * 0.6f);
+                    p.cubicTo (c.x - s * 0.4f, c.y - s * 1.4f, c.x + s * 0.4f, c.y + s * 1.4f, c.x + s * 1.2f, c.y - s * 0.6f);
+                    g.strokePath (p, juce::PathStrokeType (1.8f)); break;
+                case wave:
+                    for (int k = -3; k <= 3; ++k) { float hh = s * (0.4f + 0.6f * std::abs (std::sin (k * 1.3f)));
+                        g.fillRect (c.x + k * s * 0.38f - 0.8f, c.y - hh, 1.6f, hh * 2.0f); }
+                    break;
+                default: break;
+            }
+        }
+    private:
+        Icon icon; bool prim;
+    };
+
+    // ---------- Campo numerico de la barra superior ----------
+    struct Field : public juce::Component
+    {
+        juce::String value;
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (col::panel2); g.fillRoundedRectangle (getLocalBounds().toFloat(), 5.0f);
+            g.setColour (col::text); g.setFont (juce::Font (juce::FontOptions (15.0f)).withExtraKerningFactor (0.04f));
+            g.drawText (value, getLocalBounds(), juce::Justification::centred);
+        }
+    };
+
+    // ---------- Pistas (arriba) ----------
+    class Lanes : public juce::Component
+    {
+    public:
+        std::vector<Note>* notes = nullptr;
+        juce::String voiceName = "Yeli Rouge";
+        double viewBeats = 32.0, winStart = 0.0, winLen = 16.0;
+        std::function<void (double)> onJump;          // clic: mover la zona visible del piano roll
+        juce::Rectangle<int> laneArea;
+        void mouseDown (const juce::MouseEvent& e) override { jump (e.position.x); }
+        void mouseDrag (const juce::MouseEvent& e) override { jump (e.position.x); }
+        void jump (float x)
+        {
+            if (laneArea.isEmpty() || ! onJump) return;
+            onJump ((x - laneArea.getX()) / (double) laneArea.getWidth() * viewBeats - winLen * 0.5);
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds();
+            g.fillAll (col::panel);
+            auto head = r.removeFromTop (24);
+            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)).withExtraKerningFactor (0.08f));
+            g.drawText ("PISTAS", head.withTrimmedLeft (12), juce::Justification::centredLeft);
+            auto names = r.removeFromLeft (190);
+            auto ruler = head.withTrimmedLeft (190);
+            g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            laneArea = r;
+            const int every = viewBeats > 96 ? 4 : viewBeats > 48 ? 2 : 1;
+            for (int b = 0; b < (int) viewBeats / 4; b += every)
+            {
+                float x = ruler.getX() + ruler.getWidth() * (b * 4.0f / (float) viewBeats);
+                g.drawText (juce::String (b + 1), (int) x + 3, ruler.getY(), 30, ruler.getHeight(), juce::Justification::centredLeft);
+                g.setColour (col::line); g.drawVerticalLine ((int) x, (float) ruler.getBottom() - 6, (float) ruler.getBottom()); g.setColour (col::dim);
+            }
+            const int lh = r.getHeight() / 2;
+            for (int i = 0; i < 2; ++i)
+            {
+                auto n = names.removeFromTop (lh).reduced (6, 3);
+                auto lane = juce::Rectangle<int> (r.getX(), n.getY(), r.getWidth(), n.getHeight());
+                auto ac = i == 0 ? col::accent : col::blue;
+                g.setColour (col::panel2); g.fillRoundedRectangle (n.toFloat(), 5.0f);
+                g.setColour (ac); g.fillRoundedRectangle (n.removeFromLeft (4).toFloat(), 2.0f);
+                g.setColour (col::text); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+                g.drawText (i == 0 ? es ("Voz principal") : es ("Proyecto"), n.withTrimmedLeft (8).withHeight (n.getHeight() / 2 + 2), juce::Justification::bottomLeft);
+                g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.5f)));
+                g.drawText (i == 0 ? voiceName : es ("lo que ya tienes"),
+                            n.withTrimmedLeft (8).withTrimmedTop (n.getHeight() / 2 + 2), juce::Justification::topLeft);
+
+                g.setColour (ac.withAlpha (0.18f)); g.fillRoundedRectangle (lane.toFloat().reduced (0, 0), 4.0f);
+                g.setColour (ac.withAlpha (0.8f)); g.drawRoundedRectangle (lane.toFloat(), 4.0f, 1.0f);
+                if (i == 0 && notes != nullptr)
+                {
+                    g.setColour (ac);
+                    for (auto& nt : *notes)
+                    {
+                        float x0 = lane.getX() + lane.getWidth() * (float) (nt.start / viewBeats);
+                        float x1 = lane.getX() + lane.getWidth() * (float) ((nt.start + nt.len) / viewBeats);
+                        float y = lane.getBottom() - 6 - (nt.pitch - 55) * (lane.getHeight() - 12) / 20.0f;
+                        g.fillRoundedRectangle (x0, y - 1.5f, juce::jmax (2.0f, x1 - x0 - 1), 3.0f, 1.5f);
+                    }
+                }
+                else if (instrumental.isEmpty())
+                {
+                    g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (12.0f)));
+                    g.drawText (es ("Sin audio en el proyecto"), lane, juce::Justification::centred);
+                }
+                else
+                {
+                    g.setColour (ac.withAlpha (0.75f));
+                    const int nPk = instrumental.size();
+                    for (int x = lane.getX() + 2; x < lane.getRight() - 2; x += 2)
+                    {
+                        const double beat = (x - lane.getX()) / (double) lane.getWidth() * viewBeats;
+                        const int k = (int) (beat * instPerBeat);
+                        if (k < 0 || k >= nPk) continue;
+                        const float a = instrumental[k] * (lane.getHeight() * 0.45f);
+                        g.drawVerticalLine (x, lane.getCentreY() - a, lane.getCentreY() + a);
+                    }
+                }
+            }
+            // zona que se ve en el piano roll
+            const float wx0 = laneArea.getX() + laneArea.getWidth() * (float) (winStart / viewBeats);
+            const float wx1 = laneArea.getX() + laneArea.getWidth() * (float) ((winStart + winLen) / viewBeats);
+            g.setColour (col::text.withAlpha (0.08f)); g.fillRect (juce::Rectangle<float> (wx0, (float) laneArea.getY(), wx1 - wx0, (float) laneArea.getHeight()));
+            g.setColour (col::text.withAlpha (0.45f)); g.drawRect (juce::Rectangle<float> (wx0, (float) laneArea.getY(), wx1 - wx0, (float) laneArea.getHeight()), 1.0f);
+        }
+        juce::Array<float> instrumental;   // picos del audio del proyecto (0..1)
+        double instPerBeat = 8.0;          // picos por tiempo
+    };
+
+    // ---------- Piano roll con letra y curva de tono ----------
+
+    class Roll : public juce::Component
+    {
+    public:
+        Roll() { setWantsKeyboardFocus (true); }
+        std::vector<Note>* notes = nullptr;
+        int selected = -1, tool = 1;               // 0 seleccionar, 1 lapiz, 2 curva
+        int lowPitch = 57, highPitch = 74;
+        double viewStart = 0.0, viewBeats = 16.0, grid = 0.5, playhead = 0.0;
+        bool showCurve = true, showWave = true;
+        std::function<void (int)> onSelect;
+        std::function<void()> onView, onChanged;   // zona visible cambiada / notas cambiadas
+
+        static constexpr int keyW = 46;
+        float rowH() const { return (float) getHeight() / (float) (highPitch - lowPitch + 1); }
+        float xOf (double beat) const { return keyW + (float) ((beat - viewStart) / viewBeats) * (getWidth() - keyW); }
+        double beatOf (float x) const { return viewStart + (x - keyW) / (double) (getWidth() - keyW) * viewBeats; }
+
+        // Rueda: hacia los lados. Mayus + rueda: arriba/abajo. Ctrl + rueda: zoom
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            const float d = (std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY) * (w.isReversed ? -1.0f : 1.0f);
+            if (e.mods.isCtrlDown() || e.mods.isCommandDown())
+            {
+                const double at = beatOf (e.position.x);
+                viewBeats = juce::jlimit (4.0, 64.0, viewBeats * (d > 0 ? 0.85 : 1.18));
+                viewStart = juce::jmax (0.0, at - (e.position.x - keyW) / (double) (getWidth() - keyW) * viewBeats);
+            }
+            else if (e.mods.isShiftDown())
+            {
+                const int st = d > 0 ? 2 : -2, span = highPitch - lowPitch;
+                lowPitch = juce::jlimit (24, 108 - span, lowPitch + st); highPitch = lowPitch + span;
+            }
+            else viewStart = juce::jmax (0.0, viewStart - d * viewBeats * 0.35);
+            if (onView) onView();
+            repaint();
+        }
+        float yOf (float pitch) const { return (highPitch - pitch + 0.5f) * rowH(); }
+        int pitchOf (float y) const { return highPitch - (int) std::floor (y / rowH()); }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (col::bg);
+            const float rh = rowH();
+            for (int p = lowPitch; p <= highPitch; ++p)
+            {
+                const bool black = juce::MidiMessage::isMidiNoteBlack (p);
+                const float y = (highPitch - p) * rh;
+                g.setColour (black ? col::bg.darker (0.25f) : col::bg);
+                g.fillRect ((float) keyW, y, (float) getWidth() - keyW, rh);
+                g.setColour (col::line.withAlpha (0.45f)); g.drawHorizontalLine ((int) y, (float) keyW, (float) getWidth());
+                g.setColour (black ? juce::Colour (0xff2a2530) : juce::Colour (0xffd9d3de));
+                g.fillRect (0.0f, y + 0.5f, (float) keyW - 2, rh - 1.0f);
+                if (p % 12 == 0)
+                {
+                    g.setColour (col::bg.withAlpha (0.8f)); g.setFont (juce::Font (juce::FontOptions (10.0f)));
+                    g.drawText ("C" + juce::String (p / 12 - 1), 0, (int) y, keyW - 5, (int) rh, juce::Justification::centredRight);
+                }
+            }
+            for (double b = std::floor (viewStart); b <= viewStart + viewBeats; b += grid)
+            {
+                if (b < viewStart) continue;
+                const bool bar = std::fmod (b, 4.0) < 1e-6, beat = std::fmod (b, 1.0) < 1e-6;
+                g.setColour (col::line.withAlpha (bar ? 1.0f : beat ? 0.55f : 0.25f));
+                g.drawVerticalLine ((int) xOf (b), 0.0f, (float) getHeight());
+                if (bar)
+                {
+                    g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
+                    g.drawText (juce::String ((int) (b / 4) + 1), (int) xOf (b) + 3, 2, 30, 12, juce::Justification::left);
+                }
+            }
+            if (notes == nullptr) return;
+
+            if (showWave) paintWave (g);
+            for (int i = 0; i < (int) notes->size(); ++i) paintNote (g, (*notes)[(size_t) i], i == selected);
+            if (showCurve) paintCurve (g);
+
+            g.setColour (col::gold); const float px = xOf (playhead);
+            g.drawVerticalLine ((int) px, 0.0f, (float) getHeight());
+            juce::Path t; t.addTriangle (px - 5, 0, px + 5, 0, px, 7); g.fillPath (t);
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (notes == nullptr || e.x < keyW) return;
+            grabKeyboardFocus();
+            dragIdx = hit (e.position); resizing = false;
+            if (dragIdx >= 0)
+            {
+                auto& n = (*notes)[(size_t) dragIdx];
+                resizing = e.position.x > xOf (n.start + n.len) - 6;
+                dragStart = n.start; dragLen = n.len; dragPitch = n.pitch; downBeat = beatOf (e.position.x); downPitch = pitchOf (e.position.y);
+                select (dragIdx);
+            }
+            else if (tool == 1)
+            {
+                Note n; n.start = std::floor (beatOf (e.position.x) / grid) * grid; n.len = grid; n.pitch = pitchOf (e.position.y);
+                n.lyric = "la"; n.phon = "l a";
+                if (! notes->empty()) { auto& last = notes->back(); n.vibDepth = last.vibDepth; n.vibRate = last.vibRate;
+                                         n.breath = last.breath; n.tension = last.tension; n.glide = last.glide; }
+                notes->push_back (n); dragIdx = (int) notes->size() - 1; resizing = true;
+                dragStart = n.start; dragLen = n.len; downBeat = n.start + n.len; downPitch = n.pitch; dragPitch = n.pitch;
+                select (dragIdx);
+            }
+            else select (-1);
+        }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (dragIdx < 0 || notes == nullptr) return;
+            auto& n = (*notes)[(size_t) dragIdx];
+            const double db = std::round ((beatOf (e.position.x) - downBeat) / grid) * grid;
+            if (resizing) n.len = juce::jmax (grid, dragLen + db);
+            else { n.start = juce::jmax (0.0, dragStart + db); n.pitch = juce::jlimit (lowPitch, highPitch, dragPitch + pitchOf (e.position.y) - downPitch); }
+            repaint();
+        }
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            const int h = hit (e.position);
+            const bool edge = h >= 0 && e.position.x > xOf ((*notes)[(size_t) h].start + (*notes)[(size_t) h].len) - 6;
+            setMouseCursor (edge ? juce::MouseCursor::LeftRightResizeCursor
+                                 : h >= 0 ? juce::MouseCursor::DraggingHandCursor
+                                          : tool == 1 ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor);
+        }
+        void mouseDoubleClick (const juce::MouseEvent& e) override
+        {
+            const int h = hit (e.position); if (h < 0) return;
+            auto* ed = new juce::TextEditor();
+            ed->setText ((*notes)[(size_t) h].lyric); ed->selectAll();
+            auto r = noteRect ((*notes)[(size_t) h]).toNearestInt().expanded (0, 3).withWidth (juce::jmax (70, (int) noteRect ((*notes)[(size_t) h]).getWidth()));
+            ed->setBounds (r); addAndMakeVisible (ed); ed->grabKeyboardFocus();
+            auto finish = [this, ed, h]
+            {
+                if (h < (int) notes->size()) { (*notes)[(size_t) h].lyric = ed->getText().trim(); (*notes)[(size_t) h].phon = toPhon (ed->getText().trim());
+                                               if (onChanged) onChanged(); }
+                juce::MessageManager::callAsync ([this, ed] { removeChildComponent (ed); delete ed; repaint(); });
+            };
+            ed->onReturnKey = finish; ed->onFocusLost = finish; ed->onEscapeKey = finish;
+        }
+        void mouseUp (const juce::MouseEvent&) override { if (dragIdx >= 0 && onChanged) onChanged(); dragIdx = -1; }
+        bool keyPressed (const juce::KeyPress& k) override
+        {
+            if ((k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) && selected >= 0 && notes != nullptr)
+            { notes->erase (notes->begin() + selected); select (-1); if (onChanged) onChanged(); return true; }
+            return false;
+        }
+
+        // Fonetica simple en espanol, solo para mostrar encima de la nota
+        static juce::String toPhon (const juce::String& s)
+        {
+            juce::String out; auto t = s.toLowerCase();
+            for (int i = 0; i < t.length(); ++i)
+            {
+                auto c = t[i]; juce::String p;
+                if (c == 'q' && t[i + 1] == 'u') { p = "k"; ++i; }
+                else if (c == 'c' && (t[i + 1] == 'h')) { p = "ch"; ++i; }
+                else if (c == 'l' && t[i + 1] == 'l') { p = "y"; ++i; }
+                else if (c == 'c') p = (t[i + 1] == 'e' || t[i + 1] == 'i') ? "s" : "k";
+                else if (c == 'z') p = "s";
+                else if (c == 'v') p = "b";
+                else if (c == 'h') continue;
+                else if (c == 'j') p = "x";
+                else if (c == 'g' && (t[i + 1] == 'e' || t[i + 1] == 'i')) p = "x";
+                else if (juce::CharacterFunctions::isLetter (c)) p = juce::String::charToString (c);
+                else continue;
+                out << (out.isEmpty() ? "" : " ") << p;
+            }
+            return out;
+        }
+
+    private:
+        int dragIdx = -1, dragPitch = 0, downPitch = 0; bool resizing = false;
+        double dragStart = 0, dragLen = 0, downBeat = 0;
+
+        void select (int i) { selected = i; if (onSelect) onSelect (i); repaint(); }
+        juce::Rectangle<float> noteRect (const Note& n) const
+        {
+            const float rh = rowH();
+            return { xOf (n.start) + 1.0f, yOf ((float) n.pitch) - rh * 0.5f + 1.0f, xOf (n.start + n.len) - xOf (n.start) - 2.0f, rh - 2.0f };
+        }
+        int hit (juce::Point<float> p) const
+        {
+            if (notes == nullptr) return -1;
+            for (int i = (int) notes->size(); --i >= 0;) if (noteRect ((*notes)[(size_t) i]).expanded (0, 2).contains (p)) return i;
+            return -1;
+        }
+        void paintNote (juce::Graphics& g, const Note& n, bool sel)
+        {
+            auto r = noteRect (n);
+            g.setColour (sel ? col::accent.brighter (0.25f) : col::accent.withAlpha (0.85f));
+            g.fillRoundedRectangle (r, 4.0f);
+            if (sel) { g.setColour (juce::Colours::white); g.drawRoundedRectangle (r, 4.0f, 1.4f); }
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
+            g.drawText (n.lyric, r.withTrimmedLeft (5).withWidth (juce::jmax (r.getWidth() - 5, 60.0f)), juce::Justification::centredLeft, false);
+            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
+            g.drawText (n.phon, r.translated (0, -r.getHeight() - 1).withWidth (juce::jmax (60.0f, r.getWidth())).reduced (3, 0),
+                        juce::Justification::bottomLeft, false);
+        }
+        // Curva de tono: transiciones suaves entre notas + vibrato en notas largas
+        void paintCurve (juce::Graphics& g)
+        {
+            auto ns = *notes;
+            std::sort (ns.begin(), ns.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
+            juce::Path p; bool started = false;
+            for (size_t i = 0; i < ns.size(); ++i)
+            {
+                auto& n = ns[i];
+                const double steps = juce::jmax (8.0, n.len * 24.0);
+                for (int k = 0; k <= (int) steps; ++k)
+                {
+                    const double b = n.start + n.len * k / steps;
+                    float pitch = (float) n.pitch;
+                    const double into = b - n.start;
+                    if (i > 0 && into < 0.25 * (0.4 + n.glide)) // entrada desde la nota anterior
+                    {
+                        const float prev = (float) ns[i - 1].pitch, t = (float) (into / (0.25 * (0.4 + n.glide)));
+                        const float s = t * t * (3 - 2 * t);
+                        pitch = prev + (pitch - prev) * s - (1 - s) * 0.25f;
+                    }
+                    if (n.len >= 1.0 && into > 0.6)
+                    {
+                        const float ramp = (float) juce::jmin (1.0, (into - 0.6) / 0.6);
+                        pitch += ramp * n.vibDepth * 0.55f * std::sin ((float) (into * (4.0 + n.vibRate * 6.0) * juce::MathConstants<double>::twoPi / 2));
+                    }
+                    const float x = xOf (b), y = yOf (pitch);
+                    if (! started) { p.startNewSubPath (x, y); started = true; } else p.lineTo (x, y);
+                }
+                const bool gap = i + 1 < ns.size() && ns[i + 1].start - (n.start + n.len) > 0.6;
+                if (gap) started = false;
+            }
+            g.setColour (col::text.withAlpha (0.55f));
+            g.strokePath (p, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+        void paintWave (juce::Graphics& g)
+        {
+            g.setColour (col::text.withAlpha (0.07f));
+            for (auto& n : *notes)
+            {
+                const float y = yOf ((float) n.pitch) + rowH() * 2.2f;
+                juce::Path w; const float x0 = xOf (n.start), x1 = xOf (n.start + n.len);
+                w.startNewSubPath (x0, y);
+                for (float x = x0; x <= x1; x += 2)
+                {
+                    const float t = (x - x0) / juce::jmax (1.0f, x1 - x0);
+                    w.lineTo (x, y - rowH() * 1.1f * std::sin (t * juce::MathConstants<float>::pi) * (0.7f + 0.3f * std::sin (x * 0.4f)));
+                }
+                for (float x = x1; x >= x0; x -= 2)
+                {
+                    const float t = (x - x0) / juce::jmax (1.0f, x1 - x0);
+                    w.lineTo (x, y + rowH() * 1.1f * std::sin (t * juce::MathConstants<float>::pi) * (0.7f + 0.3f * std::sin (x * 0.4f)));
+                }
+                w.closeSubPath(); g.fillPath (w);
+            }
+        }
+    };
+
+    // ---------- Perilla con etiqueta ----------
+    struct Knob : public juce::Component
+    {
+        juce::Slider s; juce::String label;
+        Knob (juce::String l, float v, juce::Colour c = col::accent) : label (std::move (l))
+        {
+            s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
+            s.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            s.setRange (0, 1); s.setValue (v, juce::dontSendNotification);
+            s.setColour (juce::Slider::rotarySliderFillColourId, c);
+            s.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
+            addAndMakeVisible (s);
+        }
+        void resized() override { s.setBounds (getLocalBounds().withTrimmedBottom (15)); }
+        void paint (juce::Graphics& g) override
+        {
+            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.drawText (label, getLocalBounds().removeFromBottom (15), juce::Justification::centred);
+        }
+    };
+
+    // ---------- Estilo vocal (fila con 3 perillas) ----------
+    struct StyleRow : public juce::Component
+    {
+        juce::String name; bool on = false;
+        Knob tone { "Tono", 0.5f }, timbre { "Timbre", 0.5f }, dic { es ("Dicci\xc3\xb3n"), 0.5f };
+        juce::Slider amount;
+        StyleRow (juce::String n, float a, float t1, float t2, float t3) : name (std::move (n))
+        {
+            on = a > 0.01f;
+            tone.s.setValue (t1); timbre.s.setValue (t2); dic.s.setValue (t3);
+            for (auto* k : { &tone, &timbre, &dic }) addAndMakeVisible (k);
+            amount.setSliderStyle (juce::Slider::LinearHorizontal); amount.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+            amount.setRange (0, 1); amount.setValue (a, juce::dontSendNotification);
+            amount.setColour (juce::Slider::trackColourId, col::accent);
+            amount.onValueChange = [this] { on = amount.getValue() > 0.01f; refresh(); };
+            addAndMakeVisible (amount);
+            refresh();
+        }
+        void refresh() { for (auto* k : { &tone, &timbre, &dic }) k->s.setEnabled (on); repaint(); }
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (10, 6);
+            auto top = r.removeFromTop (20);
+            amount.setBounds (top.removeFromRight (110));
+            r.removeFromTop (4);
+            const int w = r.getWidth() / 3;
+            tone.setBounds (r.removeFromLeft (w)); timbre.setBounds (r.removeFromLeft (w)); dic.setBounds (r);
+        }
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat().reduced (2, 2);
+            g.setColour (on ? col::panel2 : col::panel2.withAlpha (0.5f)); g.fillRoundedRectangle (r, 7.0f);
+            if (on) { g.setColour (col::accent.withAlpha (0.45f)); g.drawRoundedRectangle (r, 7.0f, 1.0f); }
+            g.setColour (on ? col::text : col::dim);
+            g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
+            g.drawText (name, getLocalBounds().reduced (12, 6).removeFromTop (20), juce::Justification::centredLeft);
+            g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.setColour (col::dim);
+            g.drawText (juce::String (juce::roundToInt (amount.getValue() * 100)) + "%",
+                        getLocalBounds().reduced (10, 6).removeFromTop (20).withTrimmedRight (112).removeFromRight (40),
+                        juce::Justification::centredRight);
+        }
+    };
+
+    // ---------- Ajustes que se mandan al servidor ----------
+    struct Settings
+    {
+        juce::String voiceId;            // "" = voz guia sin convertir
+        juce::String language = "es";
+        float soft = 0, urban = 0, power = 0, whisper = 0;
+        float cents = 0, bright = 0, diction = 0.5f, gender = 0.5f;
+    };
+
+    // ---------- Panel de la derecha ----------
+    class Side : public juce::Component
+    {
+    public:
+        juce::ComboBox voice, language;
+        juce::StringArray voiceIds;
+        juce::OwnedArray<StyleRow> styles;
+        Knob vibD { "Vibrato", 0.4f, col::gold }, vibR { "Velocidad", 0.5f, col::gold },
+             breath { es ("Respiraci\xc3\xb3n"), 0.2f, col::gold }, tension { es ("Tensi\xc3\xb3n"), 0.5f, col::gold },
+             glide { es ("Transici\xc3\xb3n"), 0.5f, col::gold }, gender { es ("G\xc3\xa9nero"), 0.5f, col::gold };
+        juce::String noteInfo = es ("Sin nota elegida: los cambios van a todas");
+        std::function<void()> onNoteKnob;          // vibrato, respiracion... cambiados
+
+        Side()
+        {
+            setVoices ({ "Yeli Rouge", "loren", "electra", "kimii" }, { "a", "b", "c", "d" }, "a");
+            language.addItem (es ("Espa\xc3\xb1ol"), 1); language.addItem (es ("Ingl\xc3\xa9s"), 2);
+            language.setSelectedId (1, juce::dontSendNotification);
+            addAndMakeVisible (voice); addAndMakeVisible (language);
+            styles.add (new StyleRow ("Suave", 0.7f, 0.45f, 0.55f, 0.5f));
+            styles.add (new StyleRow ("Urbano", 0.5f, 0.6f, 0.5f, 0.65f));
+            styles.add (new StyleRow ("Potente", 0.0f, 0.5f, 0.5f, 0.5f));
+            styles.add (new StyleRow ("Susurro", 0.0f, 0.5f, 0.5f, 0.5f));
+            for (auto* s : styles) addAndMakeVisible (s);
+            for (auto* k : { &vibD, &vibR, &breath, &tension, &glide, &gender }) addAndMakeVisible (k);
+            for (auto* k : { &vibD, &vibR, &breath, &tension, &glide })
+                k->s.onValueChange = [this] { if (! loading && onNoteKnob) onNoteKnob(); };
+        }
+
+        void setVoices (const juce::StringArray& names, const juce::StringArray& ids, const juce::String& active)
+        {
+            voice.clear (juce::dontSendNotification); voiceIds.clear();
+            voice.addItem (es ("Voz gu\xc3\xad" "a (sin convertir)"), 1); voiceIds.add ({});
+            for (int i = 0; i < names.size(); ++i) { voice.addItem (names[i], i + 2); voiceIds.add (ids[i]); }
+            const int at = ids.indexOf (active);
+            voice.setSelectedId (at >= 0 ? at + 2 : (names.isEmpty() ? 1 : 2), juce::dontSendNotification);
+        }
+
+        void showNote (const Note* n)
+        {
+            loading = true;
+            if (n != nullptr)
+            {
+                vibD.s.setValue (n->vibDepth); vibR.s.setValue (n->vibRate); breath.s.setValue (n->breath);
+                tension.s.setValue (n->tension); glide.s.setValue (n->glide);
+            }
+            loading = false;
+        }
+        void writeNote (Note& n) const
+        {
+            n.vibDepth = (float) vibD.s.getValue(); n.vibRate = (float) vibR.s.getValue(); n.breath = (float) breath.s.getValue();
+            n.tension = (float) tension.s.getValue(); n.glide = (float) glide.s.getValue();
+        }
+
+        Settings settings() const
+        {
+            Settings st;
+            st.voiceId = voiceIds[voice.getSelectedId() - 1];
+            st.language = language.getSelectedId() == 2 ? "en" : "es";
+            float* amt[] = { &st.soft, &st.urban, &st.power, &st.whisper };
+            float sum = 0, cents = 0, bright = 0, dic = 0;
+            for (int i = 0; i < styles.size(); ++i)
+            {
+                const float a = (float) styles[i]->amount.getValue();
+                *amt[i] = a; sum += a;
+                cents  += a * ((float) styles[i]->tone.s.getValue() - 0.5f) * 100.0f;
+                bright += a * ((float) styles[i]->timbre.s.getValue() - 0.5f) * 2.0f;
+                dic    += a * (float) styles[i]->dic.s.getValue();
+            }
+            if (sum > 0.001f) { st.cents = cents / sum; st.bright = bright / sum; st.diction = dic / sum; }
+            st.gender = (float) gender.s.getValue();
+            return st;
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds().reduced (12, 0);
+            r.removeFromTop (30);
+            voice.setBounds (r.removeFromTop (34));
+            r.removeFromTop (8);
+            auto l = r.removeFromTop (28); l.removeFromLeft (70); language.setBounds (l);
+            r.removeFromTop (34);
+            for (auto* s : styles) s->setBounds (r.removeFromTop (92));
+            r.removeFromTop (34 + 18);
+            auto row1 = r.removeFromTop (66), row2 = r.removeFromTop (66);
+            const int w = row1.getWidth() / 3;
+            vibD.setBounds (row1.removeFromLeft (w)); vibR.setBounds (row1.removeFromLeft (w)); breath.setBounds (row1);
+            tension.setBounds (row2.removeFromLeft (w)); glide.setBounds (row2.removeFromLeft (w)); gender.setBounds (row2);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (col::panel);
+            g.setColour (col::line); g.drawVerticalLine (0, 0.0f, (float) getHeight());
+            auto tag = [&g] (juce::String t, int y)
+            {
+                g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)).withExtraKerningFactor (0.08f));
+                g.drawText (t, 12, y, 260, 22, juce::Justification::centredLeft);
+            };
+            tag ("VOZ", 6);
+            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (12.5f)));
+            g.drawText ("Idioma", 12, language.getY(), 70, language.getHeight(), juce::Justification::centredLeft);
+            tag ("ESTILO VOCAL", language.getBottom() + 8);
+            const int y = styles.getLast()->getBottom() + 8;
+            tag ("NOTA SELECCIONADA", y);
+            g.setColour (col::text.withAlpha (0.8f)); g.setFont (juce::Font (juce::FontOptions (12.0f)));
+            g.drawText (noteInfo, 12, y + 20, getWidth() - 24, 18, juce::Justification::centredLeft);
+        }
+    private:
+        bool loading = false;
+    };
+
+    // ======================================================================
+    class CantaPanel : public juce::Component, private juce::Timer
+    {
+    public:
+        // Lo conecta la ventana principal
+        std::function<void (const juce::String& json, const Settings&)> onGenerate;   // json con notas y ajustes
+        std::function<void (const juce::String& theme, int syllables, std::function<void (juce::String, juce::String)>)> onWriteLyrics;
+        std::function<void()> onPlay, onStop, onHome;
+        std::function<double()> getSeconds;          // posicion del transporte
+        std::function<double()> getBpm;
+
+        CantaPanel()
+        {
+            setLookAndFeel (&lnf);
+            roll.notes = &notes; lanes.notes = &notes;
+            roll.onSelect = [this] (int i) { showNote (i); };
+            roll.onView = [this] { syncLanes(); };
+            roll.onChanged = [this] { syncLanes(); save(); };
+            lanes.onJump = [this] (double b) { roll.viewStart = juce::jmax (0.0, b); roll.repaint(); syncLanes(); };
+            side.onNoteKnob = [this]
+            {
+                if (roll.selected >= 0 && roll.selected < (int) notes.size()) side.writeNote (notes[(size_t) roll.selected]);
+                else for (auto& n : notes) side.writeNote (n);
+                roll.repaint();
+            };
+            for (auto* c : std::initializer_list<juce::Component*> { &bPlay, &bStop, &bHome, &fSig, &fTempo, &fTime,
+                                                                     &bLyrics, &bGenerate, &lanes, &roll, &side, &tSel, &tPen, &tCurve, &tWave,
+                                                                     &grid, &lyrics, &bSpread, &bClear })
+                addAndMakeVisible (c);
+            fSig.value = "4/4"; fTempo.value = "95.00"; fTime.value = "00:00.00";
+            grid.addItem ("Rejilla 1/4", 1); grid.addItem ("Rejilla 1/8", 2); grid.addItem ("Rejilla 1/16", 3);
+            grid.setSelectedId (2, juce::dontSendNotification);
+            grid.onChange = [this] { roll.grid = grid.getSelectedId() == 1 ? 1.0 : grid.getSelectedId() == 2 ? 0.5 : 0.25; roll.repaint(); };
+            auto setTool = [this] (int t) { roll.tool = t; tSel.active = t == 0; tPen.active = t == 1; repaint(); };
+            tSel.onClick = [setTool] { setTool (0); }; tPen.onClick = [setTool] { setTool (1); };
+            tCurve.onClick = [this] { tCurve.active = ! tCurve.active; roll.showCurve = tCurve.active; repaint(); };
+            tSel.setTooltip ("Seleccionar y mover"); tPen.setTooltip (es ("L\xc3\xa1piz: dibuja notas")); tCurve.setTooltip ("Ver curva de tono");
+            tWave.setTooltip ("Ver onda"); bHome.setTooltip ("Al principio");
+            tWave.active = true; tWave.onClick = [this] { tWave.active = ! tWave.active; roll.showWave = tWave.active; repaint(); };
+            setTool (1); tCurve.active = true;
+            lyrics.setMultiLine (false); lyrics.setFont (juce::Font (juce::FontOptions (14.0f)));
+            lyrics.setTextToShowWhenEmpty (es ("Escribe la letra y pulsa Repartir. S\xc3\xadlabas con - (gu\xc3\xad-a), + alarga la vocal anterior"), col::dim);
+            bSpread.onClick = [this] { spreadLyrics(); };
+            bClear.onClick  = [this]
+            {
+                notes.clear(); roll.selected = -1; showNote (-1); syncLanes(); save(); repaint();
+            };
+            bGenerate.onClick = [this] { generate(); };
+            bLyrics.onClick = [this] { askLyrics(); };
+            bPlay.onClick = [this] { if (onPlay) onPlay(); };
+            bStop.onClick = [this] { if (onStop) onStop(); };
+            bHome.onClick = [this] { if (onHome) onHome(); };
+            load();
+            if (notes.empty()) demo();
+            showNote (-1);
+            syncLanes();
+            setSize (1180, 780);
+            startTimerHz (25);
+        }
+        ~CantaPanel() override { stopTimer(); save(); setLookAndFeel (nullptr); }
+
+        void setVoices (const juce::StringArray& names, const juce::StringArray& ids, const juce::String& active) { side.setVoices (names, ids, active); }
+        void setVoiceName() { lanes.voiceName = side.voice.getText(); lanes.repaint(); }
+        void setInstrumental (const juce::Array<float>& peaks, double peaksPerBeat) { lanes.instrumental = peaks; lanes.instPerBeat = peaksPerBeat; lanes.repaint(); }
+        void setBusy (bool b, const juce::String& msg = {})
+        {
+            busy = b; status = msg;
+            bGenerate.setEnabled (! b);
+            bGenerate.setButtonText (b ? es ("Generando...") : juce::String ("Generar voz"));
+            repaint();
+        }
+        void setStatus (const juce::String& msg) { status = msg; repaint(); }
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (col::bg);
+            auto top = getLocalBounds().removeFromTop (topH);
+            g.setColour (col::panel); g.fillRect (top);
+            g.setColour (col::line); g.drawHorizontalLine (topH - 1, 0.0f, (float) getWidth());
+            auto brand = top.removeFromLeft (200).reduced (16, 0);
+            g.setColour (col::accent); g.fillEllipse (brand.getX() + 0.0f, top.getCentreY() - 9.0f, 18.0f, 18.0f);
+            g.setColour (col::bg); g.fillRoundedRectangle (brand.getX() + 7.0f, top.getCentreY() - 6.0f, 4.0f, 9.0f, 2.0f);
+            g.setColour (col::text); g.setFont (juce::Font (juce::FontOptions (19.0f, juce::Font::bold)));
+            g.drawText ("Pillo Canta", brand.withTrimmedLeft (26), juce::Justification::centredLeft);
+            if (status.isNotEmpty())
+            {
+                g.setColour (busy ? col::gold : col::dim); g.setFont (juce::Font (juce::FontOptions (12.5f)));
+                g.drawFittedText (status, statusArea, juce::Justification::centredRight, 2);
+            }
+            g.setColour (col::panel); g.fillRect (tools.withLeft (0).withRight (side.getX()));
+            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)).withExtraKerningFactor (0.08f));
+            g.drawText ("NOTAS Y LETRA", 12, tools.getY(), 140, tools.getHeight(), juce::Justification::centredLeft);
+            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.0f)));
+            g.drawText (es ("Rueda: mover \xc2\xb7 May\xc3\xbas: tono \xc2\xb7 Ctrl: zoom \xc2\xb7 Doble clic: s\xc3\xadlaba"),
+                        grid.getRight() + 12, tools.getY(), side.getX() - grid.getRight() - 20, tools.getHeight(), juce::Justification::centredRight, true);
+            g.setColour (col::panel); g.fillRect (bottom.withRight (side.getX()));
+            g.setColour (col::line); g.drawHorizontalLine (bottom.getY(), 0.0f, (float) side.getX());
+            g.drawHorizontalLine (tools.getY(), 0.0f, (float) side.getX());
+            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
+            g.drawText ("Letra", 14, bottom.getY(), 50, bottom.getHeight(), juce::Justification::centredLeft);
+        }
+
+        void resized() override
+        {
+            auto r = getLocalBounds();
+            auto top = r.removeFromTop (topH);
+            top.removeFromLeft (200);
+            auto t = top.withSizeKeepingCentre (top.getWidth(), 34);
+            for (auto* b : { &bHome, &bPlay, &bStop }) { b->setBounds (t.removeFromLeft (36)); t.removeFromLeft (4); }
+            t.removeFromLeft (14);
+            fSig.setBounds (t.removeFromLeft (52)); t.removeFromLeft (6);
+            fTempo.setBounds (t.removeFromLeft (70)); t.removeFromLeft (6);
+            fTime.setBounds (t.removeFromLeft (96));
+            t.removeFromRight (14); bGenerate.setBounds (t.removeFromRight (150)); t.removeFromRight (10);
+            bLyrics.setBounds (t.removeFromRight (150));
+            statusArea = t.reduced (12, 0);
+
+            side.setBounds (r.removeFromRight (318));
+            lanes.setBounds (r.removeFromTop (118));
+            bottom = r.removeFromBottom (52);
+            auto lb = bottom.reduced (10, 9); lb.removeFromLeft (50);
+            bClear.setBounds (lb.removeFromRight (100)); lb.removeFromRight (8);
+            bSpread.setBounds (lb.removeFromRight (110)); lb.removeFromRight (8);
+            lyrics.setBounds (lb);
+            tools = r.removeFromTop (40);
+            auto tb = tools.reduced (0, 6); tb.removeFromLeft (150);
+            for (auto* b : { &tSel, &tPen, &tCurve }) { b->setBounds (tb.removeFromLeft (34)); tb.removeFromLeft (4); }
+            tb.removeFromLeft (12); tWave.setBounds (tb.removeFromLeft (34)); tb.removeFromLeft (12);
+            grid.setBounds (tb.removeFromLeft (130));
+            roll.setBounds (r);
+            syncLanes();
+        }
+
+        // ---- datos ----
+        juce::String toJson() const
+        {
+            auto* root = new juce::DynamicObject();
+            root->setProperty ("bpm", bpm);
+            juce::Array<juce::var> arr;
+            for (auto& n : notes)
+            {
+                auto* o = new juce::DynamicObject();
+                o->setProperty ("start", n.start); o->setProperty ("len", n.len); o->setProperty ("pitch", n.pitch);
+                o->setProperty ("lyric", n.lyric);
+                o->setProperty ("vib", n.vibDepth); o->setProperty ("vibRate", n.vibRate); o->setProperty ("breath", n.breath);
+                o->setProperty ("tension", n.tension); o->setProperty ("glide", n.glide);
+                arr.add (juce::var (o));
+            }
+            root->setProperty ("notes", arr);
+            const auto st = side.settings();
+            auto* so = new juce::DynamicObject();
+            so->setProperty ("soft", st.soft); so->setProperty ("urban", st.urban); so->setProperty ("power", st.power);
+            so->setProperty ("whisper", st.whisper); so->setProperty ("cents", st.cents); so->setProperty ("bright", st.bright);
+            so->setProperty ("diction", st.diction); so->setProperty ("gender", st.gender);
+            root->setProperty ("style", juce::var (so));
+            root->setProperty ("language", st.language);
+            root->setProperty ("lyricsText", lyrics.getText());
+            return juce::JSON::toString (juce::var (root));
+        }
+        static juce::File saveFile()
+        {
+            auto d = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("canta");
+            d.createDirectory();
+            return d.getChildFile ("ultima.json");
+        }
+        void save() const { saveFile().replaceWithText (toJson()); }
+        void load()
+        {
+            const auto v = juce::JSON::parse (saveFile());
+            if (auto* arr = v["notes"].getArray())
+            {
+                notes.clear();
+                for (auto& o : *arr)
+                {
+                    Note n; n.start = (double) o["start"]; n.len = juce::jmax (0.125, (double) o["len"]); n.pitch = (int) o["pitch"];
+                    n.lyric = o["lyric"].toString(); n.phon = Roll::toPhon (n.lyric);
+                    n.vibDepth = (float) (double) o.getProperty ("vib", 0.4); n.vibRate = (float) (double) o.getProperty ("vibRate", 0.5);
+                    n.breath = (float) (double) o.getProperty ("breath", 0.2); n.tension = (float) (double) o.getProperty ("tension", 0.5);
+                    n.glide = (float) (double) o.getProperty ("glide", 0.5);
+                    notes.push_back (n);
+                }
+                lyrics.setText (v["lyricsText"].toString(), false);
+            }
+        }
+
+        std::vector<Note> notes;
+        Lanes lanes; Roll roll; Side side;
+
+    private:
+        static constexpr int topH = 56;
+        LnF lnf;
+        juce::Rectangle<int> tools, bottom, statusArea;
+        Btn bHome { "inicio", Btn::home }, bPlay { "play", Btn::play }, bStop { "stop", Btn::stop };
+        Field fSig, fTempo, fTime;
+        Btn bLyrics { es ("Escribir con Jhivi") }, bGenerate { "Generar voz", Btn::none, true };
+        Btn tSel { "sel", Btn::select }, tPen { "lapiz", Btn::pencil }, tCurve { "curva", Btn::curve }, tWave { "onda", Btn::wave };
+        juce::ComboBox grid;
+        juce::TextEditor lyrics;
+        Btn bSpread { "Repartir" }, bClear { "Borrar notas" };
+        double bpm = 95.0;
+        bool busy = false;
+        juce::String status;
+
+        void timerCallback() override
+        {
+            if (getBpm) { const double b = getBpm(); if (std::abs (b - bpm) > 1e-6) { bpm = b; fTempo.value = juce::String (bpm, 2); fTempo.repaint(); } }
+            if (getSeconds)
+            {
+                const double secs = getSeconds();
+                const double beat = secs * bpm / 60.0;
+                if (std::abs (beat - roll.playhead) > 1e-4)
+                {
+                    roll.playhead = beat; roll.repaint();
+                    const int m = (int) (secs / 60.0);
+                    fTime.value = juce::String (m).paddedLeft ('0', 2) + ":" + juce::String (std::fmod (secs, 60.0), 2).paddedLeft ('0', 5);
+                    fTime.repaint();
+                }
+            }
+            const auto vn = side.voice.getText();
+            if (vn != lanes.voiceName) { lanes.voiceName = vn; lanes.repaint(); }
+        }
+
+        void syncLanes()
+        {
+            double end = 0; for (auto& n : notes) end = juce::jmax (end, n.start + n.len);
+            lanes.viewBeats = juce::jmax (32.0, std::ceil ((juce::jmax (end, roll.viewStart + roll.viewBeats) + 8.0) / 4.0) * 4.0);
+            lanes.winStart = roll.viewStart; lanes.winLen = roll.viewBeats;
+            lanes.repaint();
+        }
+
+        void showNote (int i)
+        {
+            if (i < 0 || i >= (int) notes.size()) { side.noteInfo = es ("Sin nota elegida: los cambios van a todas"); side.showNote (notes.empty() ? nullptr : &notes.front()); }
+            else
+            {
+                auto& n = notes[(size_t) i];
+                side.noteInfo = "\"" + n.lyric + "\"  " + juce::MidiMessage::getMidiNoteName (n.pitch, true, true, 4)
+                              + "  " + juce::String (n.len, 2) + " tiempos";
+                side.showNote (&n);
+            }
+            side.repaint();
+        }
+
+        static juce::StringArray syllables (const juce::String& text)
+        {
+            juce::StringArray out;
+            juce::StringArray words; words.addTokens (text.replace ("\n", " "), " ", "\""); words.removeEmptyStrings();
+            for (auto w : words)
+            {
+                w = w.removeCharacters (",.;:!?\xc2\xa1\xc2\xbf\"()");
+                juce::StringArray parts; parts.addTokens (w, "-", ""); parts.removeEmptyStrings();
+                for (auto& p : parts) out.add (p);
+            }
+            return out;
+        }
+        void spreadLyrics()
+        {
+            const auto syl = syllables (lyrics.getText());
+            std::sort (notes.begin(), notes.end(), [] (const Note& a, const Note& b) { return a.start < b.start; });
+            for (size_t i = 0; i < notes.size(); ++i)
+            {
+                notes[i].lyric = i < (size_t) syl.size() ? syl[(int) i] : juce::String ("+");
+                notes[i].phon = Roll::toPhon (notes[i].lyric);
+            }
+            if (syl.size() > (int) notes.size())
+                setStatus (juce::String (syl.size() - (int) notes.size()) + es (" s\xc3\xadlabas no caben: a\xc3\xb1" "ade m\xc3\xa1s notas"));
+            else setStatus ({});
+            roll.selected = -1; save(); repaint();
+        }
+        void askLyrics()
+        {
+            if (! onWriteLyrics) return;
+            auto* w = new juce::AlertWindow ("Escribir con Jhivi", es ("\xc2\xbf" "De qu\xc3\xa9 trata la frase? Jhivi escribe una s\xc3\xadlaba por nota (") + juce::String ((int) notes.size()) + " notas).",
+                                             juce::MessageBoxIconType::NoIcon, this);
+            w->addTextEditor ("tema", "", "Tema");
+            w->addButton ("Escribir", 1, juce::KeyPress (juce::KeyPress::returnKey));
+            w->addButton ("Cancelar", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+            juce::Component::SafePointer<CantaPanel> sp (this);
+            w->enterModalState (true, juce::ModalCallbackFunction::create ([sp, w] (int r)
+            {
+                if (sp == nullptr || r != 1) return;
+                const auto theme = w->getTextEditorContents ("tema");
+                sp->setBusy (true, es ("Jhivi est\xc3\xa1 escribiendo..."));
+                sp->onWriteLyrics (theme, juce::jmax (1, (int) sp->notes.size()), [sp] (juce::String text, juce::String err)
+                {
+                    if (sp == nullptr) return;
+                    sp->setBusy (false, err);
+                    if (err.isEmpty() && text.isNotEmpty()) { sp->lyrics.setText (text, false); sp->spreadLyrics(); }
+                });
+            }), true);
+        }
+        void generate()
+        {
+            if (busy) return;
+            if (notes.empty()) { setStatus (es ("Dibuja algunas notas primero")); return; }
+            save();
+            if (onGenerate) onGenerate (toJson(), side.settings());
+        }
+        void demo()
+        {
+            struct D { double s, l; int p; const char* w; };
+            const D d[] = { {0.5,0.5,64,"tu"}, {1.0,1.0,67,"luz"}, {2.0,0.5,66,"me"}, {2.5,0.5,64,"gu\xc3\xad"}, {3.0,1.5,62,"a"},
+                            {5.0,0.5,62,"en"}, {5.5,0.5,64,"la"}, {6.0,1.0,66,"no"}, {7.0,2.5,64,"che"} };
+            for (auto& x : d) { Note n; n.start = x.s; n.len = x.l; n.pitch = x.p; n.lyric = es (x.w); n.phon = Roll::toPhon (n.lyric); notes.push_back (n); }
+            lyrics.setText (es ("tu luz me gu\xc3\xad-a en la no-che"), false);
+        }
+    };
+
+    // Ventana
+    class CantaWindow : public juce::DocumentWindow
+    {
+    public:
+        CantaWindow() : juce::DocumentWindow ("Pillo Canta", col::bg, juce::DocumentWindow::closeButton)
+        {
+            panel = new CantaPanel();
+            setUsingNativeTitleBar (true);
+            setContentOwned (panel, true);
+            setResizable (true, false);
+            setResizeLimits (980, 640, 2400, 1600);
+            centreWithSize (1180, 780);
+        }
+        void closeButtonPressed() override { panel->save(); setVisible (false); }
+        CantaPanel* panel = nullptr;
+    };
+}

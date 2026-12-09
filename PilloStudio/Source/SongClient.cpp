@@ -229,6 +229,41 @@ void SongClient::convertVoice (const juce::File& source, const juce::File& refer
     });
 }
 
+void SongClient::sing (const juce::String& json,
+                       std::function<void (juce::String)> onStatus,
+                       std::function<void (juce::File, juce::String)> onDone)
+{
+    bool expected = false;
+    if (! state->busy.compare_exchange_strong (expected, true))
+        return;
+    auto st = state;
+    juce::Thread::launch ([st, json, onStatus, onDone]
+    {
+        auto say = [onStatus] (const juce::String& m) { juce::MessageManager::callAsync ([onStatus, m] { onStatus (m); }); };
+        auto finish = [st, onDone] (const juce::File& f, const juce::String& err)
+        {
+            st->busy = false;
+            juce::MessageManager::callAsync ([onDone, f, err] { onDone (f, err); });
+        };
+        const auto err = ensureServer (*st, say);
+        if (err.isNotEmpty()) { finish ({}, err); return; }
+        say (juce::String::fromUTF8 ("Creando la voz gu\xc3\xad" "a cantada (s\xc3\xadlabas + melod\xc3\xad" "a)..."));
+        juce::var reply;
+        if (callServer (*st, say, "/sing", json, 30 * 60 * 1000, reply))
+        {
+            const auto path = reply["path"].toString();
+            if (path.isNotEmpty())
+            {
+                if (reply["note"].toString().isNotEmpty()) say (reply["note"].toString().trim());
+                finish (juce::File (path), {});
+            }
+            else finish ({}, "Error del servidor: " + reply["detail"].toString());
+        }
+        else
+            finish ({}, "No pude hablar con el servidor local.");
+    });
+}
+
 void SongClient::speak (const juce::String& text, const juce::String& voiceName, int rate,
                         std::function<void (juce::String)> onStatus,
                         std::function<void (juce::File, juce::String)> onDone)

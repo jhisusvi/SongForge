@@ -3013,7 +3013,7 @@ void MainComponent::saveViewSettings()
 std::vector<juce::TextButton*> MainComponent::toolbarButtons()
 {
     return { &newBtn, &audioBtn, &saveBtn, &openBtn, &exportBtn, &selBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn,
-             &pluginBtn, &songBtn, &mixBtn, &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &midiBtn, &mixerBtn,
+             &pluginBtn, &songBtn, &cantaBtn, &mixBtn, &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &midiBtn, &mixerBtn,
              &voicesBtn, &updBtn, &saveNowBtn, &profileBtn, &viewBtn };
 }
 
@@ -3334,7 +3334,7 @@ MainComponent::MainComponent()
     syncStripCount();
 
     for (auto* b : { &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &audioBtn, &saveBtn, &openBtn,
-                     &exportBtn, &pluginBtn, &songBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &selBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn, &saveNowBtn, &profileBtn, &viewBtn })
+                     &exportBtn, &pluginBtn, &songBtn, &cantaBtn, &midiBtn, &mixerBtn, &voicesBtn, &mixBtn, &selBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn, &newBtn, &updBtn, &saveNowBtn, &profileBtn, &viewBtn })
         addAndMakeVisible (b);
 
     rewindBtn.onClick = [this] { engine.rewind(); };
@@ -3347,6 +3347,7 @@ MainComponent::MainComponent()
     audioBtn.onClick  = [this] { showAudioSettings(); };
     pluginBtn.onClick = [this] { scanPlugins(); };
     songBtn.onClick   = [this] { openSongPanel(); };
+    cantaBtn.onClick  = [this] { openCanta(); };
     midiBtn.onClick   = [this] { showMidiMenu(); };
     mixerBtn.onClick  = [this] { openMixer(); };
     voicesBtn.onClick = [this] { openVoices(); };
@@ -3864,6 +3865,153 @@ void MainComponent::writeSongWithJhivi (const juce::String& idea, bool instrumen
         auto title = v["title"].toString().trim(), style = v["style"].toString().trim(), lyrics = v["lyrics"].toString().trim();
         if (style.isEmpty() && lyrics.isEmpty()) { cb ({}, {}, {}, U ("la respuesta no se entendi\xc3\xb3")); return; }
         cb (title, style, lyrics.replace ("\\n", "\n"), {});
+    });
+}
+
+// ---------------- Pillo Canta ----------------
+int MainComponent::addWavChannel (const juce::String& name, const juce::File& wav)
+{
+    if (! engine.addTrack()) return -1;
+    const int t = engine.getNumTracks() - 1;
+    engine.clearTrack (t);
+    auto& tr = engine.tracks[(size_t) t];
+    tr.name = name;
+    tr.armed = false; tr.solo = false; tr.mute = false;
+    const bool ok = engine.importFile (t, wav);
+    syncStripCount();
+    syncAll();
+    return ok ? t : -1;
+}
+
+juce::Array<float> MainComponent::projectPeaks (double perBeat)
+{
+    juce::Array<float> out;
+    const double sr = engine.getSampleRate(), bpm = juce::jmax (30.0, engine.bpm.load());
+    if (sr <= 0.0) return out;
+    const double spp = sr * 60.0 / bpm / perBeat;          // muestras por pico
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+    {
+        auto& t = engine.tracks[(size_t) i];
+        if (t.isInstrument.load()) continue;
+        const juce::ScopedTryLock sl (t.lock);
+        if (! sl.isLocked()) continue;
+        const int len = juce::jmin (t.length.load(), t.clip.getNumSamples());
+        if (len <= 0 || t.clip.getNumChannels() == 0) continue;
+        const float* d = t.clip.getReadPointer (0);
+        const int n = (int) std::ceil (len / spp);
+        while (out.size() < n) out.add (0.0f);
+        for (int k = 0; k < n; ++k)
+        {
+            const int a = (int) (k * spp), b = juce::jmin (len, (int) ((k + 1) * spp));
+            const int step = juce::jmax (1, (b - a) / 48);
+            float m = 0.0f;
+            for (int j = a; j < b; j += step) m = juce::jmax (m, std::abs (d[j]));
+            out.set (k, juce::jmax (out[k], m));
+        }
+    }
+    float mx = 0.0f; for (auto v : out) mx = juce::jmax (mx, v);
+    if (mx > 0.0f) for (auto& v : out) v /= mx;
+    return out;
+}
+
+void MainComponent::openCanta()
+{
+    if (cantaWin == nullptr)
+    {
+        cantaWin = std::make_unique<canta::CantaWindow>();
+        auto* p = cantaWin->panel;
+        juce::Component::SafePointer<MainComponent> sp (this);
+        p->onPlay = [sp] { if (sp != nullptr) sp->engine.play(); };
+        p->onStop = [sp] { if (sp != nullptr) sp->engine.stop(); };
+        p->onHome = [sp] { if (sp != nullptr) sp->engine.rewind(); };
+        p->getSeconds = [sp] { return sp != nullptr ? sp->engine.getPositionSeconds() : 0.0; };
+        p->getBpm = [sp] { return sp != nullptr ? sp->engine.bpm.load() : 95.0; };
+        p->onGenerate = [sp] (const juce::String& json, const canta::Settings& st) { if (sp != nullptr) sp->cantaGenerate (json, st); };
+        p->onWriteLyrics = [sp] (const juce::String& theme, int count, std::function<void (juce::String, juce::String)> cb)
+        {
+            if (sp == nullptr) return;
+            if (sp->llm.isBusy()) { cb ({}, U ("Jhivi est\xc3\xa1 ocupado, prueba en un momento")); return; }
+            const juce::String system = U (
+                "Eres Jhivi, letrista de m\xc3\xbasica urbana y latina en espa\xc3\xb1ol. Escribe letra para una melod\xc3\xad" "a ya hecha.\n"
+                "Responde SOLO con JSON: {\"lyrics\": \"...\"}\n"
+                "- Exactamente el n\xc3\xbamero de s\xc3\xadlabas cantadas que se pide (una por nota).\n"
+                "- Separa las s\xc3\xadlabas de una palabra con guion (gu\xc3\xad-a, no-che) y las palabras con espacios.\n"
+                "- Sin etiquetas, sin saltos de l\xc3\xadnea, sin signos raros. Natural y cantable.");
+            const juce::String user = U ("S\xc3\xadlabas: ") + juce::String (count) + U (". Tema: ") + (theme.isNotEmpty() ? theme : juce::String ("libre"));
+            sp->llm.ask (system, user, [cb] (juce::String json, juce::String err)
+            {
+                if (err.isNotEmpty()) { cb ({}, err); return; }
+                const auto text = juce::JSON::parse (json)["lyrics"].toString().trim();
+                if (text.isEmpty()) cb ({}, U ("la respuesta no se entendi\xc3\xb3"));
+                else cb (text, {});
+            });
+        };
+    }
+    {
+        VoiceLibrary lib;
+        juce::StringArray names, ids;
+        for (auto& v : lib.voices)
+        {
+            if (v.kind == "training") continue;
+            names.add (v.name + (v.kind == "trained" ? U ("  (entrenada)") : juce::String()));
+            ids.add (v.id);
+        }
+        cantaWin->panel->setVoices (names, ids, lib.activeId);
+    }
+    cantaWin->panel->setInstrumental (projectPeaks (8.0), 8.0);
+    cantaWin->setVisible (true);
+    cantaWin->toFront (true);
+}
+
+void MainComponent::cantaGenerate (const juce::String& json, const canta::Settings& st)
+{
+    if (songClient.isBusy())
+    {
+        cantaWin->panel->setStatus (U ("Espera: ya hay otra tarea de IA en marcha"));
+        return;
+    }
+    juce::Component::SafePointer<MainComponent> sp (this);
+    auto status = [sp] (juce::String m)
+    {
+        if (sp == nullptr) return;
+        sp->setStatus (m);
+        if (sp->cantaWin != nullptr) sp->cantaWin->panel->setBusy (true, m);
+    };
+    auto fail = [sp] (const juce::String& err)
+    {
+        if (sp == nullptr) return;
+        if (sp->cantaWin != nullptr) sp->cantaWin->panel->setBusy (false, U ("No sali\xc3\xb3: ") + err.upToFirstOccurrenceOf ("\n", false, false));
+        sp->showProblem ("Pillo Canta", err + U ("\n\nDetalle en: %USERPROFILE%\\SongForge\\canta.log"));
+    };
+    auto done = [sp] (const juce::String& name, const juce::File& wav)
+    {
+        if (sp == nullptr) return;
+        const int ch = sp->addWavChannel (name, wav);
+        if (sp->cantaWin != nullptr)
+            sp->cantaWin->panel->setBusy (false, ch >= 0 ? U ("Listo: canal \"") + name + "\"" : U ("Hecho, pero no pude crear el canal"));
+        sp->setStatus (U ("Pillo Canta: canal \"") + name + "\"");
+    };
+    cantaWin->panel->setBusy (true, U ("Empezando..."));
+    const auto voiceId = st.voiceId;
+    songClient.sing (json, status, [sp, voiceId, status, fail, done] (juce::File guide, juce::String err)
+    {
+        if (sp == nullptr) return;
+        if (err.isNotEmpty()) { fail (err); return; }
+        VoiceLibrary lib;
+        auto* v = voiceId.isNotEmpty() ? lib.find (voiceId) : nullptr;
+        if (v == nullptr) { done (U ("Canta - gu\xc3\xad" "a"), guide); return; }
+        SongClient::VoiceOptions opt;
+        opt.f0 = true;
+        opt.steps = juce::jlimit (10, 100, v->quality);
+        if (v->kind == "trained") { opt.checkpoint = v->checkpoint; opt.config = v->config; }
+        const auto name = "Canta - " + v->name.substring (0, 14);
+        status (U ("Pasando la gu\xc3\xad" "a por la voz \"") + v->name + "\"...");
+        sp->songClient.convertVoice (guide, juce::File (v->sample), opt, status,
+            [done, fail, name] (juce::File out, juce::String e2)
+            {
+                if (e2.isNotEmpty()) fail (e2);
+                else done (name, out);
+            });
     });
 }
 
@@ -5636,7 +5784,7 @@ void MainComponent::resized()
         struct Item { juce::Component* c; int w; int gapAfter; };
         const Item items[] = { { &newBtn, 70, 0 }, { &audioBtn, 80, 0 }, { &saveBtn, 76, 0 }, { &openBtn, 70, 0 }, { &exportBtn, 124, 8 },
                                { &selBtn, 140, 0 }, { &delBtn, 100, 0 }, { &silBtn, 116, 0 }, { &undoBtn, 110, 0 }, { &redoBtn, 110, 0 },
-                               { &editBtn, 84, 8 }, { &pluginBtn, 112, 0 }, { &songBtn, 132, 0 }, { &mixBtn, 140, 0 } };
+                               { &editBtn, 84, 8 }, { &pluginBtn, 112, 0 }, { &songBtn, 132, 0 }, { &cantaBtn, 104, 0 }, { &mixBtn, 140, 0 } };
         int total = 0;
         for (auto& it : items) total += it.w + it.gapAfter;
         const float f = juce::jlimit (0.6f, 1.0f, (float) row2.getWidth() / (float) total);
