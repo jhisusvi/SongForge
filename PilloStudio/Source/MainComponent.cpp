@@ -4796,7 +4796,7 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
     }
     if (! engine.tracks[(size_t) track].isInstrument.load())
         menu.addItem (9010, U ("Separar en pistas (voz, bater\xc3\xad" "a, bajo, otros)"));
-        menu.addItem (9011, U ("Separar voz limpia (para entrenar: sin instrumental, coros ni reverb)"));
+        menu.addItem (9017, U ("Separar voz limpia (para entrenar: sin instrumental, coros ni reverb)"));
     menu.addItem (1, U ("Buscar plugins VST3..."));
     if (engine.getNumTracks() > 1)
         menu.addItem (9020, U ("Borrar este canal..."));
@@ -4851,7 +4851,7 @@ void MainComponent::showFxMenu (int track, juce::Component* anchor)
             setStatus (insts[k].name + U (" cargado: ahora las notas suenan con \xc3\xa9l."));
             return;
         }
-        if (r == 9011)
+        if (r == 9017)
         {
             if (! startSeparation (track, false, {}, true))
                 setStatus (U ("No puedo separar: el canal no tiene audio o hay otra tarea de IA en curso."));

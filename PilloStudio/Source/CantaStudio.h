@@ -1105,7 +1105,7 @@ namespace canta
         void applyKey()
         {
             const int id = keyBox.getSelectedId();
-            if (id == 1) { roll.scaleRoot = detRoot; roll.scaleMinor = detMinor; if (detRoot < 0 && onDetectKey) onDetectKey(); }
+            if (id == 1) { roll.scaleRoot = detRoot; roll.scaleMinor = detMinor; }
             else if (id == 2) roll.scaleRoot = -1;
             else { roll.scaleRoot = (id - 10) % 12; roll.scaleMinor = id >= 22; }
             roll.repaint();
