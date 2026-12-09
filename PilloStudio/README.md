@@ -32,6 +32,9 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v68
+- **Pillo Canta, Voz de referencia** (tercer carril, debajo de Proyecto): clic y sube una voz limpia (archivo o un canal del proyecto). Pillo la pasa a **notas** en el piano roll (ignora el vibrato y los adornos muy cortos, rejilla de 1/16) y, si quieres, saca también la **letra** con Whisper y la reparte en sílabas sobre las notas (las notas extra de una palabra quedan como "+"). Lo que había antes se guarda en SongForge\canta\antes_de_referencia.json.
+
 ## v67
 - **Nuevo: Separar voz limpia (para entrenar)** en el menú FX de un canal. Saca la voz principal con 3 pasadas de modelos Roformer en tu GPU: 1) voz / instrumental, 2) quita coros y voces de fondo, 3) quita reverb y eco. Crea los canales "voz limpia", "coros" e "instrumental" y te dice dónde está el archivo para entrenar. Se instala una vez con **Instalar_Voz_Limpia.bat** (entorno propio, descarga unos 3-4 GB).
 - **Entrenar una voz ahora revisa los clips antes**: aparta los que tienen música o batería coladas, poca voz o están repetidos (quedan en la carpeta "descartados" de la voz, no se borran) y elige como muestra el clip limpio más largo.

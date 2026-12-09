@@ -179,8 +179,20 @@ namespace canta
         double viewBeats = 32.0, winStart = 0.0, winLen = 16.0;
         std::function<void (double)> onJump;          // clic: mover la zona visible del piano roll
         juce::Rectangle<int> laneArea;
-        void mouseDown (const juce::MouseEvent& e) override { jump (e.position.x); }
-        void mouseDrag (const juce::MouseEvent& e) override { jump (e.position.x); }
+        std::function<void()> onRef;                  // clic en "Voz de referencia"
+        juce::Rectangle<int> refRow;
+        juce::String refName;
+        juce::Array<float> refPeaks; double refPerBeat = 8.0;
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            if (refRow.contains (e.getPosition())) { if (onRef) onRef(); return; }
+            jump (e.position.x);
+        }
+        void mouseDrag (const juce::MouseEvent& e) override { if (! refRow.contains (e.getMouseDownPosition())) jump (e.position.x); }
+        void mouseMove (const juce::MouseEvent& e) override
+        {
+            setMouseCursor (refRow.contains (e.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+        }
         void jump (float x)
         {
             if (laneArea.isEmpty() || ! onJump) return;
@@ -204,18 +216,20 @@ namespace canta
                 g.drawText (juce::String (b + 1), (int) x + 3, ruler.getY(), 30, ruler.getHeight(), juce::Justification::centredLeft);
                 g.setColour (col::line); g.drawVerticalLine ((int) x, (float) ruler.getBottom() - 6, (float) ruler.getBottom()); g.setColour (col::dim);
             }
-            const int lh = r.getHeight() / 2;
-            for (int i = 0; i < 2; ++i)
+            const int lh = r.getHeight() / 3;
+            for (int i = 0; i < 3; ++i)
             {
                 auto n = names.removeFromTop (lh).reduced (6, 3);
                 auto lane = juce::Rectangle<int> (r.getX(), n.getY(), r.getWidth(), n.getHeight());
-                auto ac = i == 0 ? col::accent : col::blue;
+                auto ac = i == 0 ? col::accent : i == 1 ? col::blue : col::gold;
+                if (i == 2) refRow = n.getUnion (lane);
                 g.setColour (col::panel2); g.fillRoundedRectangle (n.toFloat(), 5.0f);
                 g.setColour (ac); g.fillRoundedRectangle (n.removeFromLeft (4).toFloat(), 2.0f);
                 g.setColour (col::text); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
-                g.drawText (i == 0 ? es ("Voz principal") : es ("Proyecto"), n.withTrimmedLeft (8).withHeight (n.getHeight() / 2 + 2), juce::Justification::bottomLeft);
+                g.drawText (i == 0 ? es ("Voz principal") : i == 1 ? es ("Proyecto") : es ("Voz de referencia"),
+                            n.withTrimmedLeft (8).withHeight (n.getHeight() / 2 + 2), juce::Justification::bottomLeft);
                 g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.5f)));
-                g.drawText (i == 0 ? voiceName : es ("lo que ya tienes"),
+                g.drawText (i == 0 ? voiceName : i == 1 ? es ("lo que ya tienes") : (refName.isNotEmpty() ? refName : es ("clic para subir")),
                             n.withTrimmedLeft (8).withTrimmedTop (n.getHeight() / 2 + 2), juce::Justification::topLeft);
 
                 g.setColour (ac.withAlpha (0.18f)); g.fillRoundedRectangle (lane.toFloat().reduced (0, 0), 4.0f);
@@ -229,6 +243,25 @@ namespace canta
                         float x1 = lane.getX() + lane.getWidth() * (float) ((nt.start + nt.len) / viewBeats);
                         float y = lane.getBottom() - 6 - (nt.pitch - 55) * (lane.getHeight() - 12) / 20.0f;
                         g.fillRoundedRectangle (x0, y - 1.5f, juce::jmax (2.0f, x1 - x0 - 1), 3.0f, 1.5f);
+                    }
+                }
+                else if (i == 2)
+                {
+                    if (refPeaks.isEmpty())
+                    {
+                        g.setColour (col::gold.withAlpha (0.9f)); g.setFont (juce::Font (juce::FontOptions (12.0f)));
+                        g.drawText (es ("Clic aqu\xc3\xad: sube una voz limpia y la paso a notas y letra en el piano roll"), lane, juce::Justification::centred);
+                    }
+                    else
+                    {
+                        g.setColour (ac.withAlpha (0.8f));
+                        for (int x = lane.getX() + 2; x < lane.getRight() - 2; x += 2)
+                        {
+                            const int k = (int) ((x - lane.getX()) / (double) lane.getWidth() * viewBeats * refPerBeat);
+                            if (k < 0 || k >= refPeaks.size()) continue;
+                            const float a = refPeaks[k] * (lane.getHeight() * 0.45f);
+                            g.drawVerticalLine (x, lane.getCentreY() - a, lane.getCentreY() + a);
+                        }
                     }
                 }
                 else if (instrumental.isEmpty())
@@ -778,6 +811,40 @@ namespace canta
         std::function<void (int)> onAudition;        // tocar una nota (teclado / al dibujar)
         std::function<void (const std::vector<Note>&)> onNotesChanged;   // para la melodia guia del motor
         std::function<void()> onDetectKey;           // pide detectar la tonalidad del proyecto
+        std::function<void (juce::Component*)> onRefVoice;   // subir voz de referencia -> notas + letra
+
+        void setReference (const juce::String& name, const juce::Array<float>& peaks, double perBeat)
+        {
+            lanes.refName = name; lanes.refPeaks = peaks; lanes.refPerBeat = perBeat; lanes.repaint();
+        }
+        // Respuesta del servidor: {notes:[{start,len,pitch,lyric}], text}
+        void loadMelody (const juce::var& reply)
+        {
+            auto* arr = reply["notes"].getArray();
+            if (arr == nullptr) return;
+            saveFile().getSiblingFile ("antes_de_referencia.json").replaceWithText (toJson());   // copia de lo que habia
+            notes.clear();
+            juce::StringArray words;
+            for (auto& o : *arr)
+            {
+                Note n; n.start = (double) o["start"]; n.len = juce::jmax (0.125, (double) o["len"]);
+                n.pitch = juce::jlimit (24, 108, (int) o["pitch"]);
+                n.lyric = o.getProperty ("lyric", "la").toString(); n.phon = Roll::toPhon (n.lyric);
+                if (! notes.empty()) { n.vibDepth = notes.back().vibDepth; }
+                notes.push_back (n);
+            }
+            const auto text = reply["text"].toString().trim();
+            if (text.isNotEmpty()) lyrics.setText (text, false);
+            double lo = 127, hi = 0;
+            for (auto& n : notes) { lo = juce::jmin (lo, (double) n.pitch); hi = juce::jmax (hi, (double) n.pitch); }
+            if (! notes.empty())
+            {
+                const int span = juce::jmax (roll.highPitch - roll.lowPitch, (int) (hi - lo) + 6);
+                roll.lowPitch = juce::jlimit (12, 120 - span, (int) ((lo + hi) / 2) - span / 2); roll.highPitch = roll.lowPitch + span;
+                roll.viewStart = juce::jmax (0.0, std::floor (notes.front().start / 4.0) * 4.0);
+            }
+            roll.selected = -1; showNote (-1); syncLanes(); save(); notesChanged(); repaint();
+        }
         bool guideWanted() const { return bGuide.active; }
 
         // Tonalidad detectada del instrumental (root 0..11, -1 = no se pudo)
@@ -812,6 +879,7 @@ namespace canta
             roll.onChanged = [this] { syncLanes(); save(); notesChanged(); };
             roll.onAudition = [this] (int p) { if (onAudition) onAudition (p); };
             lanes.onJump = [this] (double b) { roll.viewStart = juce::jmax (0.0, b); roll.repaint(); syncLanes(); };
+            lanes.onRef = [this] { if (onRefVoice) onRefVoice (&lanes); };
             side.onNoteKnob = [this]
             {
                 if (roll.selected >= 0 && roll.selected < (int) notes.size()) side.writeNote (notes[(size_t) roll.selected]);
@@ -937,7 +1005,7 @@ namespace canta
             statusArea = t.reduced (12, 0);
 
             side.setBounds (r.removeFromRight (318));
-            lanes.setBounds (r.removeFromTop (118));
+            lanes.setBounds (r.removeFromTop (156));
             bottom = r.removeFromBottom (52);
             auto lb = bottom.reduced (10, 9); lb.removeFromLeft (50);
             bClear.setBounds (lb.removeFromRight (100)); lb.removeFromRight (8);

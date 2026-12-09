@@ -707,6 +707,9 @@ private:
     juce::Array<float> projectPeaks (double perBeat);
     void detectProjectKey();                                            // tonalidad del audio del proyecto (para Pillo Canta)
     void pushCantaGuide();
+    void cantaReference (juce::Component* target);                     // voz de referencia -> notas + letra
+    void cantaReferenceFrom (const juce::File& wav, const juce::String& name, bool lyrics, bool tempFile);
+    bool cantaRefLyrics = true;
     std::unique_ptr<canta::CantaWindow> cantaWin;
     void addInstrumentTrack();
     void openRoll (int track);

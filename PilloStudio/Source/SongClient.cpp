@@ -232,6 +232,41 @@ void SongClient::convertVoice (const juce::File& source, const juce::File& refer
     });
 }
 
+void SongClient::melody (const juce::File& wav, double bpm, bool lyrics,
+                         std::function<void (juce::String)> onStatus,
+                         std::function<void (juce::var, juce::String)> onDone)
+{
+    bool expected = false;
+    if (! state->busy.compare_exchange_strong (expected, true))
+        return;
+    auto st = state;
+    juce::Thread::launch ([st, wav, bpm, lyrics, onStatus, onDone]
+    {
+        auto say = [onStatus] (const juce::String& m) { juce::MessageManager::callAsync ([onStatus, m] { onStatus (m); }); };
+        auto finish = [st, onDone] (const juce::var& v, const juce::String& err)
+        {
+            st->busy = false;
+            juce::MessageManager::callAsync ([onDone, v, err] { onDone (v, err); });
+        };
+        const auto err = ensureServer (*st, say);
+        if (err.isNotEmpty()) { finish ({}, err); return; }
+        say (lyrics ? juce::String::fromUTF8 ("Pasando la voz a notas y sacando la letra... (1-2 min)")
+                    : juce::String::fromUTF8 ("Pasando la voz a notas..."));
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("path", wav.getFullPathName());
+        obj->setProperty ("bpm", bpm);
+        obj->setProperty ("lyrics", lyrics);
+        juce::var reply;
+        if (callServer (*st, say, "/melody", juce::JSON::toString (juce::var (obj)), 30 * 60 * 1000, reply))
+        {
+            if (reply["notes"].isArray()) finish (reply, {});
+            else finish ({}, "Error del servidor: " + reply["detail"].toString());
+        }
+        else
+            finish ({}, "No pude hablar con el servidor local.");
+    });
+}
+
 void SongClient::sing (const juce::String& json,
                        std::function<void (juce::String)> onStatus,
                        std::function<void (juce::File, juce::String)> onDone)

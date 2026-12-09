@@ -3936,6 +3936,7 @@ void MainComponent::openCanta()
         p->onAudition = [sp] (int pitch) { if (sp != nullptr) sp->engine.auditionNote (pitch); };
         p->onNotesChanged = [sp] (const std::vector<canta::Note>&) { if (sp != nullptr) sp->pushCantaGuide(); };
         p->onDetectKey = [sp] { if (sp != nullptr) sp->detectProjectKey(); };
+        p->onRefVoice = [sp] (juce::Component* c) { if (sp != nullptr) sp->cantaReference (c); };
         p->onWriteLyrics = [sp] (const juce::String& theme, int count, std::function<void (juce::String, juce::String)> cb)
         {
             if (sp == nullptr) return;
@@ -3972,6 +3973,101 @@ void MainComponent::openCanta()
     detectProjectKey();
     cantaWin->setVisible (true);
     cantaWin->toFront (true);
+}
+
+void MainComponent::cantaReference (juce::Component* target)
+{
+    juce::PopupMenu m, chans;
+    m.addSectionHeader (U ("Voz de referencia: la paso a notas para Pillo Canta"));
+    m.addItem (1, U ("Subir un archivo de voz (wav, mp3, flac)..."));
+    std::vector<int> ids;
+    for (int i = 0; i < engine.getNumTracks(); ++i)
+    {
+        auto& t = engine.tracks[(size_t) i];
+        if (t.isInstrument.load() || t.length.load() <= 0) continue;
+        chans.addItem (100 + i, t.name);
+    }
+    m.addSubMenu (U ("Usar un canal del proyecto"), chans, chans.getNumItems() > 0);
+    m.addSeparator();
+    m.addItem (2, U ("Sacar tambi\xc3\xa9n la letra (s\xc3\xadlabas en las notas)"), true, cantaRefLyrics);
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target), [this] (int r)
+    {
+        if (r == 2) { cantaRefLyrics = ! cantaRefLyrics; return; }
+        if (r == 1)
+        {
+            chooser = std::make_unique<juce::FileChooser> (U ("Voz de referencia (mejor una voz limpia)"),
+                          juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("output"),
+                          "*.wav;*.mp3;*.flac;*.aiff;*.ogg");
+            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                                  [this] (const juce::FileChooser& fc)
+            {
+                const auto f = fc.getResult();
+                if (f.existsAsFile()) cantaReferenceFrom (f, f.getFileNameWithoutExtension(), cantaRefLyrics, false);
+            });
+            return;
+        }
+        if (r >= 100)
+        {
+            const int t = r - 100;
+            if (t >= engine.getNumTracks()) return;
+            const auto wav = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("output")
+                                 .getChildFile ("canta_ref_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
+            wav.getParentDirectory().createDirectory();
+            if (! engine.saveTrackWav (t, wav)) { setStatus (U ("No pude preparar el audio de ese canal.")); return; }
+            cantaReferenceFrom (wav, engine.tracks[(size_t) t].name, cantaRefLyrics, true);
+        }
+    });
+}
+
+void MainComponent::cantaReferenceFrom (const juce::File& wav, const juce::String& name, bool lyrics, bool tempFile)
+{
+    if (cantaWin == nullptr) return;
+    auto* p = cantaWin->panel;
+    if (songClient.isBusy()) { p->setStatus (U ("Espera: ya hay otra tarea de IA en marcha")); return; }
+    // picos para dibujar la voz en su carril
+    {
+        juce::AudioFormatManager fm; fm.registerBasicFormats();
+        if (std::unique_ptr<juce::AudioFormatReader> rd (fm.createReaderFor (wav)); rd != nullptr)
+        {
+            const double bpm = juce::jmax (30.0, engine.bpm.load()), perBeat = 8.0;
+            const double spp = rd->sampleRate * 60.0 / bpm / perBeat;
+            const int n = (int) std::ceil (rd->lengthInSamples / spp);
+            juce::Array<float> pk;
+            float mx = 0.0f;
+            for (int k = 0; k < juce::jmin (n, 20000); ++k)
+            {
+                float lo = 0, hi = 0, lo2 = 0, hi2 = 0;
+                rd->readMaxLevels ((juce::int64) (k * spp), (juce::int64) spp, lo, hi, lo2, hi2);
+                const float v = juce::jmax (juce::jmax (std::abs (lo), std::abs (hi)), juce::jmax (std::abs (lo2), std::abs (hi2)));
+                pk.add (v); mx = juce::jmax (mx, v);
+            }
+            if (mx > 0) for (auto& v : pk) v /= mx;
+            p->setReference (name, pk, perBeat);
+        }
+    }
+    juce::Component::SafePointer<MainComponent> sp (this);
+    p->setBusy (true, U ("Empezando..."));
+    songClient.melody (wav, engine.bpm.load(), lyrics,
+        [sp] (juce::String m) { if (sp != nullptr && sp->cantaWin != nullptr) sp->cantaWin->panel->setBusy (true, m); },
+        [sp, wav, tempFile] (juce::var reply, juce::String err)
+        {
+            if (tempFile) wav.deleteFile();
+            if (sp == nullptr || sp->cantaWin == nullptr) return;
+            auto* p = sp->cantaWin->panel;
+            if (err.isNotEmpty())
+            {
+                p->setBusy (false, U ("No sali\xc3\xb3: ") + err.upToFirstOccurrenceOf ("\n", false, false));
+                sp->showProblem ("Pillo Canta", err);
+                return;
+            }
+            p->loadMelody (reply);
+            const int n = reply["notes"].isArray() ? reply["notes"].getArray()->size() : 0;
+            juce::String msg = juce::String (n) + U (" notas en el piano roll");
+            if (reply["text"].toString().isNotEmpty()) msg << U (" con la letra");
+            if (reply["note"].toString().isNotEmpty()) msg << ". " << reply["note"].toString();
+            p->setBusy (false, msg + U (". Lo que hab\xc3\xad" "a antes est\xc3\xa1 en canta\\antes_de_referencia.json"));
+            sp->detectProjectKey();
+        });
 }
 
 void MainComponent::pushCantaGuide()

@@ -636,6 +636,65 @@ def stt(req: SttRequest):
     return {"text": reply.get("text", "")}
 
 
+class MelodyRequest(BaseModel):
+    path: str              # voz limpia (wav)
+    bpm: float = 95.0
+    lyrics: bool = True    # sacar tambien la letra con Whisper
+    lang: str = "es"
+
+
+@app.post("/melody")
+def melody(req: MelodyRequest):
+    """Pillo Canta: voz cantada -> notas (y letra repartida en silabas)."""
+    global _stt_proc, _stt_last
+    import json as _json
+    from syllables import assign_lyrics
+    cfg = read_config()
+    py = cfg.get("seedvc_python", "")
+    if not py or not Path(py).exists():
+        raise HTTPException(status_code=500, detail="Hace falta el entorno de voz: ejecuta Instalar_Voz.bat")
+    src = Path(req.path)
+    if not src.exists():
+        raise HTTPException(status_code=400, detail="No encuentro el audio de la voz")
+    out = OUT_DIR / f"melodia_{int(time.time() * 1000)}.json"
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    pr = subprocess.run([py, str(Path(__file__).with_name("melody.py")), str(src), str(out), str(req.bpm)],
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        creationflags=flags, env=_hf_env(), timeout=1800)
+    if pr.returncode != 0 or not out.exists():
+        lines = [l.strip() for l in (pr.stderr or "").splitlines() if l.strip()] or ["error desconocido"]
+        raise HTTPException(status_code=500, detail="No pude sacar la melodia: " + " | ".join(lines[-3:]))
+    data = _json.loads(out.read_text(encoding="utf-8"))
+    notes = data.get("notes", [])
+    text, note = "", ""
+    if req.lyrics and notes:
+        try:
+            with _stt_lock:
+                _stt_last = time.time()
+                if _stt_proc is None or _stt_proc.poll() is not None:
+                    _stt_start()
+                _stt_proc.stdin.write(_json.dumps({"path": data["wav16"], "lang": req.lang, "words": True}) + "\n")
+                _stt_proc.stdin.flush()
+                line = _stt_proc.stdout.readline()
+                _stt_last = time.time()
+            reply = _json.loads(line) if line else {"error": "el dictado se cerro"}
+            if "error" in reply:
+                note = "No pude sacar la letra (" + reply["error"] + "): solo melodia."
+            else:
+                text = reply.get("text", "")
+                assign_lyrics(notes, reply.get("words", []), 60.0 / max(30.0, req.bpm))
+        except HTTPException as exc:
+            note = "No pude sacar la letra (" + str(exc.detail) + "): solo melodia."
+    for n in notes:
+        n.setdefault("lyric", "la")
+    try:
+        out.unlink()
+        Path(data["wav16"]).unlink()
+    except OSError:
+        pass
+    return {"notes": notes, "text": text, "note": note}
+
+
 @app.get("/health")
 def health():
     return {"ok": True}

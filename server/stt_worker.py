@@ -49,10 +49,15 @@ def main():
             if len(audio) < 1600:
                 print(json.dumps({"text": ""}), flush=True)
                 continue
+            words = bool(req.get("words"))
             res = model.transcribe(audio, language=req.get("lang", "es"), fp16=(device == "cuda"),
                                    task="transcribe", condition_on_previous_text=False,
-                                   initial_prompt=req.get("prompt") or None)
-            print(json.dumps({"text": res.get("text", "").strip()}, ensure_ascii=False), flush=True)
+                                   initial_prompt=req.get("prompt") or None, word_timestamps=words)
+            out = {"text": res.get("text", "").strip()}
+            if words:                     # palabras con su tiempo (para repartir la letra en las notas)
+                out["words"] = [[w.get("word", "").strip(), float(w.get("start", 0)), float(w.get("end", 0))]
+                                for seg in res.get("segments", []) for w in seg.get("words", [])]
+            print(json.dumps(out, ensure_ascii=False), flush=True)
         except Exception as exc:  # el servidor le pasa el error a Pillo Studio
             print(json.dumps({"error": str(exc)}), flush=True)
 
