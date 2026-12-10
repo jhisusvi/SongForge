@@ -274,6 +274,15 @@ def _convert_impl(req: ConvertRequest):
         lines = [l.strip() for l in proc.stderr.strip().splitlines() if l.strip()] or ["error desconocido"]
         tail = " | ".join(lines[-6:])
         raise HTTPException(status_code=500, detail="Fallo el cambio de voz: " + tail)
+    # repaso: misma duracion y volumen que la original, sin colas inventadas, sin graves de mas y sin saturar
+    try:
+        post = subprocess.run([py, str(Path(__file__).with_name("vc_post.py")), str(wavs[0]), req.source],
+                              capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              creationflags=flags, env=_hf_env(), timeout=900)
+        with open(Path.home() / "SongForge" / "convert.log", "a", encoding="utf-8") as log:
+            log.write("repaso: " + (post.stdout or "") + (post.stderr or "")[-800:] + "\n")
+    except Exception:  # noqa: BLE001
+        pass
     return {"path": str(wavs[0])}
 
 
