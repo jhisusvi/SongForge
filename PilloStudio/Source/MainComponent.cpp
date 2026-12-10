@@ -6012,6 +6012,12 @@ void MainComponent::showAudioSettings()
 
 void MainComponent::timerCallback()
 {
+    // nombres de los canales para elegir el "canal que manda" en Pillo Hueco
+    {
+        juce::StringArray nm;
+        for (int i = 0; i < engine.getNumTracks(); ++i) nm.add (engine.tracks[(size_t) i].name);
+        if (nm != builtin::sideChain().names) builtin::sideChain().names = nm;
+    }
     // Pillo Canta: la melodia guia solo suena con su ventana abierta
     engine.guideOn = cantaWin != nullptr && cantaWin->isVisible() && cantaWin->panel->guideWanted();
     // nombre del proyecto en la barra de titulo de la ventana

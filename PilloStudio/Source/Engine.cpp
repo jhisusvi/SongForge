@@ -430,6 +430,46 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
         for (int ch = 0; ch < busBuf.getNumChannels(); ++ch)
             juce::FloatVectorOperations::clear (busBuf.getWritePointer (ch), m);
 
+        // sidechain entre canales (Pillo Hueco): audio de cada canal en este trozo, antes de sus efectos
+        {
+            auto& hub = builtin::sideChain();
+            const int nt = juce::jmin (maxTracks, builtin::SideChainHub::maxT);
+            hub.numTracks = nt;
+            hub.len = juce::jmin (m, hub.buf.getNumSamples());
+            for (int ti = 0; ti < nt; ++ti)
+            {
+                auto& t = tracks[(size_t) ti];
+                float* d0 = hub.buf.getWritePointer (2 * ti);
+                float* d1 = hub.buf.getWritePointer (2 * ti + 1);
+                if (t.isInstrument.load()) continue;           // los instrumentos se copian al renderizarse
+                bool got = false;
+                if (running && active[ti])
+                {
+                    const juce::ScopedTryLock sl (t.lock);
+                    const int len = t.length.load();
+                    if (sl.isLocked() && len > 0 && t.clip.getNumChannels() >= 2)
+                    {
+                        const float* c0 = t.clip.getReadPointer (0);
+                        const float* c1 = t.clip.getReadPointer (1);
+                        const juce::int64 base = start + done;
+                        for (int i = 0; i < hub.len.load(); ++i)
+                        {
+                            const juce::int64 idx = base + i;
+                            const bool inside = idx >= 0 && idx < len;
+                            d0[i] = inside ? c0[idx] : 0.0f;
+                            d1[i] = inside ? c1[idx] : 0.0f;
+                        }
+                        got = true;
+                    }
+                }
+                if (! got)
+                {
+                    juce::FloatVectorOperations::clear (d0, hub.len.load());
+                    juce::FloatVectorOperations::clear (d1, hub.len.load());
+                }
+            }
+        }
+
         for (int oi = 0; oi < maxTracks; ++oi)
         {
             const int ti = order[oi];
@@ -442,6 +482,11 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
             if (t.isInstrument.load())
             {
                 renderInstrument (t, l, r, m, base, running, doPanic && done == 0);
+                if (ti < builtin::SideChainHub::maxT && m <= builtin::sideChain().buf.getNumSamples())
+                {
+                    juce::FloatVectorOperations::copy (builtin::sideChain().buf.getWritePointer (2 * ti), l, m);
+                    juce::FloatVectorOperations::copy (builtin::sideChain().buf.getWritePointer (2 * ti + 1), r, m);
+                }
             }
             else
             {

@@ -24,6 +24,8 @@ def main() -> int:
     models = Path.home() / "SongForge" / "modelos_separador"
     models.mkdir(parents=True, exist_ok=True)
 
+    import torch
+    print("GPU:", torch.cuda.is_available(), flush=True)
     from audio_separator.separator import Separator
     sep = Separator(output_dir=str(out), model_file_dir=str(models), output_format="WAV", log_level=30)
     cur = src

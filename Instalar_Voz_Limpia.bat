@@ -58,6 +58,8 @@ if errorlevel 1 (
   pause
   exit /b 1
 )
+rem audio-separator puede cambiar torch por uno sin GPU: se vuelve a poner el de CUDA
+"%PY%" -m pip install --force-reinstall --no-deps torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
 echo.
 echo Descargando los 3 modelos (voz, coros, reverb)...
 "%PY%" -c "import torch,os; from audio_separator.separator import Separator; d=os.path.join(os.path.expanduser('~'),'SongForge','modelos_separador'); s=Separator(model_file_dir=d, log_level=30); [s.load_model(m) for m in ('vocals_mel_band_roformer.ckpt','mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt','dereverb_mel_band_roformer_anvuew_sdr_19.1729.ckpt')]; print('Voz limpia OK - GPU:', torch.cuda.is_available())"

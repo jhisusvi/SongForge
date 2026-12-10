@@ -32,6 +32,12 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v70
+- **Nuevo: Pillo Doble** (doblador de voces): hasta 4 copias de la voz, cada una con ganancia, panorama, retardo, afinación en cents, movimiento y velocidad; señal directa, realimentación, EQ de graves/agudos para las copias y salida. Pantallas de campo estéreo, retardo/afinación y EQ. 6 presets.
+- **Nuevo: Pillo Hueco** (hace sitio a otro canal): en "Canal que manda" eliges el canal que debe destacar (por ejemplo la voz) y baja en este canal solo esas frecuencias, en 16 bandas y sin latencia. Cantidad, Desde/Hasta, Congelar, Dónde (centro/lados, L/R o M/S), Ataque y Liberación; pantalla en vivo. 4 presets.
+- El motor ahora pasa el audio de cada canal a los plugins de otros canales (sidechain), para Pillo Hueco.
+- Instalar_Voz_Limpia.bat vuelve a poner torch con GPU después de instalar el separador, y nuevo **Arreglar_Voz_Limpia.bat** para quien ya lo instaló (la separación iba por el procesador y era muy lenta).
+
 ## v69
 - Arreglado: abrir **Pillo Canta** cerraba Pillo Studio cuando el proyecto no tenía audio (la detección de tonalidad se llamaba a sí misma sin parar).
 - Arreglado: **Separar voz limpia (para entrenar)** hacía "Audio a MIDI" (las dos opciones del menú FX compartían número).
