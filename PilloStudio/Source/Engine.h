@@ -106,9 +106,22 @@ public:
         const juce::SpinLock::ScopedLockType sl (guideLock);
         guideNotes = std::move (n);
     }
+    // curva de tono dibujada (semitonos, 32 valores por tiempo)
+    void setGuidePitchCurve (std::vector<float> semis)
+    {
+        const juce::SpinLock::ScopedLockType sl (guideLock);
+        guideSemis = std::move (semis);
+    }
     void auditionNote (int pitch, double seconds = 0.5) { auditionPitch = pitch; auditionLeft = (int) (seconds * sampleRate); }
     std::atomic<bool> guideOn { false };
     std::atomic<float> guideLevel { 0.3f };
+    // Pillo Canta: voz de referencia que suena con la reproduccion, y silenciar el proyecto
+    void setGuideReference (juce::AudioBuffer<float>&& b)
+    {
+        const juce::SpinLock::ScopedLockType sl (guideLock);
+        guideRef = std::move (b);
+    }
+    std::atomic<bool> guideRefOn { false }, cantaMuteProject { false };
     // Dictado para Jhivi: copia el microfono (sin grabar en ningun canal) mientras esta activo
     void startDictation() { dictFifo.reset(); dictating = true; }
     void stopDictation()  { dictating = false; }
@@ -253,6 +266,8 @@ private:
     void renderGuide (float* outL, float* outR, int n, juce::int64 start, bool running);
     juce::SpinLock guideLock;
     std::vector<GuideNote> guideNotes;
+    juce::AudioBuffer<float> guideRef;
+    std::vector<float> guideSemis;
     std::atomic<int> auditionPitch { -1 }, auditionLeft { 0 };
     double guidePhase = 0.0, guideHz = 0.0;
     float guideEnv = 0.0f;

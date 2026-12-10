@@ -510,6 +510,29 @@ def _speakable(syl: str) -> str:
     return t
 
 
+def _phon_text(phon: str) -> str:
+    """Fonemas de Pillo Canta (k e, ch i, x o...) -> texto que la voz de Windows lee igual."""
+    ps = [p for p in re.split(r"[\s\[\],]+", str(phon).lower()) if p]
+    out = ""
+    for i, p in enumerate(ps):
+        nxt = ps[i + 1] if i + 1 < len(ps) else ""
+        if p == "k":
+            out += "qu" if nxt in ("e", "i") else "c"
+        elif p == "x":
+            out += "j"
+        elif p == "g":
+            out += "gu" if nxt in ("e", "i") else "g"
+        elif p == "s":
+            out += "s"
+        elif p == "rr":
+            out += "rr" if out else "r"
+        elif p == "y":
+            out += "y"
+        else:
+            out += p
+    return out or "la"
+
+
 def _ensure_pyworld(py: str):
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     chk = subprocess.run([py, "-c", "import pyworld, soundfile, librosa"], capture_output=True, text=True,
@@ -544,7 +567,7 @@ def sing(req: SingRequest):
             n["lyric"] = "+"
             texts.append(None)
             continue
-        sp = _speakable(lyr)
+        sp = _phon_text(n["phon"]) if n.get("phon") else _speakable(lyr)
         if not any(c in _VOWELS for c in sp) and texts and texts[-1]:
             texts[-1] = texts[-1] + sp
             n["lyric"] = "+"

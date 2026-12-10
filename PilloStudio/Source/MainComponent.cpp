@@ -3932,6 +3932,8 @@ void MainComponent::openCanta()
         p->onHome = [sp] { if (sp != nullptr) sp->engine.rewind(); };
         p->getSeconds = [sp] { return sp != nullptr ? sp->engine.getPositionSeconds() : 0.0; };
         p->getBpm = [sp] { return sp != nullptr ? sp->engine.bpm.load() : 95.0; };
+        p->isPlaying = [sp] { return sp != nullptr && sp->engine.isPlaying(); };
+        p->onSeek = [sp] (double secs) { if (sp != nullptr) sp->engine.setPositionFraction (juce::jmax (0.0, secs)); };
         p->onGenerate = [sp] (const juce::String& json, const canta::Settings& st) { if (sp != nullptr) sp->cantaGenerate (json, st); };
         p->onAudition = [sp] (int pitch) { if (sp != nullptr) sp->engine.auditionNote (pitch); };
         p->onNotesChanged = [sp] (const std::vector<canta::Note>&) { if (sp != nullptr) sp->pushCantaGuide(); };
@@ -4043,6 +4045,20 @@ void MainComponent::cantaReferenceFrom (const juce::File& wav, const juce::Strin
             }
             if (mx > 0) for (auto& v : pk) v /= mx;
             p->setReference (name, pk, perBeat);
+            // la voz de referencia tambien suena al reproducir (a la frecuencia del motor)
+            const double esr = engine.getSampleRate() > 0 ? engine.getSampleRate() : rd->sampleRate;
+            const int srcLen = (int) juce::jmin ((juce::int64) (rd->sampleRate * 600.0), rd->lengthInSamples);
+            juce::AudioBuffer<float> src (2, juce::jmax (1, srcLen));
+            rd->read (&src, 0, srcLen, 0, true, true);
+            const double ratio = rd->sampleRate / esr;
+            const int outLen = (int) (srcLen / ratio);
+            juce::AudioBuffer<float> res (2, juce::jmax (1, outLen));
+            for (int c = 0; c < 2; ++c)
+            {
+                juce::LagrangeInterpolator li;
+                li.process (ratio, src.getReadPointer (c), res.getWritePointer (c), outLen);
+            }
+            engine.setGuideReference (std::move (res));
         }
     }
     juce::Component::SafePointer<MainComponent> sp (this);
@@ -4076,6 +4092,9 @@ void MainComponent::pushCantaGuide()
     std::vector<Engine::GuideNote> g;
     for (auto& n : cantaWin->panel->notes) g.push_back ({ n.start, n.len, n.pitch });
     engine.setGuideNotes (std::move (g));
+    std::vector<float> semis;
+    for (float v : cantaWin->panel->curves.v[0]) semis.push_back (v * 2.0f);      // la curva de Tono va de -2 a +2 semitonos
+    engine.setGuidePitchCurve (std::move (semis));
 }
 
 // Tonalidad del audio del proyecto: croma por FFT + perfiles de Krumhansl (mayor / menor)
@@ -6019,7 +6038,12 @@ void MainComponent::timerCallback()
         if (nm != builtin::sideChain().names) builtin::sideChain().names = nm;
     }
     // Pillo Canta: la melodia guia solo suena con su ventana abierta
-    engine.guideOn = cantaWin != nullptr && cantaWin->isVisible() && cantaWin->panel->guideWanted();
+    {
+        const bool open = cantaWin != nullptr && cantaWin->isVisible() && ! cantaWin->isMinimised();
+        engine.guideOn = open && cantaWin->panel->guideWanted();
+        engine.cantaMuteProject = open && cantaWin->panel->projectMuted();
+        engine.guideRefOn = open && cantaWin->panel->referenceWanted();
+    }
     // nombre del proyecto en la barra de titulo de la ventana
     {
         const auto title = juce::String ("Pillo Studio  -  ")

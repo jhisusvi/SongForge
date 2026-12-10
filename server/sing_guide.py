@@ -121,6 +121,7 @@ def build(req):
     G = np.zeros(total)          # ganancia por frame
     PITCH = np.zeros(total)      # nota MIDI objetivo por frame (0 = nada)
     CURVE = np.zeros(total)      # tono final (MIDI con decimales) por frame
+    VIB = np.zeros(total)        # vibrato por frame (se dosifica con la curva "vibrato")
 
     cache = {}
     prev = None                  # (frame final, midi, ultima fila sp, ultima fila ap)
@@ -204,12 +205,32 @@ def build(req):
             depth = float(n.get("vib", 0.4)) * 0.7 * (1.0 - 0.7 * urban) * (1.0 - 0.6 * whisper)
             rate = 4.5 + float(n.get("vibRate", 0.5)) * 3.0
             ramp = np.clip((tt - 0.28) / 0.3, 0, 1)
-            curve += depth * ramp * np.sin(2 * np.pi * rate * np.maximum(tt - 0.28, 0))
+            vib = depth * ramp * np.sin(2 * np.pi * rate * np.maximum(tt - 0.28, 0))
+        else:
+            vib = np.zeros(len(t_frames))
         mask = PITCH[t_frames] == midi
         CURVE[t_frames[mask]] = curve[mask]
+        VIB[t_frames[mask]] = vib[mask]
         prev = (e_f, midi, SP[e_f - cd_len - 1].copy(), AP[e_f - cd_len - 1].copy())
 
     curve = CURVE
+    # curvas dibujadas en Pillo Canta (32 valores por tiempo, -1..1)
+    cv = req.get("curves") or {}
+    res = float(cv.get("res", 32) or 32)
+    frame_beat = (np.arange(total) * FPS) / spb
+
+    def lane(name):
+        arr = np.asarray(cv.get(name) or [], dtype=float)
+        if arr.size == 0:
+            return None
+        xs = np.arange(arr.size) / res
+        return np.interp(frame_beat, xs, arr, left=0.0, right=0.0)
+
+    c_pitch, c_vol, c_breath, c_tens, c_form, c_fals = (lane(k) for k in ("pitch", "energy", "air", "tension", "formant", "falsetto"))
+    c_vib = lane("vibrato")
+    curve = curve + VIB * (np.maximum(0.0, 1.0 + c_vib) if c_vib is not None else 1.0)
+    if c_pitch is not None:
+        curve = curve + c_pitch * 2.0                      # +-2 semitonos
     # deriva lenta y natural (+-6 cents)
     drift = np.cumsum(rng.normal(0, 1, total))
     drift = np.convolve(drift - np.convolve(drift, np.ones(120) / 120, "same"), np.ones(30) / 30, "same")
@@ -219,25 +240,63 @@ def build(req):
     # envolvente: suaviza entradas/salidas de cada frase
     g = np.convolve(G, np.ones(5) / 5, "same")
     level = 1.0 - 0.35 * soft + 0.25 * power - 0.3 * whisper
+    if c_vol is not None:
+        g = g * 10.0 ** (c_vol * 12.0 / 20.0)               # energia: +-12 dB
+    if c_fals is not None:
+        g = g * 10.0 ** (-np.maximum(c_fals, 0) * 3.0 / 20.0)   # el falsete suena algo mas flojo
     SP *= (np.maximum(g, 1e-3) * level)[:, None] ** 2
 
     # timbre: genero (formantes), brillo y aire
     freqs = np.linspace(0, FS / 2, SP.shape[1])
-    alpha = 2.0 ** ((gender - 0.5) * 0.5)
-    if abs(alpha - 1.0) > 1e-3:
-        src = np.clip(freqs / alpha, 0, FS / 2)
-        idx = src / (FS / 2) * (SP.shape[1] - 1)
-        SP = np.array([np.interp(idx, np.arange(SP.shape[1]), row) for row in SP])
+    base_exp = (gender - 0.5) * 0.5
+    form = base_exp + (c_form * 0.3 if c_form is not None else 0.0)
+    form = np.broadcast_to(np.asarray(form, dtype=float), (total,))
+    if np.max(np.abs(form)) > 1e-3:
+        bins_idx = np.arange(SP.shape[1])
+        for t in range(total):
+            a_t = 2.0 ** form[t]
+            if abs(a_t - 1.0) < 1e-3:
+                continue
+            idx = np.clip(freqs / a_t, 0, FS / 2) / (FS / 2) * (SP.shape[1] - 1)
+            SP[t] = np.interp(idx, bins_idx, SP[t])
     tilt_amt = bright * 0.5 + 0.35 * power - 0.35 * soft
-    if abs(tilt_amt) > 1e-3:
-        tilt = np.clip((np.maximum(freqs, 200) / 1500.0) ** tilt_amt, 0.25, 4.0)
-        SP *= tilt[None, :]
+    tilt_t = tilt_amt + (c_tens * 0.6 if c_tens is not None else np.zeros(total))
+    if c_vol is not None:
+        tilt_t = tilt_t + c_vol * 0.15                      # mas energia = algo mas brillante
+    if c_fals is not None:
+        tilt_t = tilt_t - c_fals * 0.45                     # falsete: menos armonicos altos
+    if np.max(np.abs(tilt_t)) > 1e-3:
+        logf = np.log(np.maximum(freqs, 200) / 1500.0)
+        SP *= np.clip(np.exp(np.outer(tilt_t, logf)), 0.25, 4.0)
     air = np.clip(0.15 * soft + 0.75 * whisper + np.mean([n.get("breath", 0.2) for n in notes]) * 0.4, 0, 0.95)
-    AP = 1.0 - (1.0 - AP) * (1.0 - air)
+    air_t = air + (c_breath * 0.5 if c_breath is not None else 0.0)
+    if c_fals is not None:
+        air_t = air_t + np.maximum(c_fals, 0) * 0.35        # falsete: mas aire
+    air_t = np.clip(air_t, 0.0, 0.95)
+    air_t = np.broadcast_to(np.asarray(air_t, dtype=float), (total,))
+    AP = 1.0 - (1.0 - AP) * (1.0 - air_t[:, None])
     if whisper > 0.7:
         f0 = f0 * 0.0                               # susurro: sin tono
 
     y = pw.synthesize(np.ascontiguousarray(f0), np.ascontiguousarray(SP), np.ascontiguousarray(AP), FS, FP)
+    # respiraciones colocadas a mano (ruido filtrado con forma de inspiracion)
+    breaths = cv.get("breaths") or []
+    if breaths:
+        from scipy.signal import butter, sosfilt
+        sos = butter(2, [700, 5500], btype="bandpass", fs=FS, output="sos")
+        ref = float(np.sqrt(np.mean(y[np.abs(y) > 1e-4] ** 2))) if np.any(np.abs(y) > 1e-4) else 0.1
+        rng_b = np.random.default_rng(11)
+        for b in breaths:
+            s0 = int(float(b.get("start", 0)) * spb * FS)
+            ln = int(max(0.08, float(b.get("len", 0.5)) * spb) * FS)
+            if s0 >= len(y) or ln <= 0:
+                continue
+            ln = min(ln, len(y) - s0)
+            noise = sosfilt(sos, rng_b.normal(0, 1, ln))
+            t = np.linspace(0, 1, ln)
+            env = np.sin(np.pi * np.clip(t * 1.15, 0, 1)) ** 1.5 * (0.6 + 0.4 * t)
+            noise = noise / (np.sqrt(np.mean(noise ** 2)) + 1e-9) * ref * 0.35 * float(b.get("level", 0.6))
+            y[s0:s0 + ln] += noise * env
     peak = np.max(np.abs(y)) or 1.0
     return (y / peak * 0.85).astype(np.float32)
 

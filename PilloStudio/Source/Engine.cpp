@@ -902,6 +902,11 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
     }
 
     mixBlock (out[0], out[1], numSamples, p, running, false);
+    if (cantaMuteProject.load() && numOut >= 2 && out[0] != nullptr && out[1] != nullptr)
+    {
+        juce::FloatVectorOperations::clear (out[0], numSamples);
+        juce::FloatVectorOperations::clear (out[1], numSamples);
+    }
     if (numOut >= 2 && out[0] != nullptr && out[1] != nullptr)
         renderGuide (out[0], out[1], numSamples, p, running);
     if (! running)
@@ -917,10 +922,25 @@ void Engine::renderGuide (float* L, float* R, int n, juce::int64 p, bool running
 {
     const bool notesOn = running && guideOn.load();
     int aud = auditionLeft.load();
-    if (! notesOn && aud <= 0 && guideEnv < 1.0e-4f)
+    const bool refOn = running && guideRefOn.load();
+    if (! notesOn && ! refOn && aud <= 0 && guideEnv < 1.0e-4f)
         return;
     const juce::SpinLock::ScopedTryLockType sl (guideLock);
     if (! sl.isLocked())
+        return;
+    if (refOn && guideRef.getNumChannels() > 0)
+    {
+        const int len = guideRef.getNumSamples();
+        const float* a = guideRef.getReadPointer (0);
+        const float* b = guideRef.getReadPointer (juce::jmin (1, guideRef.getNumChannels() - 1));
+        for (int i = 0; i < n; ++i)
+        {
+            const juce::int64 idx = p + i;
+            if (idx < 0 || idx >= len) continue;
+            L[i] += a[idx]; R[i] += b[idx];
+        }
+    }
+    if (! notesOn && aud <= 0 && guideEnv < 1.0e-4f)
         return;
     const double sr = sampleRate, spb = 60.0 / juce::jmax (30.0, bpm.load());
     const float lvl = guideLevel.load();
@@ -948,7 +968,14 @@ void Engine::renderGuide (float* L, float* R, int n, juce::int64 p, bool running
         const bool on = pitch >= 0;
         if (on)
         {
-            const double target = 440.0 * std::pow (2.0, (pitch - 69) / 12.0);
+            double semis = 0.0;
+            if (aud <= 0 && ! guideSemis.empty())
+            {
+                const double x = (double) (p + i) / sr / spb * 32.0;
+                const int k = (int) x;
+                if (k >= 0 && k < (int) guideSemis.size()) semis = guideSemis[(size_t) k];
+            }
+            const double target = 440.0 * std::pow (2.0, (pitch + semis - 69) / 12.0);
             guideHz = guideHz <= 0.0 || guideEnv < 1.0e-3f ? target : guideHz + (target - guideHz) * glide;
             guideEnv = juce::jmin (1.0f, guideEnv + att);
         }

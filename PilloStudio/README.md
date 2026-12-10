@@ -32,6 +32,19 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v71
+- **Pillo Canta, moverse y zoom**: la rueda del ratón hace zoom a lo ancho donde está el ratón; Ctrl + rueda, zoom a lo alto; Mayús + rueda, a los lados; Alt + rueda, arriba/abajo. Barra para subir y bajar a la derecha (además de la de abajo).
+- **Pillo Canta, regla de tiempo**: clic (o arrastrar) en la regla de arriba del piano roll o en la de Pistas para ir a cualquier punto; la línea dorada marca dónde va la reproducción también en las pistas.
+- **Pillo Canta, barra espaciadora**: reproducir / parar con la ventana abierta.
+- **Pillo Canta, botón M en cada carril**: silencia la melodía guía (Voz principal), el audio del proyecto o la voz de referencia, que ahora también suena al reproducir.
+- **Pillo Canta, ventana**: botones de minimizar y de ampliar a pantalla completa.
+- **Pillo Canta, curvas de expresión** (panel de abajo, botón "Curvas" para mostrarlo u ocultarlo): Tono (±2 semitonos, se ve en la curva y suena en la guía), Aire, Falsete, Tensión, Energía, Formante y Vibrato (0x a 2x). Lápiz, línea y goma; Reset por pestaña. Se aplican al generar la voz.
+- **Pillo Canta, Respiración**: pestaña con bloques de respiración ("Añadir resp." la pone antes de la nota elegida); se mueven, se alargan por el borde, arriba/abajo cambia la fuerza y clic derecho la borra. Se oyen en la voz generada.
+- **Pillo Canta, fonemas**: encima de cada nota se ven como [k][e]; doble clic encima para cambiarlos (en dorado los cambiados; vacío = volver a los de la letra).
+- **Pillo Canta, herramienta Vibrato**: clic en una nota para ponerle vibrato; arrastrar arriba/abajo = más o menos, izquierda/derecha = más lento o rápido.
+- **Pillo Canta, herramienta Modulación del tono**: arrastrar sobre una nota; izquierda/derecha = transición más corta o larga desde la nota anterior, arriba/abajo = cuánto se pasa al llegar.
+- **Pillo Canta, varias notas a la vez**: con la flecha, arrastra en vacío para seleccionar con un rectángulo; Ctrl o Mayús + clic añade o quita; Ctrl + A todas. Se mueven, alargan, borran y ajustan (perillas de la derecha) todas juntas.
+
 ## v70
 - **Nuevo: Pillo Doble** (doblador de voces): hasta 4 copias de la voz, cada una con ganancia, panorama, retardo, afinación en cents, movimiento y velocidad; señal directa, realimentación, EQ de graves/agudos para las copias y salida. Pantallas de campo estéreo, retardo/afinación y EQ. 6 presets.
 - **Nuevo: Pillo Hueco** (hace sitio a otro canal): en "Canal que manda" eliges el canal que debe destacar (por ejemplo la voz) y baja en este canal solo esas frecuencias, en 16 bandas y sin latencia. Cantidad, Desde/Hasta, Congelar, Dónde (centro/lados, L/R o M/S), Ataque y Liberación; pantalla en vivo. 4 presets.

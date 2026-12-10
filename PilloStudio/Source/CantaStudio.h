@@ -26,6 +26,7 @@ namespace canta
         double start = 0, len = 1;   // en tiempos (negras)
         int pitch = 60;
         juce::String lyric, phon;
+        bool phonEdited = false;     // fonemas cambiados a mano (se mandan al servidor)
         float vibDepth = 0.4f, vibRate = 0.5f, breath = 0.2f, tension = 0.5f, glide = 0.5f;
     };
 
@@ -92,7 +93,7 @@ namespace canta
     class Btn : public juce::Button
     {
     public:
-        enum Icon { none, play, stop, loop, rec, home, select, pencil, curve, wave, eraser };
+        enum Icon { none, play, stop, loop, rec, home, select, pencil, curve, wave, eraser, vibrato, bend };
         Btn (juce::String t, Icon i = none, bool primary = false) : juce::Button (t), icon (i), prim (primary) {}
         bool active = false;
         void paintButton (juce::Graphics& g, bool over, bool down) override
@@ -147,6 +148,28 @@ namespace canta
                     g.fillPath (tip);
                     break;
                 }
+                case vibrato:
+                {
+                    juce::Path v; v.startNewSubPath (c.x - s * 1.3f, c.y);
+                    for (int k = 1; k <= 24; ++k)
+                    {
+                        const float t = k / 24.0f, amp = s * 0.8f * std::sin (t * juce::MathConstants<float>::pi);
+                        v.lineTo (c.x - s * 1.3f + t * s * 2.6f, c.y - amp * std::sin (t * 12.0f));
+                    }
+                    g.strokePath (v, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                    break;
+                }
+                case bend:
+                {
+                    juce::Path v; v.startNewSubPath (c.x - s * 1.3f, c.y + s * 0.7f);
+                    v.lineTo (c.x - s * 0.5f, c.y + s * 0.7f);
+                    v.cubicTo (c.x - s * 0.1f, c.y + s * 0.7f, c.x - s * 0.1f, c.y - s * 1.1f, c.x + s * 0.4f, c.y - s * 0.7f);
+                    v.lineTo (c.x + s * 1.3f, c.y - s * 0.7f);
+                    g.strokePath (v, juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                    g.fillEllipse (c.x - s * 0.5f - 2.5f, c.y + s * 0.7f - 2.5f, 5, 5);
+                    g.fillEllipse (c.x + s * 0.4f - 2.5f, c.y - s * 0.7f - 2.5f, 5, 5);
+                    break;
+                }
                 case wave:
                     for (int k = -3; k <= 3; ++k) { float hh = s * (0.4f + 0.6f * std::abs (std::sin (k * 1.3f)));
                         g.fillRect (c.x + k * s * 0.38f - 0.8f, c.y - hh, 1.6f, hh * 2.0f); }
@@ -183,15 +206,35 @@ namespace canta
         juce::Rectangle<int> refRow;
         juce::String refName;
         juce::Array<float> refPeaks; double refPerBeat = 8.0;
+        std::function<void (double)> onSeek;          // clic en la regla de arriba
+        bool muted[3] = { false, false, false };       // M de cada carril: voz principal, proyecto, referencia
+        juce::Rectangle<int> muteBtn[3];
+        std::function<void (int, bool)> onMute;
+        bool inRuler (juce::Point<int> p) const { return p.y < 24 && p.x >= laneArea.getX(); }
+        double beatAt (float x) const { return juce::jmax (0.0, (x - laneArea.getX()) / (double) juce::jmax (1, laneArea.getWidth()) * viewBeats); }
         void mouseDown (const juce::MouseEvent& e) override
         {
+            for (int i = 0; i < 3; ++i)
+                if (muteBtn[i].contains (e.getPosition()))
+                {
+                    muted[i] = ! muted[i]; repaint();
+                    if (onMute) onMute (i, muted[i]);
+                    return;
+                }
+            if (inRuler (e.getPosition())) { if (onSeek) onSeek (beatAt (e.position.x)); return; }
             if (refRow.contains (e.getPosition())) { if (onRef) onRef(); return; }
             jump (e.position.x);
         }
-        void mouseDrag (const juce::MouseEvent& e) override { if (! refRow.contains (e.getMouseDownPosition())) jump (e.position.x); }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            for (auto& mb : muteBtn) if (mb.contains (e.getMouseDownPosition())) return;
+            if (inRuler (e.getMouseDownPosition())) { if (onSeek) onSeek (beatAt (e.position.x)); return; }
+            if (! refRow.contains (e.getMouseDownPosition())) jump (e.position.x);
+        }
         void mouseMove (const juce::MouseEvent& e) override
         {
-            setMouseCursor (refRow.contains (e.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            bool overMute = false; for (auto& mb : muteBtn) overMute = overMute || mb.contains (e.getPosition());
+            setMouseCursor (overMute || refRow.contains (e.getPosition()) || inRuler (e.getPosition()) ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
         }
         void jump (float x)
         {
@@ -225,6 +268,16 @@ namespace canta
                 if (i == 2) refRow = n.getUnion (lane);
                 g.setColour (col::panel2); g.fillRoundedRectangle (n.toFloat(), 5.0f);
                 g.setColour (ac); g.fillRoundedRectangle (n.removeFromLeft (4).toFloat(), 2.0f);
+                // boton M (silenciar este carril)
+                {
+                    muteBtn[i] = juce::Rectangle<int> (n.getRight() - 26, n.getCentreY() - 10, 22, 20);
+                    auto mb = muteBtn[i].toFloat();
+                    g.setColour (muted[i] ? col::gold : col::panel); g.fillRoundedRectangle (mb, 4.0f);
+                    g.setColour (muted[i] ? col::gold : col::line); g.drawRoundedRectangle (mb, 4.0f, 1.0f);
+                    g.setColour (muted[i] ? col::bg : col::dim); g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)));
+                    g.drawText ("M", muteBtn[i], juce::Justification::centred);
+                    n.removeFromRight (28);
+                }
                 g.setColour (col::text); g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
                 g.drawText (i == 0 ? es ("Voz principal") : i == 1 ? es ("Proyecto") : es ("Voz de referencia"),
                             n.withTrimmedLeft (8).withHeight (n.getHeight() / 2 + 2), juce::Justification::bottomLeft);
@@ -232,6 +285,7 @@ namespace canta
                 g.drawText (i == 0 ? voiceName : i == 1 ? es ("lo que ya tienes") : (refName.isNotEmpty() ? refName : es ("clic para subir")),
                             n.withTrimmedLeft (8).withTrimmedTop (n.getHeight() / 2 + 2), juce::Justification::topLeft);
 
+                if (muted[i]) ac = ac.withMultipliedSaturation (0.2f).withMultipliedBrightness (0.6f);
                 g.setColour (ac.withAlpha (0.18f)); g.fillRoundedRectangle (lane.toFloat().reduced (0, 0), 4.0f);
                 g.setColour (ac.withAlpha (0.8f)); g.drawRoundedRectangle (lane.toFloat(), 4.0f, 1.0f);
                 if (i == 0 && notes != nullptr)
@@ -283,14 +337,54 @@ namespace canta
                     }
                 }
             }
+            // posicion de reproduccion
+            {
+                const float px = laneArea.getX() + laneArea.getWidth() * (float) (playhead / viewBeats);
+                g.setColour (col::gold); g.drawVerticalLine ((int) px, 0.0f, (float) getHeight());
+            }
             // zona que se ve en el piano roll
             const float wx0 = laneArea.getX() + laneArea.getWidth() * (float) (winStart / viewBeats);
             const float wx1 = laneArea.getX() + laneArea.getWidth() * (float) ((winStart + winLen) / viewBeats);
             g.setColour (col::text.withAlpha (0.08f)); g.fillRect (juce::Rectangle<float> (wx0, (float) laneArea.getY(), wx1 - wx0, (float) laneArea.getHeight()));
             g.setColour (col::text.withAlpha (0.45f)); g.drawRect (juce::Rectangle<float> (wx0, (float) laneArea.getY(), wx1 - wx0, (float) laneArea.getHeight()), 1.0f);
         }
+        double playhead = 0.0;
         juce::Array<float> instrumental;   // picos del audio del proyecto (0..1)
         double instPerBeat = 8.0;          // picos por tiempo
+    };
+
+    struct Curves
+    {
+        static constexpr int numParams = 8, res = 32;          // 32 puntos por tiempo
+        // 0 Tono, 1 Respiracion (bloques), 2 Aire, 3 Falsete, 4 Tension, 5 Energia, 6 Formante, 7 Vibrato
+        enum { pPitch = 0, pBreath, pAir, pFalsete, pTension, pEnergy, pFormant, pVibrato };
+        struct BreathEv { double start = 0, len = 0.5; float level = 0.6f; };
+        std::vector<BreathEv> breaths;
+        std::array<std::vector<float>, numParams> v;           // -1..1, 0 = sin cambio
+        float at (int p, double beat) const
+        {
+            const auto& c = v[(size_t) p];
+            const double x = beat * res;
+            const int i = (int) std::floor (x);
+            if (i < 0 || i >= (int) c.size()) return 0.0f;
+            const float a = c[(size_t) i], b = i + 1 < (int) c.size() ? c[(size_t) i + 1] : a;
+            return a + (b - a) * (float) (x - i);
+        }
+        void set (int p, double beat, float value)
+        {
+            auto& c = v[(size_t) p];
+            const int i = (int) std::round (beat * res);
+            if (i < 0 || i > 200000) return;
+            if ((int) c.size() <= i) c.resize ((size_t) i + 1, 0.0f);
+            c[(size_t) i] = juce::jlimit (-1.0f, 1.0f, value);
+        }
+        void trim() { for (auto& c : v) { while (! c.empty() && std::abs (c.back()) < 1e-4f) c.pop_back(); } }
+        bool empty (int p) const
+        {
+            if (p == pBreath) return breaths.empty();
+            for (float x : v[(size_t) p]) if (std::abs (x) > 1e-4f) return false;
+            return true;
+        }
     };
 
     // ---------- Piano roll con letra y curva de tono ----------
@@ -299,6 +393,7 @@ namespace canta
     {
     public:
         Roll() { setWantsKeyboardFocus (true); }
+        std::function<void()> onSpace;
         std::vector<Note>* notes = nullptr;
         int selected = -1, tool = 1;               // 0 seleccionar, 1 lapiz, 3 goma (borrar notas)
         int lowPitch = 57, highPitch = 74;
@@ -307,6 +402,7 @@ namespace canta
         std::function<void (int)> onSelect;
         std::function<void()> onView, onChanged;   // zona visible cambiada / notas cambiadas
         std::function<void (int)> onAudition;      // tocar una nota de prueba
+        const Curves* pitchCurves = nullptr; // curva de tono dibujada abajo (se suma a la de las notas)
         int scaleRoot = -1; bool scaleMinor = false, snap = false;   // tonalidad (-1 = sin tonalidad)
 
         bool inScale (int p) const
@@ -324,7 +420,10 @@ namespace canta
         }
 
         static constexpr int keyW = 46;
-        float rowH() const { return (float) getHeight() / (float) (highPitch - lowPitch + 1); }
+        static constexpr int rulerH = 18;             // regla de tiempo arriba (clic = mover la reproduccion)
+        std::function<void (double)> onSeek;
+        bool seeking = false;
+        float rowH() const { return (float) (getHeight() - rulerH) / (float) (highPitch - lowPitch + 1); }
         float xOf (double beat) const { return keyW + (float) ((beat - viewStart) / viewBeats) * (getWidth() - keyW); }
         double beatOf (float x) const { return viewStart + (x - keyW) / (double) (getWidth() - keyW) * viewBeats; }
 
@@ -347,24 +446,36 @@ namespace canta
         // Rueda: hacia los lados. Mayus + rueda: arriba/abajo. Ctrl + rueda: zoom
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
         {
-            const float d = (std::abs (w.deltaX) > std::abs (w.deltaY) ? w.deltaX : w.deltaY) * (w.isReversed ? -1.0f : 1.0f);
-            if (e.mods.isCtrlDown() || e.mods.isCommandDown())
-            {
-                const double at = beatOf (e.position.x);
-                viewBeats = juce::jlimit (4.0, 64.0, viewBeats * (d > 0 ? 0.85 : 1.18));
-                viewStart = juce::jmax (0.0, at - (e.position.x - keyW) / (double) (getWidth() - keyW) * viewBeats);
-            }
-            else if (e.mods.isShiftDown())
+            // Rueda: zoom (a lo ancho, donde esta el raton). Ctrl + rueda: zoom a lo alto.
+            // Mayus + rueda (o rueda lateral): mover a los lados. Alt + rueda: subir / bajar.
+            const bool sideways = std::abs (w.deltaX) > std::abs (w.deltaY);
+            const float d = (sideways ? w.deltaX : w.deltaY) * (w.isReversed ? -1.0f : 1.0f);
+            if (d == 0.0f) return;
+            if (sideways || e.mods.isShiftDown())
+                viewStart = juce::jmax (0.0, viewStart - d * viewBeats * 0.35);
+            else if (e.mods.isAltDown())
             {
                 const int st = d > 0 ? 2 : -2, span = highPitch - lowPitch;
                 lowPitch = juce::jlimit (24, 108 - span, lowPitch + st); highPitch = lowPitch + span;
             }
-            else viewStart = juce::jmax (0.0, viewStart - d * viewBeats * 0.35);
+            else if (e.mods.isCtrlDown() || e.mods.isCommandDown())
+            {
+                const float at = (float) pitchOf (e.position.y);
+                const int span = juce::jlimit (8, 60, (highPitch - lowPitch) + (d > 0 ? -2 : 2));
+                const float frac = e.position.y / (float) juce::jmax (1, getHeight());
+                lowPitch = juce::jlimit (24, 108 - span, (int) std::round (at - (1.0f - frac) * span)); highPitch = lowPitch + span;
+            }
+            else
+            {
+                const double at = beatOf (e.position.x);
+                viewBeats = juce::jlimit (2.0, 96.0, viewBeats * (d > 0 ? 0.85 : 1.18));
+                viewStart = juce::jmax (0.0, at - (e.position.x - keyW) / (double) (getWidth() - keyW) * viewBeats);
+            }
             if (onView) onView();
             repaint();
         }
-        float yOf (float pitch) const { return (highPitch - pitch + 0.5f) * rowH(); }
-        int pitchOf (float y) const { return highPitch - (int) std::floor (y / rowH()); }
+        float yOf (float pitch) const { return rulerH + (highPitch - pitch + 0.5f) * rowH(); }
+        int pitchOf (float y) const { return highPitch - (int) std::floor ((y - rulerH) / rowH()); }
 
         void paint (juce::Graphics& g) override
         {
@@ -373,7 +484,7 @@ namespace canta
             for (int p = lowPitch; p <= highPitch; ++p)
             {
                 const bool black = juce::MidiMessage::isMidiNoteBlack (p);
-                const float y = (highPitch - p) * rh;
+                const float y = rulerH + (highPitch - p) * rh;
                 g.setColour (black ? col::bg.darker (0.25f) : col::bg);
                 if (scaleRoot >= 0)
                     g.setColour (! inScale (p) ? juce::Colour (0xff0c0a0f)
@@ -393,17 +504,32 @@ namespace canta
                 if (b < viewStart) continue;
                 const bool bar = std::fmod (b, 4.0) < 1e-6, beat = std::fmod (b, 1.0) < 1e-6;
                 g.setColour (col::line.withAlpha (bar ? 1.0f : beat ? 0.55f : 0.25f));
-                g.drawVerticalLine ((int) xOf (b), 0.0f, (float) getHeight());
+                g.drawVerticalLine ((int) xOf (b), (float) rulerH, (float) getHeight());
+            }
+            // regla de tiempo
+            g.setColour (col::panel); g.fillRect (0, 0, getWidth(), rulerH);
+            g.setColour (col::line); g.drawHorizontalLine (rulerH - 1, 0.0f, (float) getWidth());
+            for (double b = std::ceil (viewStart); b <= viewStart + viewBeats; b += 1.0)
+            {
+                const bool bar = std::fmod (b, 4.0) < 1e-6;
+                const float x = xOf (b);
+                g.setColour (bar ? col::dim : col::line);
+                g.drawVerticalLine ((int) x, bar ? 3.0f : (float) rulerH - 6.0f, (float) rulerH - 1.0f);
                 if (bar)
                 {
                     g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
-                    g.drawText (juce::String ((int) (b / 4) + 1), (int) xOf (b) + 3, 2, 30, 12, juce::Justification::left);
+                    g.drawText (juce::String ((int) (b / 4) + 1), (int) x + 3, 2, 30, rulerH - 4, juce::Justification::left);
                 }
             }
             if (notes == nullptr) return;
 
             if (showWave) paintWave (g);
-            for (int i = 0; i < (int) notes->size(); ++i) paintNote (g, (*notes)[(size_t) i], i == selected);
+            for (int i = 0; i < (int) notes->size(); ++i) paintNote (g, (*notes)[(size_t) i], isSel (i));
+            if (banding)
+            {
+                g.setColour (col::accent.withAlpha (0.12f)); g.fillRect (band);
+                g.setColour (col::accent.withAlpha (0.8f)); g.drawRect (band, 1.0f);
+            }
             if (showCurve) paintCurve (g);
 
             g.setColour (col::gold); const float px = xOf (playhead);
@@ -413,18 +539,67 @@ namespace canta
 
         void mouseDown (const juce::MouseEvent& e) override
         {
+            if (e.y < rulerH)
+            {
+                if (e.x >= keyW && onSeek) { seeking = true; onSeek (juce::jmax (0.0, beatOf (e.position.x))); }
+                return;
+            }
             if (e.x < keyW) { if (onAudition) onAudition (pitchOf (e.position.y)); return; }
             if (notes == nullptr) return;
             grabKeyboardFocus();
             if (tool == 3 || e.mods.isRightButtonDown()) { erasing = true; eraseAt (e.position); return; }
+            if (tool == 5)
+            {
+                vibIdx = hit (e.position);
+                if (vibIdx >= 0)
+                {
+                    auto& n = (*notes)[(size_t) vibIdx];
+                    vibStartDepth = n.tension; vibStartRate = n.glide;
+                    select (vibIdx); repaint();
+                }
+                return;
+            }
+            if (tool == 4)
+            {
+                vibIdx = hit (e.position);
+                if (vibIdx >= 0)
+                {
+                    auto& n = (*notes)[(size_t) vibIdx];
+                    if (n.vibDepth < 0.05f) n.vibDepth = 0.5f;            // un clic pone vibrato
+                    vibStartDepth = n.vibDepth; vibStartRate = n.vibRate;
+                    select (vibIdx); repaint();
+                }
+                return;
+            }
             dragIdx = hit (e.position); resizing = false;
+            const bool addMod = e.mods.isCtrlDown() || e.mods.isCommandDown() || e.mods.isShiftDown();
+            if (dragIdx >= 0 && addMod)
+            {
+                // Ctrl / Mayus + clic: anadir o quitar de la seleccion
+                if (isSel (dragIdx)) multi.erase (std::find (multi.begin(), multi.end(), dragIdx));
+                else multi.push_back (dragIdx);
+                selected = multi.empty() ? -1 : multi.back();
+                if (onSelect) onSelect (selected);
+                dragIdx = -1; repaint();
+                return;
+            }
             if (dragIdx >= 0)
             {
                 auto& n = (*notes)[(size_t) dragIdx];
                 resizing = e.position.x > xOf (n.start + n.len) - 6;
                 dragStart = n.start; dragLen = n.len; dragPitch = n.pitch; downBeat = beatOf (e.position.x); downPitch = pitchOf (e.position.y);
-                select (dragIdx);
+                if (! isSel (dragIdx)) select (dragIdx);
+                else { selected = dragIdx; if (onSelect) onSelect (dragIdx); }
+                dragOrig.clear(); dragOrigLen.clear();
+                for (int i : multi) { dragOrig.push_back ({ (*notes)[(size_t) i].start, (*notes)[(size_t) i].pitch }); dragOrigLen.push_back ((*notes)[(size_t) i].len); }
                 if (onAudition && ! resizing) onAudition (n.pitch);
+            }
+            else if (tool == 0)
+            {
+                // arrastrar en vacio: rectangulo para seleccionar varias
+                banding = true; band = { e.position, e.position };
+                if (! addMod) select (-1);
+                return;
             }
             else if (tool == 1)
             {
@@ -442,15 +617,68 @@ namespace canta
         }
         void mouseDrag (const juce::MouseEvent& e) override
         {
+            if (seeking) { if (onSeek) onSeek (juce::jmax (0.0, beatOf (e.position.x))); return; }
+            if (tool == 5)
+            {
+                if (vibIdx < 0 || vibIdx >= (int) notes->size()) return;
+                auto& n = (*notes)[(size_t) vibIdx];
+                const float dy = (float) -e.getDistanceFromDragStartY() / 120.0f, dx = (float) e.getDistanceFromDragStartX() / 200.0f;
+                n.tension = juce::jlimit (0.0f, 1.0f, vibStartDepth + dy);   // arriba / abajo: cuanto se pasa al llegar a la nota
+                n.glide = juce::jlimit (0.0f, 1.0f, vibStartRate + dx);      // izquierda / derecha: transicion mas corta o mas larga
+                if (onSelect) onSelect (vibIdx);
+                repaint();
+                return;
+            }
+            if (tool == 4)
+            {
+                if (vibIdx < 0 || vibIdx >= (int) notes->size()) return;
+                auto& n = (*notes)[(size_t) vibIdx];
+                const float dy = (float) -e.getDistanceFromDragStartY() / 120.0f, dx = (float) e.getDistanceFromDragStartX() / 200.0f;
+                n.vibDepth = juce::jlimit (0.0f, 1.0f, vibStartDepth + dy);      // arriba / abajo: profundidad
+                n.vibRate = juce::jlimit (0.0f, 1.0f, vibStartRate + dx);        // izquierda / derecha: velocidad
+                if (onSelect) onSelect (vibIdx);
+                repaint();
+                return;
+            }
             if (erasing) { eraseAt (e.position); return; }
+            if (banding)
+            {
+                band = juce::Rectangle<float> (e.mouseDownPosition, e.position);
+                multi.clear();
+                for (int i = 0; i < (int) notes->size(); ++i)
+                    if (noteRect ((*notes)[(size_t) i]).intersects (band)) multi.push_back (i);
+                selected = multi.empty() ? -1 : multi.front();
+                repaint();
+                return;
+            }
             if (dragIdx < 0 || notes == nullptr) return;
             auto& n = (*notes)[(size_t) dragIdx];
             const double db = std::round ((beatOf (e.position.x) - downBeat) / grid) * grid;
+            const int dp = pitchOf (e.position.y) - downPitch;
+            if (multi.size() > 1 && dragOrig.size() == multi.size())
+            {
+                // mover / alargar todas las seleccionadas juntas
+                for (size_t k = 0; k < multi.size(); ++k)
+                {
+                    auto& m = (*notes)[(size_t) multi[k]];
+                    if (resizing) m.len = juce::jmax (grid, dragOrigLen[k] + db);
+                    else
+                    {
+                        m.start = juce::jmax (0.0, dragOrig[k].first + db);
+                        int np = juce::jlimit (lowPitch, highPitch, dragOrig[k].second + dp);
+                        if (snap) np = snapPitch (np);
+                        m.pitch = np;
+                    }
+                }
+                if (! resizing && onAudition && n.pitch != lastAud) { lastAud = n.pitch; onAudition (n.pitch); }
+                repaint();
+                return;
+            }
             if (resizing) n.len = juce::jmax (grid, dragLen + db);
             else
             {
                 n.start = juce::jmax (0.0, dragStart + db);
-                int np = juce::jlimit (lowPitch, highPitch, dragPitch + pitchOf (e.position.y) - downPitch);
+                int np = juce::jlimit (lowPitch, highPitch, dragPitch + dp);
                 if (snap) np = snapPitch (np);
                 if (np != n.pitch && onAudition) onAudition (np);
                 n.pitch = np;
@@ -459,15 +687,47 @@ namespace canta
         }
         void mouseMove (const juce::MouseEvent& e) override
         {
+            if (e.y < rulerH) { setMouseCursor (juce::MouseCursor::PointingHandCursor); return; }
             const int h = hit (e.position);
             const bool edge = h >= 0 && e.position.x > xOf ((*notes)[(size_t) h].start + (*notes)[(size_t) h].len) - 6;
             setMouseCursor (edge ? juce::MouseCursor::LeftRightResizeCursor
                                  : h >= 0 ? juce::MouseCursor::DraggingHandCursor
                                           : tool == 1 ? juce::MouseCursor::CrosshairCursor : juce::MouseCursor::NormalCursor);
             if (tool == 3) setMouseCursor (h >= 0 ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+            if (tool == 4 || tool == 5) setMouseCursor (h >= 0 ? juce::MouseCursor::UpDownLeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+        }
+        juce::Rectangle<float> phonRect (const Note& n) const
+        {
+            auto r = noteRect (n);
+            return r.translated (0, -r.getHeight() - 1).withWidth (juce::jmax (60.0f, r.getWidth())).reduced (3, 0);
         }
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
+            // doble clic encima de una nota: cambiar sus fonemas
+            if (notes != nullptr)
+                for (int i = (int) notes->size(); --i >= 0;)
+                    if (phonRect ((*notes)[(size_t) i]).expanded (0, 2).contains (e.position) && ! noteRect ((*notes)[(size_t) i]).contains (e.position))
+                    {
+                        auto* ed = new juce::TextEditor();
+                        ed->setText ((*notes)[(size_t) i].phon); ed->selectAll();
+                        ed->setTooltip (es ("Fonemas separados por espacios (ej.: k e  \xc2\xb7  ch i  \xc2\xb7  x o). Vac\xc3\xado = volver a los de la letra"));
+                        ed->setBounds (phonRect ((*notes)[(size_t) i]).toNearestInt().expanded (2, 4).withWidth (juce::jmax (90, (int) phonRect ((*notes)[(size_t) i]).getWidth())));
+                        addAndMakeVisible (ed); ed->grabKeyboardFocus();
+                        auto finish = [this, ed, i]
+                        {
+                            if (i < (int) notes->size())
+                            {
+                                auto& n = (*notes)[(size_t) i];
+                                const auto t = ed->getText().trim().toLowerCase().replace ("[", " ").replace ("]", " ");
+                                if (t.isEmpty()) { n.phon = toPhon (n.lyric); n.phonEdited = false; }
+                                else { juce::StringArray p; p.addTokens (t, " ,", ""); p.removeEmptyStrings(); n.phon = p.joinIntoString (" "); n.phonEdited = true; }
+                                if (onChanged) onChanged();
+                            }
+                            juce::MessageManager::callAsync ([this, ed] { removeChildComponent (ed); delete ed; repaint(); });
+                        };
+                        ed->onReturnKey = finish; ed->onFocusLost = finish; ed->onEscapeKey = finish;
+                        return;
+                    }
             const int h = hit (e.position); if (h < 0) return;
             auto* ed = new juce::TextEditor();
             ed->setText ((*notes)[(size_t) h].lyric); ed->selectAll();
@@ -475,7 +735,7 @@ namespace canta
             ed->setBounds (r); addAndMakeVisible (ed); ed->grabKeyboardFocus();
             auto finish = [this, ed, h]
             {
-                if (h < (int) notes->size()) { (*notes)[(size_t) h].lyric = ed->getText().trim(); (*notes)[(size_t) h].phon = toPhon (ed->getText().trim());
+                if (h < (int) notes->size()) { (*notes)[(size_t) h].lyric = ed->getText().trim(); (*notes)[(size_t) h].phon = toPhon (ed->getText().trim()); (*notes)[(size_t) h].phonEdited = false;
                                                if (onChanged) onChanged(); }
                 juce::MessageManager::callAsync ([this, ed] { removeChildComponent (ed); delete ed; repaint(); });
             };
@@ -483,14 +743,25 @@ namespace canta
         }
         void mouseUp (const juce::MouseEvent&) override
         {
+            if (seeking) { seeking = false; return; }
+            if (tool == 4 || tool == 5) { if (vibIdx >= 0 && onChanged) onChanged(); vibIdx = -1; return; }
+            if (banding) { banding = false; if (onSelect) onSelect (selected); repaint(); return; }
             if (erasing) { erasing = false; if (erased && onChanged) onChanged(); erased = false; return; }
             if (dragIdx >= 0 && onChanged) onChanged();
             dragIdx = -1;
         }
         bool keyPressed (const juce::KeyPress& k) override
         {
-            if ((k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) && selected >= 0 && notes != nullptr)
-            { notes->erase (notes->begin() + selected); select (-1); if (onChanged) onChanged(); return true; }
+            if (k == juce::KeyPress::spaceKey) { if (onSpace) onSpace(); return true; }
+            if (k == juce::KeyPress ('a', juce::ModifierKeys::ctrlModifier, 0) || k == juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0))
+            { selectAll(); return true; }
+            if ((k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey) && ! multi.empty() && notes != nullptr)
+            {
+                auto del = multi;
+                std::sort (del.begin(), del.end(), std::greater<int>());
+                for (int i : del) if (i >= 0 && i < (int) notes->size()) notes->erase (notes->begin() + i);
+                select (-1); if (onChanged) onChanged(); return true;
+            }
             return false;
         }
 
@@ -519,6 +790,7 @@ namespace canta
 
     private:
         int dragIdx = -1, dragPitch = 0, downPitch = 0; bool resizing = false, erasing = false, erased = false;
+        int vibIdx = -1, lastAud = -1; float vibStartDepth = 0.0f, vibStartRate = 0.5f;
         void eraseAt (juce::Point<float> p)
         {
             const int h = hit (p);
@@ -529,7 +801,30 @@ namespace canta
         }
         double dragStart = 0, dragLen = 0, downBeat = 0;
 
-        void select (int i) { selected = i; if (onSelect) onSelect (i); repaint(); }
+        void select (int i)
+        {
+            selected = i;
+            multi.clear();
+            if (i >= 0) multi.push_back (i);
+            if (onSelect) onSelect (i);
+            repaint();
+        }
+        // seleccion de varias notas
+    public:
+        std::vector<int> multi;
+        bool isSel (int i) const { return std::find (multi.begin(), multi.end(), i) != multi.end(); }
+        void selectAll()
+        {
+            if (notes == nullptr) return;
+            multi.clear(); for (int i = 0; i < (int) notes->size(); ++i) multi.push_back (i);
+            selected = multi.empty() ? -1 : 0;
+            if (onSelect) onSelect (selected);
+            repaint();
+        }
+    private:
+        bool banding = false; juce::Rectangle<float> band;
+        std::vector<std::pair<double, int>> dragOrig;   // inicio y tono de cada nota seleccionada al empezar a arrastrar
+        std::vector<double> dragOrigLen;
         juce::Rectangle<float> noteRect (const Note& n) const
         {
             const float rh = rowH();
@@ -550,9 +845,10 @@ namespace canta
             g.setColour (juce::Colours::white);
             g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
             g.drawText (n.lyric, r.withTrimmedLeft (5).withWidth (juce::jmax (r.getWidth() - 5, 60.0f)), juce::Justification::centredLeft, false);
-            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
-            g.drawText (n.phon, r.translated (0, -r.getHeight() - 1).withWidth (juce::jmax (60.0f, r.getWidth())).reduced (3, 0),
-                        juce::Justification::bottomLeft, false);
+            g.setColour (n.phonEdited ? col::gold : col::dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
+            juce::StringArray ph; ph.addTokens (n.phon, " ", ""); ph.removeEmptyStrings();
+            juce::String shown; for (auto& x : ph) shown << "[" << x << "]";
+            g.drawText (shown, phonRect (n), juce::Justification::bottomLeft, false);
         }
         // Curva de tono: transiciones suaves entre notas + vibrato en notas largas
         void paintCurve (juce::Graphics& g)
@@ -578,8 +874,10 @@ namespace canta
                     if (n.len >= 1.0 && into > 0.6)
                     {
                         const float ramp = (float) juce::jmin (1.0, (into - 0.6) / 0.6);
-                        pitch += ramp * n.vibDepth * 0.55f * std::sin ((float) (into * (4.0 + n.vibRate * 6.0) * juce::MathConstants<double>::twoPi / 2));
+                        const float env = pitchCurves != nullptr ? juce::jmax (0.0f, 1.0f + pitchCurves->at (Curves::pVibrato, b)) : 1.0f;
+                        pitch += env * ramp * n.vibDepth * 0.55f * std::sin ((float) (into * (4.0 + n.vibRate * 6.0) * juce::MathConstants<double>::twoPi / 2));
                     }
+                    if (pitchCurves != nullptr) pitch += pitchCurves->at (0, b) * 2.0f;
                     const float x = xOf (b), y = yOf (pitch);
                     if (! started) { p.startNewSubPath (x, y); started = true; } else p.lineTo (x, y);
                 }
@@ -610,6 +908,320 @@ namespace canta
                 w.closeSubPath(); g.fillPath (w);
             }
         }
+    };
+
+    // ---------- Curvas de expresion (panel de abajo): tono, volumen, respiracion, tension, formante ----------
+    class ParamLane : public juce::Component
+    {
+    public:
+        Curves* curves = nullptr;
+        std::vector<Note>* notes = nullptr;
+        Roll* roll = nullptr;                    // para seguir el mismo zoom y posicion
+        int param = 0, tool = 0;                 // 0 lapiz, 1 linea, 2 goma
+        std::function<void()> onChanged;
+        static constexpr int tabsH = 30, toolW = 46;
+
+        static juce::String name (int p)
+        {
+            static const char* n[8] = { "Tono", "Respiraci\xc3\xb3n", "Aire", "Falsete", "Tensi\xc3\xb3n", "Energ\xc3\xad" "a", "Formante", "Vibrato" };
+            return es (n[juce::jlimit (0, 7, p)]);
+        }
+        static juce::String rangeText (int p, bool top)
+        {
+            switch (p)
+            {
+                case 0: return top ? "+2 st" : "-2 st";
+                case 2: return top ? "m\xc3\xa1s aire" : "menos aire";
+                case 3: return top ? "falsete" : "pecho";
+                case 4: return top ? "tensa" : "suave";
+                case 5: return top ? "+12 dB" : "-12 dB";
+                case 6: return top ? "aguda" : "grave";
+                case 7: return top ? "2x" : "0x";
+                default: return top ? "+" : "-";
+            }
+        }
+        juce::Rectangle<int> area() const { return getLocalBounds().withTrimmedLeft (toolW).withTrimmedBottom (tabsH).reduced (0, 6); }
+        juce::Rectangle<int> tabRect (int p) const
+        {
+            auto t = getLocalBounds().removeFromBottom (tabsH).withTrimmedLeft (toolW + 24);
+            const int w = juce::jmin (120, t.getWidth() / Curves::numParams);
+            return { t.getCentreX() - w * Curves::numParams / 2 + p * w, t.getY() + 3, w - 4, tabsH - 6 };
+        }
+        juce::Rectangle<int> toolRect (int k) const
+        {
+            const int h = juce::jlimit (22, 34, (getHeight() - tabsH - 12) / 3 - 4);
+            return { 8, 6 + k * (h + 4), toolW - 14, h };
+        }
+        juce::Rectangle<int> resetRect() const { return { 4, getHeight() - tabsH + 4, toolW + 20, tabsH - 8 }; }
+
+        float xOf (double beat) const
+        {
+            auto a = area();
+            if (roll == nullptr) return (float) a.getX();
+            const float rx = roll->xOf (beat);                // en coordenadas del piano roll
+            return (float) a.getX() + (rx - (float) Roll::keyW) * a.getWidth() / (float) juce::jmax (1, roll->getWidth() - Roll::keyW);
+        }
+        double beatOf (float x) const
+        {
+            auto a = area();
+            if (roll == nullptr) return 0.0;
+            return roll->viewStart + (x - a.getX()) / (double) juce::jmax (1, a.getWidth()) * roll->viewBeats;
+        }
+        float yOf (float v) const { auto a = area(); return a.getCentreY() - v * a.getHeight() * 0.5f; }
+        float valOf (float y) const { auto a = area(); return juce::jlimit (-1.0f, 1.0f, (a.getCentreY() - y) / (a.getHeight() * 0.5f)); }
+
+        juce::Rectangle<int> addBreathRect() const { return { 4, 8, toolW - 6, juce::jmax (40, getHeight() - tabsH - 16) }; }
+        juce::Rectangle<float> breathRect (const Curves::BreathEv& b) const
+        {
+            auto a = area().toFloat();
+            const float x0 = xOf (b.start), x1 = xOf (b.start + b.len);
+            const float h = a.getHeight() * (0.35f + 0.6f * b.level);
+            return { x0, a.getBottom() - h, juce::jmax (4.0f, x1 - x0), h };
+        }
+        int hitBreath (juce::Point<float> p) const
+        {
+            if (curves == nullptr) return -1;
+            for (int i = (int) curves->breaths.size(); --i >= 0;) if (breathRect (curves->breaths[(size_t) i]).contains (p)) return i;
+            return -1;
+        }
+        double newBreathAt = -1.0;       // donde poner la siguiente (el panel lo rellena con la nota elegida)
+
+        void paint (juce::Graphics& g) override
+        {
+            g.fillAll (col::panel);
+            g.setColour (col::line); g.drawHorizontalLine (0, 0.0f, (float) getWidth());
+            auto a = area();
+            g.setColour (col::bg); g.fillRect (a);
+            if (param == Curves::pBreath)
+            {
+                paintBreaths (g); paintTabs (g);
+                auto rr = resetRect().toFloat();
+                g.setColour (col::panel2); g.fillRoundedRectangle (rr, 5.0f);
+                g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
+                g.drawText ("Reset", resetRect(), juce::Justification::centred);
+                return;
+            }
+            // herramientas
+            static const char* tips[3] = { "lapiz", "linea", "goma" };
+            for (int k = 0; k < 3; ++k)
+            {
+                auto r = toolRect (k).toFloat();
+                g.setColour (tool == k ? col::accent.withAlpha (0.25f) : col::panel2); g.fillRoundedRectangle (r, 6.0f);
+                g.setColour (tool == k ? col::accent : col::line); g.drawRoundedRectangle (r, 6.0f, 1.0f);
+                g.setColour (tool == k ? col::accent : col::text);
+                const auto c = r.getCentre(); juce::Path p;
+                if (k == 0) { p.startNewSubPath (c.x - 8, c.y + 6); p.cubicTo (c.x - 3, c.y - 8, c.x + 2, c.y + 8, c.x + 8, c.y - 6); g.strokePath (p, juce::PathStrokeType (2.0f)); }
+                else if (k == 1) { g.drawLine (c.x - 8, c.y + 7, c.x + 8, c.y - 7, 2.0f); g.fillEllipse (c.x - 10, c.y + 5, 4, 4); g.fillEllipse (c.x + 6, c.y - 9, 4, 4); }
+                else { juce::Path e; e.addRoundedRectangle (-9.0f, -4.5f, 18.0f, 9.0f, 2.0f); e.applyTransform (juce::AffineTransform::rotation (-0.6f).translated (c.x, c.y)); g.strokePath (e, juce::PathStrokeType (1.6f)); }
+                juce::ignoreUnused (tips);
+            }
+            {
+                auto rr = resetRect().toFloat();
+                g.setColour (col::panel2); g.fillRoundedRectangle (rr, 5.0f);
+                g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
+                g.drawText ("Reset", resetRect(), juce::Justification::centred);
+            }
+            // rejilla y notas de fondo
+            if (roll != nullptr)
+            {
+                for (double b = std::floor (roll->viewStart); b <= roll->viewStart + roll->viewBeats; b += 1.0)
+                {
+                    g.setColour (col::line.withAlpha (std::fmod (b, 4.0) < 1e-6 ? 0.9f : 0.35f));
+                    g.drawVerticalLine ((int) xOf (b), (float) a.getY(), (float) a.getBottom());
+                }
+            }
+            if (notes != nullptr)
+                for (auto& n : *notes)
+                {
+                    const float x0 = xOf (n.start), x1 = xOf (n.start + n.len);
+                    if (x1 < a.getX() || x0 > a.getRight()) continue;
+                    juce::Path w; w.startNewSubPath (x0, (float) a.getBottom());
+                    for (float x = x0; x <= x1; x += 2.0f)
+                    {
+                        const float t = (x - x0) / juce::jmax (1.0f, x1 - x0);
+                        w.lineTo (x, a.getBottom() - a.getHeight() * 0.55f * std::pow (std::sin (t * juce::MathConstants<float>::pi), 0.35f));
+                    }
+                    w.lineTo (x1, (float) a.getBottom()); w.closeSubPath();
+                    g.setColour (col::accent.withAlpha (0.12f)); g.fillPath (w);
+                    g.setColour (col::line.withAlpha (0.8f)); g.drawVerticalLine ((int) x0, (float) a.getY(), (float) a.getBottom());
+                }
+            g.setColour (col::dim.withAlpha (0.6f));
+            const float dashes[] = { 4.0f, 4.0f };
+            for (float yv : { 0.5f, -0.5f }) g.drawDashedLine ({ (float) a.getX(), yOf (yv), (float) a.getRight(), yOf (yv) }, dashes, 2, 1.0f);
+            g.setColour (col::dim); g.drawHorizontalLine ((int) yOf (0.0f), (float) a.getX(), (float) a.getRight());
+            g.setFont (juce::Font (juce::FontOptions (10.0f)));
+            g.drawText (rangeText (param, true), a.getX() + 4, a.getY() + 1, 60, 12, juce::Justification::left);
+            g.drawText (rangeText (param, false), a.getX() + 4, a.getBottom() - 13, 60, 12, juce::Justification::left);
+            // curva
+            if (curves != nullptr && roll != nullptr)
+            {
+                juce::Path p; bool started = false;
+                const double step = roll->viewBeats / juce::jmax (1, a.getWidth()) * 2.0;
+                for (double b = roll->viewStart; b <= roll->viewStart + roll->viewBeats; b += step)
+                {
+                    const float x = xOf (b), y = yOf (curves->at (param, b));
+                    if (! started) { p.startNewSubPath (x, y); started = true; } else p.lineTo (x, y);
+                }
+                g.setColour (col::gold); g.strokePath (p, juce::PathStrokeType (1.8f));
+            }
+            if (lineActive)
+            {
+                g.setColour (col::gold.withAlpha (0.6f));
+                g.drawLine (lineA.x, lineA.y, lineB.x, lineB.y, 1.5f);
+            }
+            paintTabs (g);
+        }
+        void paintTabs (juce::Graphics& g)
+        {
+            // pestanas
+            for (int k = 0; k < Curves::numParams; ++k)
+            {
+                auto r = tabRect (k).toFloat();
+                const bool sel = k == param, used = curves != nullptr && ! curves->empty (k);
+                if (sel) { g.setColour (col::panel2.brighter (0.15f)); g.fillRoundedRectangle (r, 6.0f); }
+                g.setColour (sel ? col::text : col::dim);
+                g.setFont (juce::Font (juce::FontOptions (12.5f, sel ? juce::Font::bold : juce::Font::plain)));
+                g.drawText (name (k), r.toNearestInt(), juce::Justification::centred);
+                if (used) { g.setColour (col::gold); g.fillEllipse (r.getRight() - 9, r.getY() + 4, 5, 5); }
+            }
+        }
+
+        void paintBreaths (juce::Graphics& g)
+        {
+            auto a = area();
+            {
+                auto r = addBreathRect().toFloat();
+                g.setColour (col::panel2); g.fillRoundedRectangle (r, 6.0f);
+                g.setColour (col::line); g.drawRoundedRectangle (r, 6.0f, 1.0f);
+                g.setColour (col::text); g.setFont (juce::Font (juce::FontOptions (12.5f, juce::Font::bold)));
+                g.drawFittedText (es ("A\xc3\xb1" "adir\nresp."), addBreathRect(), juce::Justification::centred, 2);
+            }
+            if (roll != nullptr)
+                for (double b = std::floor (roll->viewStart); b <= roll->viewStart + roll->viewBeats; b += 1.0)
+                {
+                    g.setColour (col::line.withAlpha (std::fmod (b, 4.0) < 1e-6 ? 0.9f : 0.35f));
+                    g.drawVerticalLine ((int) xOf (b), (float) a.getY(), (float) a.getBottom());
+                }
+            if (notes != nullptr)
+                for (auto& n : *notes)
+                {
+                    const float x0 = xOf (n.start), x1 = xOf (n.start + n.len);
+                    g.setColour (col::accent.withAlpha (0.10f)); g.fillRect (juce::Rectangle<float> (x0, (float) a.getY(), x1 - x0, (float) a.getHeight()));
+                }
+            if (curves == nullptr) return;
+            for (int i = 0; i < (int) curves->breaths.size(); ++i)
+            {
+                auto r = breathRect (curves->breaths[(size_t) i]);
+                g.setColour (juce::Colour (0xff9d8cff).withAlpha (i == selBreath ? 1.0f : 0.85f)); g.fillRoundedRectangle (r, 4.0f);
+                if (i == selBreath) { g.setColour (juce::Colours::white); g.drawRoundedRectangle (r, 4.0f, 1.4f); }
+                g.setColour (col::bg); g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+                g.drawText ("Resp.", r.reduced (4, 2).toNearestInt(), juce::Justification::centredLeft, true);
+            }
+            g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (10.5f)));
+            g.drawText (es ("Arrastra para mover \xc2\xb7 borde derecho = duraci\xc3\xb3n \xc2\xb7 arriba/abajo = fuerza \xc2\xb7 clic derecho = borrar"),
+                        a.reduced (6, 2), juce::Justification::topRight, true);
+        }
+        int selBreath = -1, breathDrag = 0;          // 0 mover, 1 alargar
+        Curves::BreathEv breathOrig;
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            for (int k = 0; k < Curves::numParams; ++k) if (tabRect (k).contains (e.getPosition())) { param = k; repaint(); return; }
+            if (param == Curves::pBreath && curves != nullptr)
+            {
+                if (resetRect().contains (e.getPosition())) { curves->breaths.clear(); selBreath = -1; changed(); return; }
+                if (addBreathRect().contains (e.getPosition()))
+                {
+                    Curves::BreathEv b;
+                    b.start = newBreathAt >= 0.0 ? newBreathAt : (roll != nullptr ? roll->viewStart + 0.5 : 0.0);
+                    b.start = juce::jmax (0.0, b.start); b.len = 0.5;
+                    curves->breaths.push_back (b);
+                    selBreath = (int) curves->breaths.size() - 1;
+                    changed();
+                    return;
+                }
+                selBreath = hitBreath (e.position);
+                if (selBreath >= 0 && e.mods.isRightButtonDown())
+                {
+                    curves->breaths.erase (curves->breaths.begin() + selBreath); selBreath = -1; changed(); return;
+                }
+                if (selBreath >= 0)
+                {
+                    breathOrig = curves->breaths[(size_t) selBreath];
+                    breathDrag = e.position.x > breathRect (breathOrig).getRight() - 6 ? 1 : 0;
+                }
+                repaint();
+                return;
+            }
+            for (int k = 0; k < 3; ++k) if (toolRect (k).contains (e.getPosition())) { tool = k; repaint(); return; }
+            if (resetRect().contains (e.getPosition()))
+            {
+                if (curves != nullptr) { curves->v[(size_t) param].clear(); changed(); }
+                return;
+            }
+            if (! area().contains (e.getPosition()) || curves == nullptr) return;
+            last = e.position;
+            if (tool == 1) { lineActive = true; lineA = lineB = e.position; repaint(); return; }
+            apply (e.position, e.position);
+        }
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            if (param == Curves::pBreath)
+            {
+                if (curves == nullptr || selBreath < 0 || selBreath >= (int) curves->breaths.size()) return;
+                auto& b = curves->breaths[(size_t) selBreath];
+                const double db = beatOf (e.position.x) - beatOf (e.mouseDownPosition.x);
+                const double q = 1.0 / 16.0;
+                if (breathDrag == 1) b.len = juce::jlimit (0.125, 2.0, std::round ((breathOrig.len + db) / q) * q);
+                else
+                {
+                    b.start = juce::jmax (0.0, std::round ((breathOrig.start + db) / q) * q);
+                    b.level = juce::jlimit (0.1f, 1.0f, breathOrig.level - (float) e.getDistanceFromDragStartY() / (float) juce::jmax (1, area().getHeight()));
+                }
+                dirty = true; repaint();
+                return;
+            }
+            if (curves == nullptr || ! area().contains (e.getMouseDownPosition())) return;
+            if (tool == 1) { lineB = e.position; repaint(); return; }
+            apply (last, e.position);
+            last = e.position;
+        }
+        void mouseUp (const juce::MouseEvent&) override
+        {
+            if (param == Curves::pBreath) { if (dirty) changed(); return; }
+            if (lineActive && curves != nullptr)
+            {
+                lineActive = false;
+                auto a = lineA, b = lineB;
+                if (a.x > b.x) std::swap (a, b);
+                const double b0 = beatOf (a.x), b1 = beatOf (b.x);
+                const float v0 = valOf (a.y), v1 = valOf (b.y);
+                for (double bt = b0; bt <= b1; bt += 1.0 / Curves::res)
+                    curves->set (param, bt, v0 + (v1 - v0) * (float) ((bt - b0) / juce::jmax (1e-6, b1 - b0)));
+                changed();
+            }
+            else if (dirty) changed();
+        }
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            if (roll != nullptr) roll->mouseWheelMove (e.getEventRelativeTo (roll), w);
+        }
+
+    private:
+        juce::Point<float> last, lineA, lineB;
+        bool lineActive = false, dirty = false;
+        void apply (juce::Point<float> from, juce::Point<float> to)
+        {
+            if (from.x > to.x) std::swap (from, to);
+            const double b0 = beatOf (from.x), b1 = beatOf (to.x);
+            const float v0 = tool == 2 ? 0.0f : valOf (from.y), v1 = tool == 2 ? 0.0f : valOf (to.y);
+            if (b1 - b0 < 1.0 / Curves::res) curves->set (param, b0, v1);
+            else for (double bt = b0; bt <= b1; bt += 1.0 / Curves::res)
+                curves->set (param, bt, v0 + (v1 - v0) * (float) ((bt - b0) / (b1 - b0)));
+            dirty = true;
+            repaint();
+        }
+        void changed() { dirty = false; curves->trim(); repaint(); if (onChanged) onChanged(); }
     };
 
     // ---------- Perilla con etiqueta ----------
@@ -808,6 +1420,8 @@ namespace canta
         std::function<void()> onPlay, onStop, onHome;
         std::function<double()> getSeconds;          // posicion del transporte
         std::function<double()> getBpm;
+        std::function<bool()> isPlaying;
+        std::function<void (double seconds)> onSeek;   // mover la reproduccion
         std::function<void (int)> onAudition;        // tocar una nota (teclado / al dibujar)
         std::function<void (const std::vector<Note>&)> onNotesChanged;   // para la melodia guia del motor
         std::function<void()> onDetectKey;           // pide detectar la tonalidad del proyecto
@@ -846,6 +1460,8 @@ namespace canta
             roll.selected = -1; showNote (-1); syncLanes(); save(); notesChanged(); repaint();
         }
         bool guideWanted() const { return bGuide.active; }
+        bool projectMuted() const { return lanes.muted[1]; }
+        bool referenceWanted() const { return ! lanes.muted[2] && ! lanes.refPeaks.isEmpty(); }
 
         // Tonalidad detectada del instrumental (root 0..11, -1 = no se pudo)
         void setDetectedKey (int root, bool minor)
@@ -867,10 +1483,25 @@ namespace canta
             setLookAndFeel (&lnf);
             roll.notes = &notes; lanes.notes = &notes;
             roll.onSelect = [this] (int i) { showNote (i); };
-            roll.onView = [this] { syncLanes(); };
+            roll.onView = [this] { syncLanes(); paramLane.repaint(); };
+            roll.pitchCurves = &curves;
+            paramLane.curves = &curves; paramLane.notes = &notes; paramLane.roll = &roll;
+            paramLane.onChanged = [this] { roll.repaint(); save(); notesChanged(); };
+            addAndMakeVisible (paramLane);
+            bParams.active = true;
+            bParams.setTooltip (es ("Curvas de expresi\xc3\xb3n: tono, volumen, respiraci\xc3\xb3n, tensi\xc3\xb3n y formante"));
+            bParams.onClick = [this] { bParams.active = ! bParams.active; paramLane.setVisible (bParams.active); resized(); repaint(); };
+            addAndMakeVisible (bParams);
             hBar.setAutoHide (false);
             hBar.addListener (this);
             addAndMakeVisible (hBar);
+            vBar.setAutoHide (false);
+            vBar.addListener (this);
+            addAndMakeVisible (vBar);
+            setWantsKeyboardFocus (true);
+            roll.onSpace = [this] { togglePlay(); };
+            roll.onSeek = [this] (double beat) { seekBeat (beat); };
+            lanes.onSeek = [this] (double beat) { seekBeat (beat); };
             for (auto* b : { &zHin, &zHout, &zVin, &zVout }) addAndMakeVisible (b);
             zHin.setTooltip ("Acercar (horizontal)"); zHout.setTooltip ("Alejar (horizontal)");
             zVin.setTooltip ("Notas mas altas (acercar vertical)"); zVout.setTooltip ("Ver mas notas (alejar vertical)");
@@ -882,7 +1513,7 @@ namespace canta
             lanes.onRef = [this] { if (onRefVoice) onRefVoice (&lanes); };
             side.onNoteKnob = [this]
             {
-                if (roll.selected >= 0 && roll.selected < (int) notes.size()) side.writeNote (notes[(size_t) roll.selected]);
+                if (! roll.multi.empty()) { for (int i : roll.multi) if (i >= 0 && i < (int) notes.size()) side.writeNote (notes[(size_t) i]); }
                 else for (auto& n : notes) side.writeNote (n);
                 roll.repaint();
             };
@@ -900,7 +1531,8 @@ namespace canta
             bFit.onClick = [this] { fitToScale(); };
             bGuide.active = true;
             bGuide.setTooltip (es ("O\xc3\xadr la melod\xc3\xad" "a guia al reproducir (y al tocar el teclado)"));
-            bGuide.onClick = [this] { bGuide.active = ! bGuide.active; repaint(); };
+            bGuide.onClick = [this] { bGuide.active = ! bGuide.active; lanes.muted[0] = ! bGuide.active; lanes.repaint(); repaint(); };
+            lanes.onMute = [this] (int i, bool m) { if (i == 0) { bGuide.active = ! m; repaint(); } };
             roll.setTooltip (es ("Rueda: mover \xc2\xb7 May\xc3\xbas+rueda: tono \xc2\xb7 Ctrl+rueda: zoom \xc2\xb7 Doble clic: s\xc3\xadlaba \xc2\xb7 Supr: borrar \xc2\xb7 Clic en el teclado: o\xc3\xadr la nota"));
             for (auto* c : std::initializer_list<juce::Component*> { &keyBox, &bSnap, &bFit, &bGuide })
                 addAndMakeVisible (c);
@@ -912,8 +1544,14 @@ namespace canta
             grid.addItem ("Rejilla 1/4", 1); grid.addItem ("Rejilla 1/8", 2); grid.addItem ("Rejilla 1/16", 3);
             grid.setSelectedId (2, juce::dontSendNotification);
             grid.onChange = [this] { roll.grid = grid.getSelectedId() == 1 ? 1.0 : grid.getSelectedId() == 2 ? 0.5 : 0.25; roll.repaint(); };
-            auto setTool = [this] (int t) { roll.tool = t; tSel.active = t == 0; tPen.active = t == 1; tErase.active = t == 3; repaint(); };
+            auto setTool = [this] (int t) { roll.tool = t; tSel.active = t == 0; tPen.active = t == 1; tErase.active = t == 3; tVib.active = t == 4; tBend.active = t == 5; repaint(); };
             tSel.onClick = [setTool] { setTool (0); }; tPen.onClick = [setTool] { setTool (1); }; tErase.onClick = [setTool] { setTool (3); };
+            tVib.onClick = [setTool] { setTool (4); };
+            tBend.onClick = [setTool] { setTool (5); };
+            tBend.setTooltip (es ("Modulaci\xc3\xb3n del tono: arrastra sobre una nota. Izquierda/derecha = transici\xc3\xb3n m\xc3\xa1s corta o m\xc3\xa1s larga desde la nota anterior; arriba/abajo = cu\xc3\xa1nto se pasa al llegar (m\xc3\xa1s expresivo)"));
+            addAndMakeVisible (tBend);
+            tVib.setTooltip (es ("Vibrato: clic en una nota para ponerlo; arrastra arriba/abajo = m\xc3\xa1s o menos, izquierda/derecha = m\xc3\xa1s lento o r\xc3\xa1pido. La pesta\xc3\xb1" "a Vibrato de abajo lo dosifica en el tiempo"));
+            addAndMakeVisible (tVib);
             tErase.setTooltip (es ("Goma: clic (o arrastra) sobre las notas para borrarlas. Tambi\xc3\xa9n con clic derecho"));
             addAndMakeVisible (tErase);
             tCurve.onClick = [this] { tCurve.active = ! tCurve.active; roll.showCurve = tCurve.active; repaint(); };
@@ -942,10 +1580,35 @@ namespace canta
             startTimerHz (25);
         }
         ~CantaPanel() override { stopTimer(); hBar.removeListener (this); save(); setLookAndFeel (nullptr); }
-        void scrollBarMoved (juce::ScrollBar*, double start) override
+        void scrollBarMoved (juce::ScrollBar* bar, double start) override
         {
+            if (bar == &vBar)
+            {
+                const int span = roll.highPitch - roll.lowPitch;
+                const int hi = juce::jlimit (24 + span, 108, 108 - (int) std::round (start));
+                if (hi == roll.highPitch) return;
+                roll.highPitch = hi; roll.lowPitch = hi - span; roll.repaint();
+                return;
+            }
             if (std::abs (start - roll.viewStart) < 1e-6) return;
             roll.viewStart = juce::jmax (0.0, start); roll.repaint(); syncLanes();
+        }
+        // Espacio: reproducir / parar (si no estas escribiendo en un campo de texto)
+        bool keyPressed (const juce::KeyPress& k) override
+        {
+            if (k == juce::KeyPress::spaceKey) { togglePlay(); return true; }
+            return false;
+        }
+        void seekBeat (double beat)
+        {
+            roll.playhead = beat; roll.repaint();
+            if (onSeek) onSeek (beat * 60.0 / juce::jmax (30.0, bpm));
+        }
+        void togglePlay()
+        {
+            const bool playing = isPlaying ? isPlaying() : false;
+            if (playing) { if (onStop) onStop(); }
+            else if (onPlay) onPlay();
         }
 
         void setVoices (const juce::StringArray& names, const juce::StringArray& ids, const juce::String& active) { side.setVoices (names, ids, active); }
@@ -978,7 +1641,7 @@ namespace canta
             }
             g.setColour (col::panel); g.fillRect (tools.withLeft (0).withRight (side.getX()));
             g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (11.5f, juce::Font::bold)).withExtraKerningFactor (0.08f));
-            g.drawText ("NOTAS Y LETRA", 12, tools.getY(), 140, tools.getHeight(), juce::Justification::centredLeft);
+            g.drawText ("NOTAS", 12, tools.getY(), 100, tools.getHeight(), juce::Justification::centredLeft);
             g.setColour (col::dim); g.setFont (juce::Font (juce::FontOptions (12.0f)));
             g.drawText ("Tonalidad", keyBox.getX() - 66, tools.getY(), 62, tools.getHeight(), juce::Justification::centredRight);
             g.setColour (col::panel); g.fillRect (bottom.withRight (side.getX()));
@@ -1012,20 +1675,24 @@ namespace canta
             bSpread.setBounds (lb.removeFromRight (110)); lb.removeFromRight (8);
             lyrics.setBounds (lb);
             tools = r.removeFromTop (40);
-            auto tb = tools.reduced (0, 6); tb.removeFromLeft (150);
-            for (auto* b : { &tSel, &tPen, &tErase, &tCurve }) { b->setBounds (tb.removeFromLeft (34)); tb.removeFromLeft (4); }
-            tb.removeFromLeft (12); tWave.setBounds (tb.removeFromLeft (34)); tb.removeFromLeft (12);
-            grid.setBounds (tb.removeFromLeft (130));
+            auto tb = tools.reduced (0, 6); tb.removeFromLeft (118);
+            for (auto* b : { &tSel, &tPen, &tErase, &tVib, &tBend, &tCurve }) { b->setBounds (tb.removeFromLeft (34)); tb.removeFromLeft (4); }
+            tb.removeFromLeft (8); tWave.setBounds (tb.removeFromLeft (34)); tb.removeFromLeft (8);
+            grid.setBounds (tb.removeFromLeft (112));
 
             tb.removeFromLeft (70);
             keyBox.setBounds (tb.removeFromLeft (140)); tb.removeFromLeft (6);
             bSnap.setBounds (tb.removeFromLeft (62)); tb.removeFromLeft (4);
             bFit.setBounds (tb.removeFromLeft (juce::jmin (140, tb.getWidth())));
+            if (bParams.active)
+                paramLane.setBounds (r.removeFromBottom (juce::jlimit (130, 220, r.getHeight() / 3)).withTrimmedRight (14));
             {
                 auto zb = r.removeFromBottom (20);
                 for (auto* b : { &zVin, &zVout, &zHin, &zHout }) { b->setBounds (zb.removeFromRight (30).reduced (1)); }
-                hBar.setBounds (zb.withTrimmedLeft (Roll::keyW).reduced (0, 3));
+                bParams.setBounds (zb.removeFromLeft (Roll::keyW + 60).reduced (1));
+                hBar.setBounds (zb.reduced (0, 3));
             }
+            vBar.setBounds (r.removeFromRight (14).reduced (2, 0));
             roll.setBounds (r);
             syncLanes();
         }
@@ -1041,6 +1708,7 @@ namespace canta
                 auto* o = new juce::DynamicObject();
                 o->setProperty ("start", n.start); o->setProperty ("len", n.len); o->setProperty ("pitch", n.pitch);
                 o->setProperty ("lyric", n.lyric);
+                if (n.phonEdited) o->setProperty ("phon", n.phon);
                 o->setProperty ("vib", n.vibDepth); o->setProperty ("vibRate", n.vibRate); o->setProperty ("breath", n.breath);
                 o->setProperty ("tension", n.tension); o->setProperty ("glide", n.glide);
                 arr.add (juce::var (o));
@@ -1054,6 +1722,26 @@ namespace canta
             root->setProperty ("style", juce::var (so));
             root->setProperty ("language", st.language);
             root->setProperty ("lyricsText", lyrics.getText());
+            {
+                static const char* keys[Curves::numParams] = { "pitch", "breathEv", "air", "falsetto", "tension", "energy", "formant", "vibrato" };
+                auto* co = new juce::DynamicObject();
+                co->setProperty ("res", Curves::res);
+                for (int k = 0; k < Curves::numParams; ++k)
+                {
+                    juce::Array<juce::var> a;
+                    for (float x : curves.v[(size_t) k]) a.add (std::round (x * 1000.0f) / 1000.0f);
+                    co->setProperty (keys[k], a);
+                }
+                juce::Array<juce::var> br;
+                for (auto& b : curves.breaths)
+                {
+                    auto* bo = new juce::DynamicObject();
+                    bo->setProperty ("start", b.start); bo->setProperty ("len", b.len); bo->setProperty ("level", b.level);
+                    br.add (juce::var (bo));
+                }
+                co->setProperty ("breaths", br);
+                root->setProperty ("curves", juce::var (co));
+            }
             return juce::JSON::toString (juce::var (root));
         }
         static juce::File saveFile()
@@ -1073,17 +1761,35 @@ namespace canta
                 {
                     Note n; n.start = (double) o["start"]; n.len = juce::jmax (0.125, (double) o["len"]); n.pitch = (int) o["pitch"];
                     n.lyric = o["lyric"].toString(); n.phon = Roll::toPhon (n.lyric);
+                    if (o["phon"].toString().isNotEmpty()) { n.phon = o["phon"].toString(); n.phonEdited = true; }
                     n.vibDepth = (float) (double) o.getProperty ("vib", 0.4); n.vibRate = (float) (double) o.getProperty ("vibRate", 0.5);
                     n.breath = (float) (double) o.getProperty ("breath", 0.2); n.tension = (float) (double) o.getProperty ("tension", 0.5);
                     n.glide = (float) (double) o.getProperty ("glide", 0.5);
                     notes.push_back (n);
                 }
                 lyrics.setText (v["lyricsText"].toString(), false);
+                static const char* keys[Curves::numParams] = { "pitch", "breathEv", "air", "falsetto", "tension", "energy", "formant", "vibrato" };
+                for (int k = 0; k < Curves::numParams; ++k)
+                {
+                    curves.v[(size_t) k].clear();
+                    if (auto* a = v["curves"][keys[k]].getArray())
+                        for (auto& x : *a) curves.v[(size_t) k].push_back ((float) (double) x);
+                }
+                curves.breaths.clear();
+                if (auto* br = v["curves"]["breaths"].getArray())
+                    for (auto& o : *br)
+                    {
+                        Curves::BreathEv b; b.start = (double) o["start"]; b.len = juce::jmax (0.125, (double) o["len"]);
+                        b.level = (float) (double) o.getProperty ("level", 0.6);
+                        curves.breaths.push_back (b);
+                    }
             }
         }
 
         std::vector<Note> notes;
+        Curves curves;
         Lanes lanes; Roll roll; Side side;
+        ParamLane paramLane;
 
     private:
         static constexpr int topH = 56;
@@ -1092,14 +1798,15 @@ namespace canta
         Btn bHome { "inicio", Btn::home }, bPlay { "play", Btn::play }, bStop { "stop", Btn::stop };
         Field fSig, fTempo, fTime;
         Btn bLyrics { es ("Escribir con Jhivi") }, bGenerate { "Generar voz", Btn::none, true };
-        Btn tSel { "sel", Btn::select }, tPen { "lapiz", Btn::pencil }, tErase { "goma", Btn::eraser }, tCurve { "curva", Btn::curve }, tWave { "onda", Btn::wave };
+        Btn tSel { "sel", Btn::select }, tPen { "lapiz", Btn::pencil }, tErase { "goma", Btn::eraser }, tVib { "vibrato", Btn::vibrato }, tBend { "modulacion", Btn::bend }, tCurve { "curva", Btn::curve }, tWave { "onda", Btn::wave };
         juce::ComboBox grid;
         juce::TextEditor lyrics;
         Btn bSpread { "Repartir" }, bClear { "Borrar notas" };
         juce::ComboBox keyBox;
-        juce::ScrollBar hBar { false };
+        juce::ScrollBar hBar { false }, vBar { true };
+        Btn bParams { "Curvas" };
         Btn zHin { "+" }, zHout { "-" }, zVin { es ("\xe2\x86\x95+") }, zVout { es ("\xe2\x86\x95-") };
-        Btn bSnap { "Afinar" }, bFit { "Ajustar escala" }, bGuide { es ("O\xc3\xadr gu\xc3\xad" "a") };
+        Btn bSnap { "Afinar" }, bFit { "Ajustar" }, bGuide { es ("O\xc3\xadr gu\xc3\xad" "a") };
         int detRoot = -1; bool detMinor = false;
 
         void applyKey()
@@ -1133,7 +1840,7 @@ namespace canta
                 const double beat = secs * bpm / 60.0;
                 if (std::abs (beat - roll.playhead) > 1e-4)
                 {
-                    roll.playhead = beat; roll.repaint();
+                    roll.playhead = beat; roll.repaint(); lanes.playhead = beat; lanes.repaint();
                     const int m = (int) (secs / 60.0);
                     fTime.value = juce::String (m).paddedLeft ('0', 2) + ":" + juce::String (std::fmod (secs, 60.0), 2).paddedLeft ('0', 5);
                     fTime.repaint();
@@ -1151,16 +1858,21 @@ namespace canta
             lanes.repaint();
             hBar.setRangeLimits (0.0, lanes.viewBeats, juce::dontSendNotification);
             hBar.setCurrentRange (roll.viewStart, roll.viewBeats, juce::dontSendNotification);
+            vBar.setRangeLimits (0.0, 84.0, juce::dontSendNotification);
+            vBar.setCurrentRange (108.0 - roll.highPitch, roll.highPitch - roll.lowPitch, juce::dontSendNotification);
         }
 
         void showNote (int i)
         {
+            paramLane.newBreathAt = (i >= 0 && i < (int) notes.size()) ? juce::jmax (0.0, notes[(size_t) i].start - 0.5) : -1.0;
             if (i < 0 || i >= (int) notes.size()) { side.noteInfo = es ("Sin nota elegida: los cambios van a todas"); side.showNote (notes.empty() ? nullptr : &notes.front()); }
             else
             {
                 auto& n = notes[(size_t) i];
-                side.noteInfo = "\"" + n.lyric + "\"  " + juce::MidiMessage::getMidiNoteName (n.pitch, true, true, 4)
-                              + "  " + juce::String (n.len, 2) + " tiempos";
+                side.noteInfo = roll.multi.size() > 1
+                              ? juce::String ((int) roll.multi.size()) + " notas seleccionadas (los cambios van a todas)"
+                              : "\"" + n.lyric + "\"  " + juce::MidiMessage::getMidiNoteName (n.pitch, true, true, 4)
+                                  + "  " + juce::String (n.len, 2) + " tiempos";
                 side.showNote (&n);
             }
             side.repaint();
@@ -1235,7 +1947,7 @@ namespace canta
     class CantaWindow : public juce::DocumentWindow
     {
     public:
-        CantaWindow() : juce::DocumentWindow ("Pillo Canta", col::bg, juce::DocumentWindow::closeButton)
+        CantaWindow() : juce::DocumentWindow ("Pillo Canta", col::bg, juce::DocumentWindow::allButtons)
         {
             panel = new CantaPanel();
             setUsingNativeTitleBar (true);
