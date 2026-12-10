@@ -539,23 +539,36 @@ def _ensure_pyworld(py: str):
                          creationflags=flags, env=_hf_env())
     if chk.returncode == 0:
         return
+    errors = []
     for cmd in ([py, "-m", "pip", "install", "pyworld", "soundfile", "librosa"],
                 ["uv", "pip", "install", "--python", py, "pyworld", "soundfile", "librosa"]):
         try:
             r = subprocess.run(cmd, capture_output=True, text=True, creationflags=flags, timeout=900, env=_hf_env())
             if r.returncode == 0:
                 return
-        except Exception:  # noqa: BLE001
-            pass
+            errors.append(" ".join(cmd[:4]) + ": " + ((r.stderr or r.stdout or "").strip().splitlines() or ["?"])[-1])
+        except Exception as exc:  # noqa: BLE001
+            errors.append(" ".join(cmd[:4]) + ": " + str(exc))
+    try:
+        with open(Path.home() / "SongForge" / "canta.log", "a", encoding="utf-8") as log:
+            log.write("pyworld no se pudo instalar en " + py + "\n" + "\n".join(errors) + "\n")
+    except OSError:
+        pass
     raise HTTPException(status_code=500, detail="No pude instalar pyworld en el entorno de voz (Instalar_Voz.bat)")
 
 
 @app.post("/sing")
 def sing(req: SingRequest):
     cfg = read_config()
-    py = cfg.get("seedvc_python", "")
-    if not py or not Path(py).exists():
-        raise HTTPException(status_code=500, detail="Pillo Canta usa el entorno de voz: ejecuta antes Instalar_Voz.bat")
+    # la voz guia necesita pyworld: mejor el entorno de voz limpia (tiene pip); si no, el de Seed-VC
+    py = ""
+    for key in ("voxsep_python", "seedvc_python"):
+        cand = cfg.get(key, "")
+        if cand and Path(cand).exists():
+            py = cand
+            break
+    if not py:
+        raise HTTPException(status_code=500, detail="Pillo Canta usa el entorno de voz: ejecuta antes Instalar_Voz_Limpia.bat o Instalar_Voz.bat")
     notes = sorted([dict(n) for n in req.notes], key=lambda n: float(n.get("start", 0)))
     if not notes:
         raise HTTPException(status_code=400, detail="No hay notas")
