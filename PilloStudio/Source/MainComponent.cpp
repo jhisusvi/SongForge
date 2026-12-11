@@ -2181,7 +2181,7 @@ public:
             row->level.setDoubleClickReturnValue (true, -12.0);
             row->level.onValueChange = [this, k] { apply (k); };
             row->pre.setButtonText (U ("Pre"));
-            row->pre.setTooltip (U ("Pre: env\xc3\xada antes del fader (el volumen del canal no le afecta)"));
+            row->pre.setTooltip (U ("Pre: env\xc3\xad" "a antes del fader (el volumen del canal no le afecta)"));
             row->pre.setClickingTogglesState (true);
             row->pre.onClick = [this, k] { apply (k); };
             for (auto* c : std::initializer_list<juce::Component*> { &row->dest, &row->level, &row->pre }) addAndMakeVisible (c);
@@ -4288,7 +4288,7 @@ void MainComponent::createReverbBus (int from, int slot)
     engine.setSend (from, slot, bus, -12.0f, false);
     syncStripCount();
     if (bus < strips.size()) strips[bus]->syncFromTrack();
-    setStatus (U ("Bus de reverb creado: ") + engine.tracks[(size_t) from].name + U (" le env\xc3\xada a -12 dB. Puedes enviarle m\xc3\xa1s canales."));
+    setStatus (U ("Bus de reverb creado: ") + engine.tracks[(size_t) from].name + U (" le env\xc3\xad" "a a -12 dB. Puedes enviarle m\xc3\xa1s canales."));
 }
 
 void MainComponent::openSongPanel()
