@@ -14,6 +14,7 @@ Engine::Engine()
 
 Engine::~Engine()
 {
+    dm.removeChangeListener (&devSaver);
     dm.removeAudioCallback (this);
     dm.closeAudioDevice();
     clearInserts();
@@ -24,7 +25,16 @@ Engine::~Engine()
 juce::String Engine::init()
 {
     loadKnownPlugins();
-    auto err = dm.initialiseWithDefaultDevices (1, 2);   // 1 entrada (microfono), 2 salidas
+    // se recuerda la tarjeta elegida (ASIO, WASAPI...) entre sesiones
+    const auto stateFile = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("dispositivo_audio.xml");
+    std::unique_ptr<juce::XmlElement> saved;
+    if (stateFile.existsAsFile()) saved = juce::XmlDocument::parse (stateFile);
+    auto err = dm.initialise (1, 2, saved.get(), true);   // 1 entrada (microfono), 2 salidas
+    if (err.isNotEmpty() && saved != nullptr)
+        err = dm.initialiseWithDefaultDevices (1, 2);       // la tarjeta guardada no esta: la de siempre
+    devSaver.file = stateFile;
+    devSaver.dm = &dm;
+    dm.addChangeListener (&devSaver);
     dm.addAudioCallback (this);
     return err;
 }

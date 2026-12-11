@@ -316,6 +316,16 @@ private:
 
     juce::AudioDeviceManager dm;
     juce::AudioFormatManager formats;
+    struct DevSaver : juce::ChangeListener
+    {
+        juce::File file;
+        juce::AudioDeviceManager* dm = nullptr;
+        void changeListenerCallback (juce::ChangeBroadcaster*) override
+        {
+            if (dm == nullptr) return;
+            if (auto x = dm->createStateXml()) { file.getParentDirectory().createDirectory(); x->writeTo (file); }
+        }
+    } devSaver;
     juce::AudioBuffer<float> scratch { 2, 16384 };
     juce::AudioBuffer<float> busBuf { 2 * maxTracks, 16384 };   // entradas de los canales que reciben otros canales
     juce::AudioBuffer<float> fxBuf { 8, 16384 };

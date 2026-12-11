@@ -6385,7 +6385,7 @@ void MainComponent::showAudioSettings()
     selector->setSize (520, 420);
     juce::DialogWindow::LaunchOptions o;
     o.content.setOwned (selector);
-    o.dialogTitle = "Dispositivos de audio";
+    o.dialogTitle = U ("Dispositivos de audio (elige ASIO en \"Tipo\" para menos latencia)");
     o.componentToCentreAround = this;
     o.useNativeTitleBar = true;
     o.resizable = false;

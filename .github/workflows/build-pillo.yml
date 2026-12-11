@@ -15,8 +15,13 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: SDK de ASIO
+        shell: pwsh
+        run: |
+          git clone --quiet https://github.com/jcelerier/asio-2 asiosdk
+          git -C asiosdk checkout --quiet 1bc070d1c7b8f0bf92f9d3b7c72e5880a7dcffdb
       - name: Configure
-        run: cmake -S PilloStudio -B build-pillo -A x64
+        run: cmake -S PilloStudio -B build-pillo -A x64 -DPILLO_ASIO_SDK="${{ github.workspace }}/asiosdk"
       - name: Build
         run: cmake --build build-pillo --config Release
       - name: Upload (portable)

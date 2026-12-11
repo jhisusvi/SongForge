@@ -36,6 +36,14 @@ target_compile_definitions(PilloStudio PRIVATE
     JUCE_PLUGINHOST_VST3=1
     PILLO_VERSION=\"${PROJECT_VERSION}\")
 
+# Drivers ASIO (Windows): el SDK de Steinberg (licencia GPLv3/propietaria) se descarga al compilar
+set(PILLO_ASIO_SDK "" CACHE PATH "Carpeta del SDK de ASIO (con common/iasiodrv.h)")
+if(WIN32 AND PILLO_ASIO_SDK AND EXISTS "${PILLO_ASIO_SDK}/common/iasiodrv.h")
+    message(STATUS "Pillo Studio: ASIO activado (${PILLO_ASIO_SDK})")
+    target_include_directories(PilloStudio PRIVATE "${PILLO_ASIO_SDK}/common")
+    target_compile_definitions(PilloStudio PRIVATE JUCE_ASIO=1)
+endif()
+
 target_link_libraries(PilloStudio PRIVATE
     PilloAssets
     juce::juce_audio_utils
