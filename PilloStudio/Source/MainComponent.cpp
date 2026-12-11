@@ -340,6 +340,7 @@ void TrackStrip::paint (juce::Graphics& g)
             juce::String label = U ("Clip ") + juce::String (rank);
             if (std::abs (r.gainDb) > 0.05f) label << "  " << (r.gainDb > 0 ? "+" : "") << juce::String (r.gainDb, 1) << " dB";
             if (r.muted) label << U ("  (silenciado)");
+            if (r.takeGroup != 0) label << U ("  \xc2\xb7 toma ") << (r.takeIdx + 1) << "/" << engine.takeCount (idx, r.takeGroup);
             g.setColour (juce::Colours::white);
             g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
             g.drawText (label, b.withHeight (hh).reduced (6, 0), juce::Justification::centredLeft, true);
@@ -534,6 +535,14 @@ void TrackStrip::clipMenu (int i, double atSec)
         vol.addItem (20 + k, dbs[k] == 0.0f ? U ("Volver a 0 dB") : (dbs[k] > 0 ? "+" : "") + juce::String ((int) dbs[k]) + " dB  (" + juce::String (target, 1) + " dB)");
     }
     m.addSubMenu (U ("Volumen del clip"), vol);
+    if (r.takeGroup != 0)
+    {
+        juce::PopupMenu tk;
+        const int nt = engine.takeCount (idx, r.takeGroup);
+        for (int k = 0; k < nt; ++k)
+            tk.addItem (40 + k, U ("Toma ") + juce::String (k + 1), true, k == r.takeIdx);
+        m.addSubMenu (U ("Tomas (elige cu\xc3\xa1l suena)"), tk);
+    }
     m.addItem (4, U ("Fundidos cortos (entrada y salida)"));
     m.addItem (5, U ("Quitar fundidos"), r.fadeIn > 0 || r.fadeOut > 0);
     m.addSeparator();
@@ -557,7 +566,12 @@ void TrackStrip::clipMenu (int i, double atSec)
             case 6: ok = en.deleteRegion (ti, i); msg = U ("Clip borrado."); selClipIdx = -1; break;
             case 7: ok = en.consolidateRegions (ti); msg = U ("Clips unidos en un solo audio."); selClipIdx = -1; break;
             default:
-                if (res >= 20 && res < 27)
+                if (res >= 40 && res < 140)
+                {
+                    ok = en.setRegionTake (ti, i, res - 40);
+                    msg = U ("Suena la toma ") + juce::String (res - 39) + U (" en este trozo.");
+                }
+                else if (res >= 20 && res < 27)
                 {
                     const float dbs[7] = { 6.0f, 3.0f, 1.0f, 0.0f, -1.0f, -3.0f, -6.0f };
                     const float target = dbs[res - 20] == 0.0f ? 0.0f : r.gainDb + dbs[res - 20];
@@ -3496,7 +3510,7 @@ void MainComponent::saveViewSettings()
 std::vector<juce::TextButton*> MainComponent::toolbarButtons()
 {
     return { &newBtn, &audioBtn, &saveBtn, &openBtn, &exportBtn, &selBtn, &delBtn, &silBtn, &undoBtn, &redoBtn, &editBtn,
-             &pluginBtn, &songBtn, &cantaBtn, &mixBtn, &rewindBtn, &playBtn, &stopBtn, &recBtn, &metroBtn, &midiBtn, &mixerBtn,
+             &pluginBtn, &songBtn, &cantaBtn, &mixBtn, &rewindBtn, &playBtn, &stopBtn, &recBtn, &loopBtn, &punchBtn, &metroBtn, &midiBtn, &mixerBtn,
              &voicesBtn, &updBtn, &saveNowBtn, &profileBtn, &viewBtn };
 }
 
@@ -3735,6 +3749,25 @@ void TimeRuler::paint (juce::Graphics& g)
         }
     }
 
+    // bucle / tramo de pinchado
+    if (engine.hasLoopRange())
+    {
+        const double sr = juce::jmax (1.0, engine.getSampleRate());
+        const double a = (double) engine.loopA.load() / sr, b = (double) engine.loopB.load() / sr;
+        const int x1 = juce::jmax (left, left + (int) ((a - viewStart) * pxPerSec));
+        const int x2 = juce::jmin (left + usable, left + (int) ((b - viewStart) * pxPerSec));
+        if (x2 > x1)
+        {
+            const bool on = engine.loopOn.load() || engine.punchOn.load();
+            const auto c = engine.punchOn.load() && ! engine.loopOn.load() ? juce::Colour (0xffd32f2f) : juce::Colour (0xff2e7d5b);
+            g.setColour (on ? c.withAlpha (0.28f) : juce::Colour (0x22000000));
+            g.fillRect (x1, 0, x2 - x1, getHeight() / 2);
+            g.setColour (on ? c : theme::muted);
+            g.fillRect (x1, 0, 2, getHeight() / 2);
+            g.fillRect (x2 - 2, 0, 2, getHeight() / 2);
+        }
+    }
+
     const int px = left + (int) ((engine.getPositionSeconds() - viewStart) * pxPerSec);
     if (px >= left && px <= left + usable)
     {
@@ -3826,6 +3859,35 @@ MainComponent::MainComponent()
     recBtn.onClick    = [this] { toggleRecord(); };
     metroBtn.setClickingTogglesState (true);
     metroBtn.onClick  = [this] { engine.metronome = metroBtn.getToggleState(); };
+    for (auto* b : { &loopBtn, &punchBtn }) b->setClickingTogglesState (true);
+    loopBtn.setTooltip (U ("Repite un tramo. M\xc3\xa1rcalo con Shift+arrastrar en la regla del tiempo. Al grabar con bucle, cada vuelta es una toma."));
+    punchBtn.setTooltip (U ("Pinchar: al grabar solo se graba dentro del tramo marcado en la regla."));
+    auto ensureRange = [this]
+    {
+        if (engine.hasLoopRange()) return;
+        if (selTrack >= 0 && selB > selA) engine.setLoop (selA, selB);       // el tramo seleccionado
+        else
+        {
+            const double bar = 4.0 * 60.0 / juce::jmax (30.0, engine.bpm.load());
+            const double a = engine.getPositionSeconds();
+            engine.setLoop (a, a + 2.0 * bar);                                // 2 compases desde el cursor
+        }
+    };
+    loopBtn.onClick = [this, ensureRange]
+    {
+        if (loopBtn.getToggleState()) ensureRange();
+        engine.loopOn = loopBtn.getToggleState();
+        ruler.repaint();
+        setStatus (engine.loopOn.load() ? U ("Bucle activado. Graba y cada vuelta ser\xc3\xa1 una toma (clic derecho en el clip para elegirla).") : U ("Bucle desactivado."));
+    };
+    punchBtn.onClick = [this, ensureRange]
+    {
+        if (punchBtn.getToggleState()) ensureRange();
+        engine.punchOn = punchBtn.getToggleState();
+        ruler.repaint();
+        setStatus (engine.punchOn.load() ? U ("Pinchar activado: solo se graba dentro del tramo marcado.") : U ("Pinchar desactivado."));
+    };
+    ruler.onLoopChanged = [this] { if (! engine.loopOn.load() && ! engine.punchOn.load()) { engine.loopOn = true; loopBtn.setToggleState (true, juce::dontSendNotification); } };
     exportBtn.onClick = [this] { exportMix(); };
     audioBtn.onClick  = [this] { showAudioSettings(); };
     pluginBtn.onClick = [this] { scanPlugins(); };
@@ -6724,8 +6786,10 @@ void MainComponent::resized()
     playBtn.setBounds   (row.removeFromLeft (70).reduced (2));
     stopBtn.setBounds   (row.removeFromLeft (70).reduced (2));
     recBtn.setBounds    (row.removeFromLeft (70).reduced (2));
-    row.removeFromLeft (14);
-    timeLabel.setBounds (row.removeFromLeft (130));
+    loopBtn.setBounds   (row.removeFromLeft (62).reduced (2));
+    punchBtn.setBounds  (row.removeFromLeft (70).reduced (2));
+    row.removeFromLeft (8);
+    timeLabel.setBounds (row.removeFromLeft (116));
     bpmCaption.setBounds (row.removeFromLeft (36));
     bpmLabel.setBounds (row.removeFromLeft (52).reduced (0, 6));
     bpmDownBtn.setBounds (row.removeFromLeft (28).reduced (1, 6));

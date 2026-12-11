@@ -539,10 +539,27 @@ public:
     int left = 0, usable = 100;       // zona (en px de este componente) que corresponde a las ondas
     std::function<void (double)> onSeek;
     void paint (juce::Graphics&) override;
-    void mouseDown (const juce::MouseEvent& e) override { seek (e); }
-    void mouseDrag (const juce::MouseEvent& e) override { seek (e); }
+    // clic = mover el cursor; Shift+arrastrar o clic derecho y arrastrar = marcar el bucle
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        loopDrag = e.mods.isShiftDown() || e.mods.isPopupMenu();
+        if (loopDrag) { loopFrom = secAt (e.x); return; }
+        seek (e);
+    }
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! loopDrag) { seek (e); return; }
+        engine.setLoop (loopFrom, secAt (e.x));
+        if (onLoopChanged) onLoopChanged();
+        repaint();
+    }
+    void mouseUp (const juce::MouseEvent&) override { loopDrag = false; }
+    std::function<void()> onLoopChanged;
 private:
     void seek (const juce::MouseEvent& e);
+    double secAt (int x) const { return viewStart + juce::jlimit (0.0, 1.0, (double) (x - left) / (double) juce::jmax (1, usable)) * viewSeconds; }
+    bool loopDrag = false;
+    double loopFrom = 0.0;
     Engine& engine;
 };
 
@@ -805,6 +822,7 @@ private:
     juce::OwnedArray<TrackStrip> strips;
 
     juce::TextButton rewindBtn { "|<" }, playBtn { "Play" }, stopBtn { "Stop" }, recBtn { "Rec" };
+    juce::TextButton loopBtn { "Bucle" }, punchBtn { "Pinchar" };
     juce::TextButton metroBtn { "Metronomo" }, updBtn { "Actualizar" }, saveNowBtn { "Guardar cambios" }, profileBtn { "Perfiles" }, viewBtn { "Vista" };
     juce::ImageComponent profilePic;
     juce::String activeProfileName() const;

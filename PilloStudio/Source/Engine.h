@@ -76,7 +76,13 @@ struct Track
         float gainDb = 0.0f;
         int fadeIn = 0, fadeOut = 0;                      // muestras
         bool muted = false;
+        int takeGroup = 0, takeIdx = 0;                   // clip de tomas (grabacion en bucle): cual suena
     };
+    // Tomas de una grabacion en bucle: todas alineadas desde 'start' (mismo 'off' en cada una)
+    struct TakeGroup { int id = 0; juce::int64 start = 0; std::vector<std::shared_ptr<juce::AudioBuffer<float>>> takes; };
+    std::vector<TakeGroup> takeGroups;
+    std::shared_ptr<std::vector<float>> recStream;       // lo grabado en esta pasada (mono, seguido)
+    std::vector<Region> recBase;                         // clips que habia al empezar a grabar
     std::vector<Region> regions;
     std::atomic<int> rev { 0 };
     std::atomic<int> latency { 0 }, pathLatency { 0 };   // retraso de sus plugins / hasta el master (lo compensa el motor)              // sube cada vez que cambia el audio (la interfaz redibuja la onda)
@@ -112,7 +118,24 @@ public:
     juce::AudioDeviceManager& getDeviceManager() { return dm; }
 
     void play()   { playing = true; }
-    void stop()   { playing = false; recording = false; panic = true; drainRecording(); }
+    void stop()
+    {
+        const bool wasRec = recording.load();
+        playing = false; recording = false; panic = true;
+        drainRecording();
+        if (wasRec) finishRecording();
+    }
+    // Bucle y pinchado (punch): tramo [loopA, loopB) en muestras
+    std::atomic<bool> loopOn { false }, punchOn { false };
+    std::atomic<juce::int64> loopA { 0 }, loopB { 0 };
+    void setLoop (double fromSec, double toSec)
+    {
+        loopA = (juce::int64) (juce::jmax (0.0, juce::jmin (fromSec, toSec)) * sampleRate);
+        loopB = (juce::int64) (juce::jmax (fromSec, toSec) * sampleRate);
+    }
+    bool hasLoopRange() const { return loopB.load() - loopA.load() > (juce::int64) (0.1 * sampleRate); }
+    bool setRegionTake (int trackIndex, int region, int take);       // en un clip de tomas: cual suena
+    int takeCount (int trackIndex, int group) const;
     void drainRecording();      // pasa lo grabado del microfono a las pistas armadas (fuera del hilo de audio)
     void rewind() { pos = 0; panic = true; }
     bool startRecording();                  // false si no hay pista armada
@@ -351,6 +374,11 @@ private:
     juce::AbstractFifo recFifo { recFifoSize };
     std::vector<float> recRing = std::vector<float> ((size_t) recFifoSize, 0.0f);
     std::atomic<juce::int64> recFirstPos { 0 };
+    juce::int64 recStartPos = 0, recA = 0, recB = 0;
+    bool recLoop = false, recPunch = false;
+    int nextTakeGroup = 1;
+    juce::int64 recTimeline (juce::int64 streamIdx, int& pass) const;   // donde cae en la linea de tiempo lo grabado
+    void finishRecording();
     juce::int64 recDrained = 0;
     juce::CriticalSection recDrainLock;
     std::atomic<int> recOverruns { 0 };
