@@ -91,6 +91,9 @@ struct Track
     // Automatizacion
     std::atomic<bool> autoVolOn { false }, autoPanOn { false };
     std::vector<AutoPoint> autoVol, autoPan;
+    // Automatizacion de parametros de plugins (valores 0..1). slot = -1: el instrumento del canal
+    struct ParamLane { int slot = 0; int param = 0; juce::String name; std::vector<AutoPoint> pts; bool on = false; float last = -1.0f; };
+    std::vector<ParamLane> paramLanes;      // protegido por autoLock
     juce::CriticalSection autoLock;
     juce::CriticalSection lock;             // protege 'clip' al reemplazarlo
 };
@@ -213,6 +216,11 @@ public:
     // Automatizacion
     void setAutomation (int trackIndex, bool pan, std::vector<AutoPoint> pts, bool enabled);
     std::vector<AutoPoint> getAutomation (int trackIndex, bool pan, bool& enabled);
+    // Automatizacion de un parametro de plugin (slot -1 = instrumento); pts vacio y enabled false la quita
+    void setParamAutomation (int trackIndex, int slot, int param, std::vector<AutoPoint> pts, bool enabled);
+    std::vector<AutoPoint> getParamAutomation (int trackIndex, int slot, int param, bool& enabled);
+    std::vector<Track::ParamLane> getParamLanes (int trackIndex);
+    juce::AudioProcessorParameter* getPluginParam (int trackIndex, int slot, int param);
 
     // Proyectos: un archivo .pillo (JSON) + carpeta "<nombre>_audio" con un WAV por pista
     bool saveProject (const juce::File& file);

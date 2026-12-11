@@ -245,7 +245,7 @@ bool Engine::removeTrack (int index)
             d.colour = 0; d.armed = false; d.isInstrument = false;
             d.hpfOn = false; d.comp = 0.0f; d.autoVolOn = false; d.autoPanOn = false; d.outTo = -1;
             for (int k = 0; k < Track::maxSends; ++k) { d.sendTo[k] = -1; d.sendDb[k] = -12.0f; d.sendPre[k] = false; }
-            { const juce::ScopedLock al (d.autoLock); d.autoVol.clear(); d.autoPan.clear(); }
+            { const juce::ScopedLock al (d.autoLock); d.autoVol.clear(); d.autoPan.clear(); d.paramLanes.clear(); }
             for (int k = 0; k < Track::maxInserts; ++k)
             {
                 const juce::ScopedLock fl (d.fxLock);
@@ -285,7 +285,7 @@ bool Engine::removeTrack (int index)
             {
                 const juce::ScopedLock a (d.autoLock);
                 const juce::ScopedLock b (s.autoLock);
-                d.autoVol = s.autoVol; d.autoPan = s.autoPan;
+                d.autoVol = s.autoVol; d.autoPan = s.autoPan; d.paramLanes = s.paramLanes;
             }
             for (int k = 0; k < Track::maxInserts; ++k)
             {
@@ -420,6 +420,27 @@ void Engine::restoreSnapshot (const Snapshot& s)
 
 // Suma todas las pistas (con volumen, mute y reverb) en outL/outR (ya puestos a cero).
 // running=false: el transporte esta parado; solo suenan los instrumentos (teclado en vivo).
+static float autoValueAt (const std::vector<AutoPoint>& pts, double t);
+
+// Mueve los parametros automatizados de un plugin al momento 'sec' (se llama justo antes de procesarlo)
+static void applyParamLanes (Track& t, int slot, juce::AudioPluginInstance* p, double sec)
+{
+    if (p == nullptr || t.paramLanes.empty()) return;
+    const juce::ScopedTryLock al (t.autoLock);
+    if (! al.isLocked()) return;
+    const auto& params = p->getParameters();
+    for (auto& ln : t.paramLanes)
+    {
+        if (ln.slot != slot || ! ln.on || ln.pts.empty() || ln.param < 0 || ln.param >= params.size()) continue;
+        const float v = juce::jlimit (0.0f, 1.0f, autoValueAt (ln.pts, sec));
+        if (std::abs (v - ln.last) > 1.0e-4f)
+        {
+            params[ln.param]->setValue (v);
+            ln.last = v;
+        }
+    }
+}
+
 static float autoValueAt (const std::vector<AutoPoint>& pts, double t)
 {
     if (pts.empty()) return 0.0f;
@@ -610,6 +631,11 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
 
             if (t.isInstrument.load())
             {
+                if (running)
+                {
+                    const juce::ScopedTryLock il (t.instLock);
+                    if (il.isLocked()) applyParamLanes (t, -1, t.instrument.get(), (double) readAt / sampleRate);
+                }
                 renderInstrument (t, l, r, m, readAt, running, doPanic && done == 0);
                 if (ti < builtin::SideChainHub::maxT && m <= builtin::sideChain().buf.getNumSamples())
                 {
@@ -673,9 +699,25 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
                             else if (ch == 1) juce::FloatVectorOperations::copy (d, r, m);
                             else              juce::FloatVectorOperations::clear (d, m);
                         }
-                        juce::AudioBuffer<float> view (fxBuf.getArrayOfWritePointers(), chans, m);
-                        juce::MidiBuffer midi;
-                        p->processBlock (view, midi);
+                        // con automatizacion se procesa a trozos de 128 muestras para que los cambios sean suaves y puntuales
+                        bool laned = false;
+                        if (running && ! t.paramLanes.empty())
+                        {
+                            const juce::ScopedTryLock al (t.autoLock);
+                            if (al.isLocked())
+                                for (auto& ln : t.paramLanes) laned = laned || (ln.slot == si && ln.on);
+                        }
+                        const int sub = laned ? 128 : m;
+                        for (int off = 0; off < m; off += sub)
+                        {
+                            const int k = juce::jmin (sub, m - off);
+                            if (laned) applyParamLanes (t, si, p.get(), (double) (readAt + off + k / 2) / sampleRate);
+                            float* ptrs[16];
+                            for (int ch = 0; ch < chans && ch < 16; ++ch) ptrs[ch] = fxBuf.getWritePointer (ch) + off;
+                            juce::AudioBuffer<float> view (ptrs, juce::jmin (chans, 16), k);
+                            juce::MidiBuffer midi;
+                            p->processBlock (view, midi);
+                        }
                         juce::FloatVectorOperations::copy (l, fxBuf.getReadPointer (0), m);
                         juce::FloatVectorOperations::copy (r, fxBuf.getReadPointer (juce::jmin (1, chans - 1)), m);
                     }
@@ -1980,6 +2022,56 @@ void Engine::setAutomation (int ti, bool pan, std::vector<AutoPoint> pts, bool e
     (pan ? t.autoPanOn : t.autoVolOn) = enabled;
 }
 
+void Engine::setParamAutomation (int ti, int slot, int param, std::vector<AutoPoint> pts, bool enabled)
+{
+    if (ti < 0 || ti >= maxTracks) return;
+    auto& t = tracks[(size_t) ti];
+    std::sort (pts.begin(), pts.end(), [] (const AutoPoint& x, const AutoPoint& y) { return x.t < y.t; });
+    for (auto& q : pts) q.v = juce::jlimit (0.0f, 1.0f, q.v);
+    juce::String name;
+    if (auto* pp = getPluginParam (ti, slot, param)) name = pp->getName (60);
+    const juce::ScopedLock sl (t.autoLock);
+    for (auto it = t.paramLanes.begin(); it != t.paramLanes.end(); ++it)
+        if (it->slot == slot && it->param == param)
+        {
+            if (pts.empty() && ! enabled) { t.paramLanes.erase (it); return; }
+            it->pts = std::move (pts); it->on = enabled; it->last = -1.0f;
+            if (name.isNotEmpty()) it->name = name;
+            return;
+        }
+    if (pts.empty() && ! enabled) return;
+    Track::ParamLane ln;
+    ln.slot = slot; ln.param = param; ln.name = name; ln.pts = std::move (pts); ln.on = enabled;
+    t.paramLanes.push_back (std::move (ln));
+}
+
+std::vector<AutoPoint> Engine::getParamAutomation (int ti, int slot, int param, bool& enabled)
+{
+    enabled = false;
+    if (ti < 0 || ti >= maxTracks) return {};
+    auto& t = tracks[(size_t) ti];
+    const juce::ScopedLock sl (t.autoLock);
+    for (auto& ln : t.paramLanes)
+        if (ln.slot == slot && ln.param == param) { enabled = ln.on; return ln.pts; }
+    return {};
+}
+
+std::vector<Track::ParamLane> Engine::getParamLanes (int ti)
+{
+    if (ti < 0 || ti >= maxTracks) return {};
+    const juce::ScopedLock sl (tracks[(size_t) ti].autoLock);
+    return tracks[(size_t) ti].paramLanes;
+}
+
+juce::AudioProcessorParameter* Engine::getPluginParam (int ti, int slot, int param)
+{
+    if (ti < 0 || ti >= maxTracks) return nullptr;
+    juce::AudioPluginInstance* p = slot < 0 ? getInstrument (ti) : getInsert (ti, slot);
+    if (p == nullptr) return nullptr;
+    const auto& ps = p->getParameters();
+    return (param >= 0 && param < ps.size()) ? ps[param] : nullptr;
+}
+
 std::vector<AutoPoint> Engine::getAutomation (int ti, bool pan, bool& enabled)
 {
     auto& t = tracks[(size_t) ti];
@@ -2060,6 +2152,20 @@ bool Engine::saveProject (const juce::File& file)
             for (auto& pt : pts) { juce::Array<juce::var> one; one.add (pt.t); one.add ((double) pt.v); pa.add (juce::var (one)); }
             o->setProperty (pn ? "autoPan" : "autoVol", pa);
             o->setProperty (pn ? "autoPanOn" : "autoVolOn", en);
+        }
+        {
+            juce::Array<juce::var> la;
+            for (auto& ln : getParamLanes (i))
+            {
+                auto* lo = new juce::DynamicObject();
+                lo->setProperty ("slot", ln.slot); lo->setProperty ("param", ln.param); lo->setProperty ("name", ln.name);
+                lo->setProperty ("on", ln.on);
+                juce::Array<juce::var> pa;
+                for (auto& pt : ln.pts) { juce::Array<juce::var> one; one.add (pt.t); one.add ((double) pt.v); pa.add (juce::var (one)); }
+                lo->setProperty ("pts", pa);
+                la.add (juce::var (lo));
+            }
+            if (! la.isEmpty()) o->setProperty ("paramAuto", la);
         }
         if (t.isInstrument.load())
         {
@@ -2259,6 +2365,28 @@ bool Engine::loadProject (const juce::File& file)
                             tracks[(size_t) i].insertBypass[slotIdx] = (bool) fv.getProperty ("bypass", false);
                         }
                 }
+            {
+                const juce::ScopedLock al (tracks[(size_t) i].autoLock);
+                tracks[(size_t) i].paramLanes.clear();
+            }
+            if (auto* la = o.getProperty ("paramAuto", {}).getArray())
+                for (auto& lv : *la)
+                {
+                    std::vector<AutoPoint> pts;
+                    if (auto* pa = lv.getProperty ("pts", {}).getArray())
+                        for (auto& e : *pa)
+                            if (auto* q = e.getArray(); q != nullptr && q->size() >= 2)
+                                pts.push_back ({ (double) (*q)[0], (float) (double) (*q)[1] });
+                    const int sl = (int) lv.getProperty ("slot", 0);
+                    int pi = (int) lv.getProperty ("param", 0);
+                    // si el plugin cambio el orden de sus parametros, se busca por nombre
+                    const auto nm = lv.getProperty ("name", {}).toString();
+                    if (auto* pp = getPluginParam (i, sl, pi); nm.isNotEmpty() && (pp == nullptr || pp->getName (60) != nm))
+                        if (auto* pl = sl < 0 ? getInstrument (i) : getInsert (i, sl))
+                            for (int k = 0; k < pl->getParameters().size(); ++k)
+                                if (pl->getParameters()[k]->getName (60) == nm) { pi = k; break; }
+                    setParamAutomation (i, sl, pi, std::move (pts), (bool) lv.getProperty ("on", true));
+                }
             clearTrack (i);
             const auto rel = o.getProperty ("audio", {}).toString();
             if (rel.isNotEmpty())
@@ -2421,6 +2549,10 @@ juce::String Engine::setInsert (int track, int slot, const juce::PluginDescripti
         old = std::move (t.inserts[slot]);
         t.inserts[slot] = std::move (inst);
     }
+    {
+        const juce::ScopedLock al (t.autoLock);      // la automatizacion del plugin anterior ya no vale
+        t.paramLanes.erase (std::remove_if (t.paramLanes.begin(), t.paramLanes.end(), [slot] (const Track::ParamLane& l) { return l.slot == slot; }), t.paramLanes.end());
+    }
     return {};
 }
 
@@ -2435,6 +2567,10 @@ void Engine::removeInsert (int track, int slot)
         old = std::move (t.inserts[slot]);
     }
     t.insertBypass[slot] = false;
+    {
+        const juce::ScopedLock al (t.autoLock);
+        t.paramLanes.erase (std::remove_if (t.paramLanes.begin(), t.paramLanes.end(), [slot] (const Track::ParamLane& l) { return l.slot == slot; }), t.paramLanes.end());
+    }
 }
 
 void Engine::clearInserts()
@@ -2567,6 +2703,10 @@ juce::String Engine::setInstrument (int track, const juce::PluginDescription& de
         const juce::ScopedLock sl (t.instLock);
         old = std::move (t.instrument);
         t.instrument = std::move (inst);
+    }
+    {
+        const juce::ScopedLock al (t.autoLock);
+        t.paramLanes.erase (std::remove_if (t.paramLanes.begin(), t.paramLanes.end(), [] (const Track::ParamLane& l) { return l.slot < 0; }), t.paramLanes.end());
     }
     t.isInstrument = true;
     panic = true;
