@@ -32,6 +32,17 @@ DAW personal para Windows con el asistente de IA **Jhivi**. Todo corre en tu PC 
 - Para afinar y pasar a MIDI funciona mejor una voz sola: usa antes *Separar en pistas*.
 - Entrenar una voz usa la tarjeta gráfica y tarda de 30 a 90 min; no cierres Pillo Studio.
 
+## v72
+- **Clips**: el audio de cada canal son clips que se mueven (también a otro canal), se recortan sin perder nada, llevan fundidos en las esquinas (fundido cruzado al solaparse), volumen propio, duplicar, silenciar y borrar. Tecla S divide en el cursor; clic derecho = menú del clip. Shift + arrastrar mueve el canal entero. Se guardan en el proyecto.
+- **Grabación por tomas**: botón Bucle (marca el tramo con Shift + arrastrar en la regla); al grabar, cada vuelta es una toma y en el menú del clip eliges cuál suena en cada trozo. Botón Pinchar: solo se graba dentro del tramo. Grabar ya no borra lo de debajo.
+- **Compensación de latencia** de los plugins (también por los buses); se ve en el botón FX.
+- **Drivers ASIO** (Dispositivos de audio → Tipo) y Pillo recuerda la tarjeta elegida.
+- **Envíos**: 4 por canal, antes o después del fader, y "Nuevo bus de reverb" en un clic (botón Envíos del mezclador).
+- **Automatización de plugins**: cualquier parámetro, dibujando la curva o con "Grabar movimientos".
+- **Deshacer**: hasta 100 pasos por canal.
+- **Voces mixtas** nueva: muestra de la canción, hasta 4 voces preparadas y mezcla en directo con porcentaje por botones, graves, medios, agudos, brillo, textura, saturación, aire, ancho, panorama, tono y formante; crear canal o guardar como voz.
+- Ventanas de plugins de Pillo, mezclador y módulos se pueden maximizar.
+
 ## v71
 - **Pillo Canta, moverse y zoom**: la rueda del ratón hace zoom a lo ancho donde está el ratón; Ctrl + rueda, zoom a lo alto; Mayús + rueda, a los lados; Alt + rueda, arriba/abajo. Barra para subir y bajar a la derecha (además de la de abajo).
 - **Pillo Canta, regla de tiempo**: clic (o arrastrar) en la regla de arriba del piano roll o en la de Pistas para ir a cualquier punto; la línea dorada marca dónde va la reproducción también en las pistas.
