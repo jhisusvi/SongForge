@@ -12,7 +12,8 @@
 #include "BuiltIn.h"
 
 // Una fila de pista: nombre, armar (R), silenciar (M), importar (+), volumen, reverb y forma de onda.
-// Raton sobre la onda: clic = mover el cursor, arrastrar = seleccionar tramo, Shift+arrastrar = mover el audio.
+// Raton sobre la onda: los clips se arrastran (mover, tambien a otro canal), sus bordes recortan y las esquinas de
+// arriba hacen fundidos; clic derecho = menu del clip. Ctrl+arrastrar = seleccionar tramo, Shift+arrastrar = mover todo.
 class TrackStrip : public juce::Component
 {
 public:
@@ -39,8 +40,14 @@ public:
     std::function<void (int)> onImport;
     std::function<void (int track, juce::Component* anchor)> onFx;
     std::function<void (int track)> onOpenRoll;
+    std::function<void (int track)> onClipsChanged;                  // redibujar canales tras editar clips
+    std::function<int (juce::Point<int> screenPos)> trackAtScreen;   // canal bajo el raton (-1 = ninguno)
+    std::function<void (const juce::String&)> onStatus;
+    static inline int selClipTrack = -1, selClipIdx = -1;            // clip seleccionado (uno en todo el proyecto)
 
     void paint (juce::Graphics&) override;
+    void mouseMove (const juce::MouseEvent&) override;
+    bool keyPressed (const juce::KeyPress&) override;
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
@@ -67,8 +74,24 @@ public:
 private:
     int dragStartX = 0, shiftPx = 0;
 
+    // clips
+    enum ClipDrag { cdNone, cdMove, cdTrimL, cdTrimR, cdFadeIn, cdFadeOut };
+    std::vector<Track::Region> regs;
+    int regsRev = -1;
+    ClipDrag clipDrag = cdNone;
+    int clipIdx = -1, clipDx = 0;
+    bool clipMoved = false, clipOutside = false;
+    void refreshRegions();
+    int hitClip (juce::Point<int> p, ClipDrag& mode) const;
+    int secToX (double sec) const;
+    double snapSec (double sec, bool off) const;
+    juce::Rectangle<int> clipBox (const Track::Region& r) const;
+    void clipMenu (int index, double atSec);
+    void clipsChanged (int otherTrack = -1);
+    double sr() const { return juce::jmax (1.0, engine.getSampleRate()); }
+
     juce::Array<float> peaks;
-    int cachedLen = -1, cachedW = -1;
+    int cachedLen = -1, cachedW = -1, cachedRev = -1;
     double cachedView = -1.0, cachedStart = -1.0;
     void rebuildPeaks (int width);
 

@@ -61,7 +61,20 @@ struct Track
     Track() { for (auto& x : openStart) x = -1.0; for (auto& b : insertBypass) b = false; }
     juce::Reverb verb;
     float lastWet = -1.0f;
-    struct Snap { juce::AudioBuffer<float> buf; int len = 0; };
+    // Clips: trozos de audio que se mueven, recortan y solapan sin tocar el original.
+    // El canal suena con 'clip', que es la mezcla de los clips (se recalcula al editarlos).
+    // Sin clips (vector vacio) el canal es un solo audio, como antes.
+    struct Region
+    {
+        std::shared_ptr<juce::AudioBuffer<float>> src;   // audio original (2 canales)
+        juce::int64 pos = 0, off = 0, len = 0;           // en la linea de tiempo / dentro del original / duracion
+        float gainDb = 0.0f;
+        int fadeIn = 0, fadeOut = 0;                      // muestras
+        bool muted = false;
+    };
+    std::vector<Region> regions;
+    std::atomic<int> rev { 0 };              // sube cada vez que cambia el audio (la interfaz redibuja la onda)
+    struct Snap { juce::AudioBuffer<float> buf; int len = 0; std::vector<Region> regions; bool fromRegions = false; };
     std::vector<Snap> undoStack, redoStack;  // deshacer / rehacer audio (max 5 pasos)
     // Limpieza y compresor del canal
     std::atomic<bool>  hpfOn { false };      // filtro de graves a 80 Hz
@@ -173,6 +186,20 @@ public:
     // Poner la voz a tiempo: detecta donde empieza cada silaba/frase y la mueve a la rejilla del tempo (gridBeats: 1 = negra, 0.5 = corchea, 0.25 = semicorchea)
     bool alignToTempo (int trackIndex, juce::int64 from, juce::int64 to, double gridBeats, int& moved);
     std::vector<float> noiseProf;
+    // Clips (indices segun getRegions). Todas guardan un paso para "deshacer audio".
+    std::vector<Track::Region> getRegions (int trackIndex) const;   // canal sin clips con audio: devuelve uno que lo cubre todo
+    bool hasRegions (int trackIndex) const;
+    bool moveRegion (int trackIndex, int region, juce::int64 newPos);
+    bool moveRegionToTrack (int fromTrack, int region, int toTrack, juce::int64 newPos);
+    bool trimRegion (int trackIndex, int region, juce::int64 newStart, juce::int64 newEnd);
+    bool setRegionFades (int trackIndex, int region, int fadeIn, int fadeOut);
+    bool setRegionGain (int trackIndex, int region, float db);
+    bool setRegionMuted (int trackIndex, int region, bool muted);
+    bool splitRegion (int trackIndex, juce::int64 at);              // divide el clip de arriba que pasa por 'at'
+    bool deleteRegion (int trackIndex, int region);
+    bool duplicateRegion (int trackIndex, int region);
+    bool consolidateRegions (int trackIndex);                        // une todo en un solo audio
+    bool commitRegions (int trackIndex, std::vector<Track::Region> regs, bool undo = true);
     // Reemplaza todo el audio de la pista (con paso de deshacer)
     bool replaceAudio (int trackIndex, const juce::AudioBuffer<float>& buf, int length);
     bool getAudioCopy (int trackIndex, juce::AudioBuffer<float>& dest, int& length);
@@ -281,7 +308,10 @@ private:
     std::atomic<int> auditionPitch { -1 }, auditionLeft { 0 };
     double guidePhase = 0.0, guideHz = 0.0;
     float guideEnv = 0.0f;
-    static void pushUndo (Track& t);        // con t.lock tomado
+    static void pushUndo (Track& t);        // con t.lock tomado (une los clips: la edicion es sobre el audio que suena)
+    std::vector<Track::Region> ensureRegions (const Track& t) const;   // con el lock puesto
+    void renderRegions (const std::vector<Track::Region>& regs, juce::AudioBuffer<float>& out, int& len) const;
+    bool readAudio (const juce::File& file, juce::AudioBuffer<float>& dst);
 
     juce::AudioDeviceManager dm;
     juce::AudioFormatManager formats;

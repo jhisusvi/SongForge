@@ -1,6 +1,7 @@
 #include "Engine.h"
 #include "BuiltIn.h"
 #include <algorithm>
+#include <map>
 
 Engine::Engine()
 {
@@ -92,6 +93,7 @@ bool Engine::startRecording()
         if (! t.armed.load() || t.isInstrument.load())
             continue;
         const juce::ScopedLock sl (t.lock);
+        t.regions.clear();                                   // se graba sobre el audio que suena (los clips se unen)
         if (t.clip.getNumChannels() != 2 || t.clip.getNumSamples() < needed)
             t.clip.setSize (2, needed, true, true, false);   // conserva lo que ya habia
     }
@@ -147,16 +149,14 @@ void Engine::drainRecording()
         put (s1, n1, start);
         put (s2, n2, start + n1);
         t.length = last;
+        ++t.rev;
     }
     recFifo.finishedRead (n1 + n2);
     recDrained += n1 + n2;
 }
 
-bool Engine::importFile (int trackIndex, const juce::File& file)
+bool Engine::readAudio (const juce::File& file, juce::AudioBuffer<float>& dst)
 {
-    if (trackIndex < 0 || trackIndex >= maxTracks)
-        return false;
-
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
     if (reader == nullptr || reader->lengthInSamples <= 0)
         return false;
@@ -167,19 +167,29 @@ bool Engine::importFile (int trackIndex, const juce::File& file)
 
     const double ratio = reader->sampleRate / sampleRate;
     const int numOut = (int) ((double) numIn / ratio);
-    juce::AudioBuffer<float> dst (2, numOut);
-
+    dst.setSize (2, numOut);
     for (int ch = 0; ch < 2; ++ch)
     {
         juce::LagrangeInterpolator interp;
         interp.process (ratio, src.getReadPointer (juce::jmin (ch, src.getNumChannels() - 1)),
                         dst.getWritePointer (ch), numOut);
     }
+    return true;
+}
 
+bool Engine::importFile (int trackIndex, const juce::File& file)
+{
+    if (trackIndex < 0 || trackIndex >= maxTracks)
+        return false;
+    juce::AudioBuffer<float> dst;
+    if (! readAudio (file, dst))
+        return false;
     auto& t = tracks[(size_t) trackIndex];
     const juce::ScopedLock sl (t.lock);
-    t.clip.makeCopyOf (dst);
-    t.length = numOut;
+    t.regions.clear();
+    ++t.rev;
+    t.clip = std::move (dst);
+    t.length = t.clip.getNumSamples();
     return true;
 }
 
@@ -189,6 +199,8 @@ void Engine::clearTrack (int trackIndex)
     const juce::ScopedLock sl (t.lock);
     t.length = 0;
     t.clip.setSize (2, 0);
+    t.regions.clear();
+    ++t.rev;
     t.undoStack.clear();
     t.redoStack.clear();
 }
@@ -210,6 +222,7 @@ bool Engine::removeTrack (int index)
             if (last)
             {
                 d.clip.setSize (2, 0);
+                d.regions.clear();
                 d.undoStack.clear();
                 d.redoStack.clear();
                 d.length = 0;
@@ -245,6 +258,9 @@ bool Engine::removeTrack (int index)
                 const juce::ScopedLock a (d.lock);
                 const juce::ScopedLock b (s.lock);
                 d.clip = std::move (s.clip);
+                d.regions = std::move (s.regions);
+                ++d.rev;
+                s.regions.clear();
                 d.undoStack = std::move (s.undoStack);
                 d.redoStack = std::move (s.redoStack);
                 s.undoStack.clear(); s.redoStack.clear();
@@ -1009,6 +1025,9 @@ void Engine::pushUndo (Track& t)
     const int len = t.length.load();
     Track::Snap sn;
     sn.len = len;
+    sn.regions = t.regions;          // al deshacer vuelven los clips
+    ++t.rev;
+    t.regions.clear();               // la edicion se hace sobre el audio que suena: los clips se unen
     sn.buf.setSize (2, juce::jmax (1, len));
     for (int ch = 0; ch < 2 && len > 0 && t.clip.getNumChannels() >= 2; ++ch)
         sn.buf.copyFrom (ch, 0, t.clip, ch, 0, len);
@@ -1059,6 +1078,18 @@ bool Engine::silenceRange (int ti, juce::int64 from, juce::int64 to)
 bool Engine::shiftTrack (int ti, juce::int64 delta)
 {
     auto& t = tracks[(size_t) ti];
+    if (hasRegions (ti))
+    {
+        // con clips: se mueven todos los clips (los que se salen por el principio se recortan)
+        std::vector<Track::Region> regs;
+        { const juce::ScopedLock sl (t.lock); regs = t.regions; }
+        for (auto& r : regs)
+        {
+            r.pos += delta;
+            if (r.pos < 0) { const auto cut = std::min<juce::int64> (-r.pos, r.len - 1); r.off += cut; r.len -= cut; r.pos = 0; }
+        }
+        return delta != 0 && commitRegions (ti, std::move (regs));
+    }
     const juce::ScopedLock sl (t.lock);
     const int len = t.length.load();
     if (delta == 0 || len <= 0 || t.clip.getNumChannels() < 2)
@@ -1096,8 +1127,46 @@ bool Engine::shiftTrack (int ti, juce::int64 delta)
     return true;
 }
 
+// Mezcla los clips: cada clip tapa a los de debajo; sus fundidos dejan ver lo de debajo (fundido cruzado)
+static void renderRegs (const std::vector<Track::Region>& regs, juce::AudioBuffer<float>& out, int& len)
+{
+    juce::int64 end = 0;
+    for (auto& r : regs) end = std::max (end, r.pos + r.len);
+    len = (int) std::min<juce::int64> (end, (juce::int64) 0x7fffffff);
+    out.setSize (2, juce::jmax (1, len));
+    out.clear();
+    for (auto& r : regs)
+    {
+        if (r.muted || r.src == nullptr || r.len <= 0) continue;
+        const float g = juce::Decibels::decibelsToGain (r.gainDb);
+        const int n = (int) r.len, fi = juce::jmin (r.fadeIn, n), fo = juce::jmin (r.fadeOut, n);
+        const int srcCh = r.src->getNumChannels();
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            const float* in = r.src->getReadPointer (juce::jmin (ch, srcCh - 1)) + r.off;
+            float* o = out.getWritePointer (ch) + r.pos;
+            for (int i = 0; i < n; ++i)
+            {
+                float env = 1.0f;
+                if (i < fi) env = std::sin (juce::MathConstants<float>::halfPi * (float) i / (float) fi);
+                if (n - 1 - i < fo) env = juce::jmin (env, std::sin (juce::MathConstants<float>::halfPi * (float) (n - 1 - i) / (float) fo));
+                o[i] = env >= 1.0f ? in[i] * g : o[i] * (1.0f - env) + in[i] * g * env;
+            }
+        }
+    }
+}
+
 static void restoreSnap (Track& t, const Track::Snap& sn)
 {
+    ++t.rev;
+    t.regions = sn.regions;
+    if (sn.fromRegions)
+    {
+        int len = 0;
+        renderRegs (sn.regions, t.clip, len);
+        t.length = len;
+        return;
+    }
     const int len = sn.len;
     if (t.clip.getNumChannels() != 2 || t.clip.getNumSamples() < len)
         t.clip.setSize (2, juce::jmax (1, len), true, true, false);
@@ -1110,11 +1179,230 @@ static Track::Snap currentSnap (const Track& t)
 {
     Track::Snap sn;
     sn.len = t.length.load();
+    sn.regions = t.regions;
+    if (! t.regions.empty())
+    {
+        sn.fromRegions = true;       // basta con los clips: el audio se vuelve a calcular
+        return sn;
+    }
     sn.buf.setSize (2, juce::jmax (1, sn.len));
     for (int ch = 0; ch < 2 && sn.len > 0 && t.clip.getNumChannels() >= 2; ++ch)
         sn.buf.copyFrom (ch, 0, t.clip, ch, 0, sn.len);
     return sn;
 }
+
+//==============================================================================
+// Clips
+void Engine::renderRegions (const std::vector<Track::Region>& regs, juce::AudioBuffer<float>& out, int& len) const
+{
+    renderRegs (regs, out, len);
+}
+
+std::vector<Track::Region> Engine::ensureRegions (const Track& t) const
+{
+    if (! t.regions.empty()) return t.regions;
+    std::vector<Track::Region> v;
+    const int len = juce::jmin (t.length.load(), t.clip.getNumSamples());
+    if (len <= 0 || t.clip.getNumChannels() < 2) return v;
+    auto src = std::make_shared<juce::AudioBuffer<float>> (2, len);
+    for (int ch = 0; ch < 2; ++ch) src->copyFrom (ch, 0, t.clip, ch, 0, len);
+    // el silencio del principio no forma parte del clip
+    int first = 0;
+    while (first < len && std::abs (src->getSample (0, first)) < 1.0e-6f && std::abs (src->getSample (1, first)) < 1.0e-6f) ++first;
+    if (first >= len) first = 0;
+    Track::Region r;
+    r.src = src; r.pos = first; r.off = first; r.len = len - first;
+    v.push_back (r);
+    return v;
+}
+
+std::vector<Track::Region> Engine::getRegions (int ti) const
+{
+    if (ti < 0 || ti >= maxTracks) return {};
+    auto& t = tracks[(size_t) ti];
+    const juce::ScopedLock sl (t.lock);
+    if (! t.regions.empty()) return t.regions;
+    std::vector<Track::Region> v;
+    const int len = juce::jmin (t.length.load(), t.clip.getNumSamples());
+    if (len <= 0 || t.isInstrument.load()) return v;
+    int first = 0;                                    // sin copiar: solo para dibujar
+    if (t.clip.getNumChannels() >= 2)
+        while (first < len && std::abs (t.clip.getSample (0, first)) < 1.0e-6f && std::abs (t.clip.getSample (1, first)) < 1.0e-6f) ++first;
+    if (first >= len) first = 0;
+    Track::Region r; r.pos = first; r.off = first; r.len = len - first;
+    v.push_back (r);
+    return v;
+}
+
+bool Engine::hasRegions (int ti) const
+{
+    if (ti < 0 || ti >= maxTracks) return false;
+    const juce::ScopedLock sl (tracks[(size_t) ti].lock);
+    return ! tracks[(size_t) ti].regions.empty();
+}
+
+bool Engine::commitRegions (int ti, std::vector<Track::Region> regs, bool undo)
+{
+    if (ti < 0 || ti >= maxTracks) return false;
+    juce::AudioBuffer<float> out;
+    int len = 0;
+    renderRegs (regs, out, len);                      // fuera del lock: el audio no se corta mientras se calcula
+    auto& t = tracks[(size_t) ti];
+    const juce::ScopedLock sl (t.lock);
+    if (undo)
+    {
+        t.undoStack.push_back (currentSnap (t));
+        while (t.undoStack.size() > 30)
+            t.undoStack.erase (t.undoStack.begin());
+        t.redoStack.clear();
+    }
+    t.regions = std::move (regs);
+    t.clip = std::move (out);
+    t.length = len;
+    ++t.rev;
+    return true;
+}
+
+namespace
+{
+    template <typename Fn>
+    bool editRegions (Engine& e, std::vector<Track::Region> regs, int ti, int idx, Fn fn)
+    {
+        if (idx < 0 || idx >= (int) regs.size()) return false;
+        if (! fn (regs, idx)) return false;
+        return e.commitRegions (ti, std::move (regs));
+    }
+}
+
+#define PILLO_REGS(ti) \
+    if (ti < 0 || ti >= maxTracks) return false; \
+    std::vector<Track::Region> regs; \
+    { const juce::ScopedLock sl (tracks[(size_t) ti].lock); regs = ensureRegions (tracks[(size_t) ti]); }
+
+bool Engine::moveRegion (int ti, int idx, juce::int64 newPos)
+{
+    PILLO_REGS (ti)
+    return editRegions (*this, std::move (regs), ti, idx, [newPos] (std::vector<Track::Region>& v, int i)
+    {
+        auto r = v[(size_t) i];
+        r.pos = std::max<juce::int64> (0, newPos);
+        v.erase (v.begin() + i);
+        v.push_back (r);                          // el que se mueve queda encima
+        return true;
+    });
+}
+
+bool Engine::moveRegionToTrack (int from, int idx, int to, juce::int64 newPos)
+{
+    if (to == from) return moveRegion (from, idx, newPos);
+    if (to < 0 || to >= activeTracks.load() || tracks[(size_t) to].isInstrument.load()) return false;
+    PILLO_REGS (from)
+    if (idx < 0 || idx >= (int) regs.size()) return false;
+    std::vector<Track::Region> dst;
+    { const juce::ScopedLock sl (tracks[(size_t) to].lock); dst = ensureRegions (tracks[(size_t) to]); }
+    auto r = regs[(size_t) idx];
+    regs.erase (regs.begin() + idx);
+    r.pos = std::max<juce::int64> (0, newPos);
+    dst.push_back (r);
+    return commitRegions (from, std::move (regs)) && commitRegions (to, std::move (dst));
+}
+
+bool Engine::trimRegion (int ti, int idx, juce::int64 newStart, juce::int64 newEnd)
+{
+    PILLO_REGS (ti)
+    return editRegions (*this, std::move (regs), ti, idx, [newStart, newEnd] (std::vector<Track::Region>& v, int i)
+    {
+        auto& r = v[(size_t) i];
+        const juce::int64 srcStart = r.pos - r.off;                       // donde quedaria el principio del original
+        const juce::int64 srcEnd = srcStart + (r.src != nullptr ? r.src->getNumSamples() : r.off + r.len);
+        const juce::int64 a = std::clamp<juce::int64> (newStart, std::max<juce::int64> (0, srcStart), srcEnd - 64);
+        const juce::int64 b = std::clamp<juce::int64> (newEnd, a + 64, srcEnd);
+        r.off = a - srcStart; r.pos = a; r.len = b - a;
+        r.fadeIn = (int) std::min<juce::int64> (r.fadeIn, r.len / 2);
+        r.fadeOut = (int) std::min<juce::int64> (r.fadeOut, r.len / 2);
+        return true;
+    });
+}
+
+bool Engine::setRegionFades (int ti, int idx, int fi, int fo)
+{
+    PILLO_REGS (ti)
+    return editRegions (*this, std::move (regs), ti, idx, [fi, fo] (std::vector<Track::Region>& v, int i)
+    {
+        auto& r = v[(size_t) i];
+        r.fadeIn = (int) std::clamp<juce::int64> (fi, 0, r.len);
+        r.fadeOut = (int) std::clamp<juce::int64> (fo, 0, r.len - r.fadeIn);
+        return true;
+    });
+}
+
+bool Engine::setRegionGain (int ti, int idx, float db)
+{
+    PILLO_REGS (ti)
+    return editRegions (*this, std::move (regs), ti, idx, [db] (std::vector<Track::Region>& v, int i)
+    { v[(size_t) i].gainDb = juce::jlimit (-60.0f, 24.0f, db); return true; });
+}
+
+bool Engine::setRegionMuted (int ti, int idx, bool m)
+{
+    PILLO_REGS (ti)
+    return editRegions (*this, std::move (regs), ti, idx, [m] (std::vector<Track::Region>& v, int i)
+    { v[(size_t) i].muted = m; return true; });
+}
+
+bool Engine::splitRegion (int ti, juce::int64 at)
+{
+    PILLO_REGS (ti)
+    for (int i = (int) regs.size() - 1; i >= 0; --i)
+    {
+        auto r = regs[(size_t) i];
+        if (at <= r.pos + 32 || at >= r.pos + r.len - 32) continue;
+        auto left = r, right = r;
+        left.len = at - r.pos;
+        left.fadeOut = 0;
+        left.fadeIn = (int) std::min<juce::int64> (r.fadeIn, left.len);
+        right.pos = at; right.off = r.off + left.len; right.len = r.len - left.len;
+        right.fadeIn = 0;
+        right.fadeOut = (int) std::min<juce::int64> (r.fadeOut, right.len);
+        regs[(size_t) i] = left;
+        regs.insert (regs.begin() + i + 1, right);
+        return commitRegions (ti, std::move (regs));
+    }
+    return false;
+}
+
+bool Engine::deleteRegion (int ti, int idx)
+{
+    PILLO_REGS (ti)
+    return editRegions (*this, std::move (regs), ti, idx, [] (std::vector<Track::Region>& v, int i)
+    { v.erase (v.begin() + i); return true; });
+}
+
+bool Engine::duplicateRegion (int ti, int idx)
+{
+    PILLO_REGS (ti)
+    return editRegions (*this, std::move (regs), ti, idx, [] (std::vector<Track::Region>& v, int i)
+    {
+        auto r = v[(size_t) i];
+        r.pos += r.len;
+        v.push_back (r);
+        return true;
+    });
+}
+
+bool Engine::consolidateRegions (int ti)
+{
+    if (ti < 0 || ti >= maxTracks) return false;
+    auto& t = tracks[(size_t) ti];
+    const juce::ScopedLock sl (t.lock);
+    if (t.regions.empty()) return false;
+    t.undoStack.push_back (currentSnap (t));
+    t.redoStack.clear();
+    t.regions.clear();               // el audio que suena ya es la mezcla de los clips
+    ++t.rev;
+    return true;
+}
+#undef PILLO_REGS
 
 bool Engine::undoAudio (int ti)
 {
@@ -1678,6 +1966,41 @@ bool Engine::saveProject (const juce::File& file)
                 return false;
         }
         o->setProperty ("audio", rel);
+        std::vector<Track::Region> regs;
+        { const juce::ScopedLock rl (t.lock); regs = t.regions; }
+        if (! regs.empty())
+        {
+            juce::Array<juce::var> ca;
+            std::vector<const juce::AudioBuffer<float>*> written;
+            for (auto& r : regs)
+            {
+                if (r.src == nullptr) continue;
+                int k = 0;
+                while (k < (int) written.size() && written[(size_t) k] != r.src.get()) ++k;
+                const auto srcRel = folderName + "/track" + juce::String (i + 1) + "_clip" + juce::String (k + 1) + ".wav";
+                if (k == (int) written.size())
+                {
+                    written.push_back (r.src.get());
+                    const auto f = file.getParentDirectory().getChildFile (srcRel);
+                    f.deleteFile();
+                    juce::WavAudioFormat wav;
+                    std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sampleRate, 2, 24, {}, 0));
+                    if (w == nullptr || ! w->writeFromAudioSampleBuffer (*r.src, 0, r.src->getNumSamples()))
+                        return false;
+                }
+                auto* co = new juce::DynamicObject();
+                co->setProperty ("src", srcRel);
+                co->setProperty ("pos", (double) r.pos / sampleRate);
+                co->setProperty ("off", (double) r.off / sampleRate);
+                co->setProperty ("len", (double) r.len / sampleRate);
+                co->setProperty ("gain", (double) r.gainDb);
+                co->setProperty ("fadeIn", (double) r.fadeIn / sampleRate);
+                co->setProperty ("fadeOut", (double) r.fadeOut / sampleRate);
+                co->setProperty ("muted", r.muted);
+                ca.add (juce::var (co));
+            }
+            o->setProperty ("clips", ca);
+        }
         arr.add (juce::var (o));
     }
     root->setProperty ("tracks", arr);
@@ -1787,6 +2110,35 @@ bool Engine::loadProject (const juce::File& file)
             const auto rel = o.getProperty ("audio", {}).toString();
             if (rel.isNotEmpty())
                 importFile (i, file.getParentDirectory().getChildFile (rel));
+            if (auto* ca = o.getProperty ("clips", {}).getArray(); ca != nullptr && ! ca->isEmpty())
+            {
+                std::vector<Track::Region> regs;
+                std::map<juce::String, std::shared_ptr<juce::AudioBuffer<float>>> srcs;
+                bool ok = true;
+                for (auto& cv : *ca)
+                {
+                    const auto srcRel = cv.getProperty ("src", {}).toString();
+                    auto& sp = srcs[srcRel];
+                    if (sp == nullptr)
+                    {
+                        sp = std::make_shared<juce::AudioBuffer<float>>();
+                        if (! readAudio (file.getParentDirectory().getChildFile (srcRel), *sp)) { ok = false; break; }
+                    }
+                    Track::Region r;
+                    r.src = sp;
+                    r.pos = (juce::int64) std::llround ((double) cv.getProperty ("pos", 0.0) * sampleRate);
+                    r.off = (juce::int64) std::llround ((double) cv.getProperty ("off", 0.0) * sampleRate);
+                    r.len = (juce::int64) std::llround ((double) cv.getProperty ("len", 0.0) * sampleRate);
+                    r.off = std::clamp<juce::int64> (r.off, 0, sp->getNumSamples());
+                    r.len = std::clamp<juce::int64> (r.len, 0, sp->getNumSamples() - r.off);
+                    r.gainDb = (float) (double) cv.getProperty ("gain", 0.0);
+                    r.fadeIn = (int) ((double) cv.getProperty ("fadeIn", 0.0) * sampleRate);
+                    r.fadeOut = (int) ((double) cv.getProperty ("fadeOut", 0.0) * sampleRate);
+                    r.muted = (bool) cv.getProperty ("muted", false);
+                    regs.push_back (r);
+                }
+                if (ok) commitRegions (i, std::move (regs), false);   // si falta un archivo se queda el audio unido
+            }
         }
         activeTracks = count;
     }

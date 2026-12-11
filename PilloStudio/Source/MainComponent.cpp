@@ -221,6 +221,7 @@ void TrackStrip::rebuildPeaks (int width)
         }
     }
     cachedLen = len;
+    cachedRev = t.rev.load();
     cachedW = width;
     cachedView = viewSeconds;
     cachedStart = viewStart;
@@ -268,8 +269,9 @@ void TrackStrip::paint (juce::Graphics& g)
 
     const auto& t = engine.tracks[(size_t) idx];
     const int len = t.length.load();
-    if (len != cachedLen || w.getWidth() != cachedW || viewSeconds != cachedView || viewStart != cachedStart)
+    if (len != cachedLen || t.rev.load() != cachedRev || w.getWidth() != cachedW || viewSeconds != cachedView || viewStart != cachedStart)
         rebuildPeaks (w.getWidth());
+    refreshRegions();
 
     // seleccion
     if (selActive && viewSeconds > 0.0)
@@ -309,6 +311,84 @@ void TrackStrip::paint (juce::Graphics& g)
             const float h = peaks[x] * half;
             if (h > 0.5f)
                 g.drawVerticalLine (w.getX() + x + liveOx, midY - h, midY + h);
+        }
+    }
+
+    // clips
+    if (! t.isInstrument.load() && ! regs.empty())
+    {
+        juce::Graphics::ScopedSaveState cs (g);
+        g.reduceClipRegion (w);
+        const int hh = 15;
+        for (int i = 0; i < (int) regs.size(); ++i)
+        {
+            const auto& r = regs[(size_t) i];
+            auto b = clipBox (r);
+            const bool dragged = i == clipIdx && clipDrag == cdMove && clipMoved;
+            const bool sel = idx == selClipTrack && i == selClipIdx;
+            if (b.getRight() < w.getX() || b.getX() > w.getRight()) { if (! dragged) continue; }
+            const auto bf = b.toFloat();
+            g.setColour (waveCol.withAlpha (sel ? 0.16f : 0.08f));
+            g.fillRoundedRectangle (bf, 4.0f);
+            g.setColour (waveCol.withAlpha (sel ? 0.75f : 0.45f));
+            g.fillRoundedRectangle (bf.withHeight ((float) hh), 4.0f);
+            g.setColour (sel ? theme::strong : waveCol.darker (0.2f).withAlpha (0.8f));
+            g.drawRoundedRectangle (bf.reduced (0.5f), 4.0f, sel ? 2.0f : 1.0f);
+            // nombre y volumen del clip
+            int rank = 1;                                     // numerados de izquierda a derecha
+            for (auto& o : regs) if (o.pos < r.pos) ++rank;
+            juce::String label = U ("Clip ") + juce::String (rank);
+            if (std::abs (r.gainDb) > 0.05f) label << "  " << (r.gainDb > 0 ? "+" : "") << juce::String (r.gainDb, 1) << " dB";
+            if (r.muted) label << U ("  (silenciado)");
+            g.setColour (juce::Colours::white);
+            g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+            g.drawText (label, b.withHeight (hh).reduced (6, 0), juce::Justification::centredLeft, true);
+            // fundidos: curva y asa en las esquinas de arriba
+            const float pxPerSample = (float) w.getWidth() / (float) (viewSeconds * sr());
+            const float fi = (float) r.fadeIn * pxPerSample, fo = (float) r.fadeOut * pxPerSample;
+            g.setColour (juce::Colours::white.withAlpha (0.85f));
+            if (fi > 1.0f)
+            {
+                juce::Path pth; pth.startNewSubPath (bf.getX(), bf.getBottom());
+                pth.quadraticTo (bf.getX() + fi * 0.1f, bf.getY() + hh, bf.getX() + fi, bf.getY() + hh);
+                g.strokePath (pth, juce::PathStrokeType (1.4f));
+            }
+            if (fo > 1.0f)
+            {
+                juce::Path pth; pth.startNewSubPath (bf.getRight(), bf.getBottom());
+                pth.quadraticTo (bf.getRight() - fo * 0.1f, bf.getY() + hh, bf.getRight() - fo, bf.getY() + hh);
+                g.strokePath (pth, juce::PathStrokeType (1.4f));
+            }
+            if (sel || b.getWidth() > 40)
+            {
+                g.fillRect (bf.getX() + fi - 3.0f, bf.getY() + hh - 3.0f, 6.0f, 6.0f);
+                g.fillRect (bf.getRight() - fo - 3.0f, bf.getY() + hh - 3.0f, 6.0f, 6.0f);
+            }
+            if (r.muted)
+            {
+                g.setColour (juce::Colour (0x66000000));
+                g.fillRoundedRectangle (bf.withTrimmedTop ((float) hh), 4.0f);
+            }
+        }
+        // clip que se esta arrastrando: sombra en su sitio nuevo
+        if (clipIdx >= 0 && clipIdx < (int) regs.size() && clipDrag == cdMove && clipMoved)
+        {
+            auto b = clipBox (regs[(size_t) clipIdx]);
+            const auto nb = b.translated (clipDx, 0);
+            g.setColour (waveCol.withAlpha (0.25f));
+            g.fillRoundedRectangle (nb.toFloat(), 4.0f);
+            g.setColour (waveCol.brighter (0.3f));
+            for (int x = juce::jmax (0, b.getX() - w.getX()); x < juce::jmin (peaks.size(), b.getRight() - w.getX()); ++x)
+            {
+                const float h = peaks[x] * half;
+                if (h > 0.5f) g.drawVerticalLine (w.getX() + x + clipDx, midY - h, midY + h);
+            }
+            g.setColour (theme::strong);
+            g.drawRoundedRectangle (nb.toFloat().reduced (0.5f), 4.0f, 2.0f);
+            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            const double ns = (double) regs[(size_t) clipIdx].pos / sr() + (double) clipDx * viewSeconds / (double) juce::jmax (1, w.getWidth());
+            g.drawText (clipOutside ? U ("Suelta en otro canal para llevarlo all\xc3\xad") : U ("empieza en ") + juce::String (juce::jmax (0.0, ns), 2) + " s",
+                        nb.withTrimmedTop (16).reduced (6, 2), juce::Justification::topLeft, false);
         }
     }
 
@@ -361,11 +441,193 @@ void TrackStrip::paint (juce::Graphics& g)
     }
 }
 
+void TrackStrip::refreshRegions()
+{
+    const int rv = engine.tracks[(size_t) idx].rev.load();
+    if (rv == regsRev) return;
+    regs = engine.getRegions (idx);
+    regsRev = rv;
+}
+
+int TrackStrip::secToX (double sec) const
+{
+    const auto w = waveBounds();
+    return w.getX() + (int) std::round ((sec - viewStart) / juce::jmax (1.0e-6, viewSeconds) * (double) w.getWidth());
+}
+
+juce::Rectangle<int> TrackStrip::clipBox (const Track::Region& r) const
+{
+    const auto w = waveBounds();
+    const int x1 = secToX ((double) r.pos / sr()), x2 = secToX ((double) (r.pos + r.len) / sr());
+    return { x1, w.getY() + 1, juce::jmax (3, x2 - x1), w.getHeight() - 2 };
+}
+
+double TrackStrip::snapSec (double sec, bool off) const
+{
+    if (off || ! gridOn) return sec;
+    const double spb = 60.0 / juce::jmax (30.0, engine.bpm.load());
+    const double pxPerBeat = (double) waveBounds().getWidth() * spb / juce::jmax (0.001, viewSeconds);
+    double step = 4.0;
+    if (gridFixed > 0.0) step = gridFixed;
+    else for (double s2 : { 4.0, 1.0, 0.5, 0.25, 0.125, 0.0625 }) if (s2 * pxPerBeat >= 12.0) step = s2;
+    const double q = step * spb;
+    const double snapped = std::round (sec / q) * q;
+    // solo se pega si esta cerca (8 px), para poder colocarlo libre entre lineas
+    const double px = std::abs (snapped - sec) / juce::jmax (1.0e-6, viewSeconds) * (double) waveBounds().getWidth();
+    return px <= 8.0 ? snapped : sec;
+}
+
+int TrackStrip::hitClip (juce::Point<int> p, ClipDrag& mode) const
+{
+    mode = cdNone;
+    if (engine.tracks[(size_t) idx].isInstrument.load()) return -1;
+    const float pxPerSample = (float) waveBounds().getWidth() / (float) (viewSeconds * sr());
+    for (int i = (int) regs.size() - 1; i >= 0; --i)
+    {
+        const auto& r = regs[(size_t) i];
+        const auto b = clipBox (r);
+        if (! b.expanded (4, 0).contains (p)) continue;
+        const int fiX = b.getX() + (int) ((float) r.fadeIn * pxPerSample), foX = b.getRight() - (int) ((float) r.fadeOut * pxPerSample);
+        const bool top = p.y < b.getY() + 20;
+        if (top && std::abs (p.x - fiX) <= 6 && p.x < b.getCentreX()) { mode = cdFadeIn; return i; }
+        if (top && std::abs (p.x - foX) <= 6 && p.x >= b.getCentreX()) { mode = cdFadeOut; return i; }
+        if (std::abs (p.x - b.getX()) <= 5) { mode = cdTrimL; return i; }
+        if (std::abs (p.x - b.getRight()) <= 5) { mode = cdTrimR; return i; }
+        if (b.contains (p)) { mode = cdMove; return i; }
+    }
+    return -1;
+}
+
+void TrackStrip::mouseMove (const juce::MouseEvent& e)
+{
+    ClipDrag m = cdNone;
+    if (waveBounds().contains (e.getPosition()) && ! selectMode && ! e.mods.isCtrlDown())
+        hitClip (e.getPosition(), m);
+    setMouseCursor (m == cdTrimL || m == cdTrimR ? juce::MouseCursor::LeftRightResizeCursor
+                  : m == cdFadeIn || m == cdFadeOut ? juce::MouseCursor::CrosshairCursor
+                  : m == cdMove ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+}
+
+void TrackStrip::clipsChanged (int otherTrack)
+{
+    regsRev = -1;
+    cachedRev = -1;
+    repaint();
+    if (onClipsChanged) onClipsChanged (otherTrack >= 0 ? otherTrack : idx);
+}
+
+void TrackStrip::clipMenu (int i, double atSec)
+{
+    if (i < 0 || i >= (int) regs.size()) return;
+    const auto r = regs[(size_t) i];
+    juce::PopupMenu m, vol;
+    int rank = 1;
+    for (auto& o : regs) if (o.pos < r.pos) ++rank;
+    m.addSectionHeader (U ("Clip ") + juce::String (rank));
+    m.addItem (1, U ("Dividir aqu\xc3\xad"));
+    m.addItem (2, U ("Duplicar (Ctrl+D)"));
+    m.addItem (3, r.muted ? U ("Activar el clip") : U ("Silenciar el clip"));
+    for (int k = 0; k < 7; ++k)
+    {
+        const float dbs[7] = { 6.0f, 3.0f, 1.0f, 0.0f, -1.0f, -3.0f, -6.0f };
+        const float target = dbs[k] == 0.0f ? 0.0f : r.gainDb + dbs[k];
+        vol.addItem (20 + k, dbs[k] == 0.0f ? U ("Volver a 0 dB") : (dbs[k] > 0 ? "+" : "") + juce::String ((int) dbs[k]) + " dB  (" + juce::String (target, 1) + " dB)");
+    }
+    m.addSubMenu (U ("Volumen del clip"), vol);
+    m.addItem (4, U ("Fundidos cortos (entrada y salida)"));
+    m.addItem (5, U ("Quitar fundidos"), r.fadeIn > 0 || r.fadeOut > 0);
+    m.addSeparator();
+    m.addItem (6, U ("Borrar el clip (Supr)"));
+    m.addItem (7, U ("Unir los clips del canal en un solo audio"), engine.hasRegions (idx));
+    juce::Component::SafePointer<TrackStrip> sp (this);
+    m.showMenuAsync (juce::PopupMenu::Options().withMousePosition(), [sp, i, atSec, r] (int res)
+    {
+        if (sp == nullptr || res == 0) return;
+        auto& en = sp->engine;
+        const int ti = sp->idx;
+        bool ok = false;
+        juce::String msg;
+        switch (res)
+        {
+            case 1: ok = en.splitRegion (ti, (juce::int64) (atSec * sp->sr())); msg = U ("Clip dividido."); break;
+            case 2: ok = en.duplicateRegion (ti, i); msg = U ("Clip duplicado."); break;
+            case 3: ok = en.setRegionMuted (ti, i, ! r.muted); msg = r.muted ? U ("Clip activado.") : U ("Clip silenciado."); break;
+            case 4: { const int f = (int) (0.015 * sp->sr()); ok = en.setRegionFades (ti, i, f, f); msg = U ("Fundidos de 15 ms puestos."); break; }
+            case 5: ok = en.setRegionFades (ti, i, 0, 0); msg = U ("Fundidos quitados."); break;
+            case 6: ok = en.deleteRegion (ti, i); msg = U ("Clip borrado."); selClipIdx = -1; break;
+            case 7: ok = en.consolidateRegions (ti); msg = U ("Clips unidos en un solo audio."); selClipIdx = -1; break;
+            default:
+                if (res >= 20 && res < 27)
+                {
+                    const float dbs[7] = { 6.0f, 3.0f, 1.0f, 0.0f, -1.0f, -3.0f, -6.0f };
+                    const float target = dbs[res - 20] == 0.0f ? 0.0f : r.gainDb + dbs[res - 20];
+                    ok = en.setRegionGain (ti, i, target);
+                    msg = U ("Volumen del clip: ") + juce::String (target, 1) + " dB.";
+                }
+        }
+        if (ok) { sp->clipsChanged(); if (sp->onStatus) sp->onStatus (msg); }
+    });
+}
+
+bool TrackStrip::keyPressed (const juce::KeyPress& k)
+{
+    if (selClipTrack != idx || selClipIdx < 0) return false;
+    const int code = k.getKeyCode();
+    bool ok = false;
+    juce::String msg;
+    if (code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey)
+    {
+        ok = engine.deleteRegion (idx, selClipIdx); msg = U ("Clip borrado."); selClipIdx = -1;
+    }
+    else if (k == juce::KeyPress ('d', juce::ModifierKeys::commandModifier, 0))
+    {
+        ok = engine.duplicateRegion (idx, selClipIdx); msg = U ("Clip duplicado.");
+        if (ok) selClipIdx = (int) engine.getRegions (idx).size() - 1;
+    }
+    else if (! k.getModifiers().isAnyModifierKeyDown() && (code == 'S' || code == 's'))
+    {
+        ok = engine.splitRegion (idx, (juce::int64) (engine.getPositionSeconds() * sr()));
+        msg = ok ? U ("Clip dividido en el cursor.") : U ("El cursor no est\xc3\xa1 dentro de un clip de este canal.");
+        if (! ok && onStatus) onStatus (msg);
+    }
+    else
+        return false;
+    if (ok) { clipsChanged(); if (onStatus) onStatus (msg); }
+    return true;
+}
+
 void TrackStrip::mouseDown (const juce::MouseEvent& e)
 {
     dragging = waveBounds().contains (e.getPosition());
     if (! dragging)
         return;
+    clipDrag = cdNone; clipIdx = -1; clipDx = 0; clipMoved = false; clipOutside = false;
+    if (! selectMode && ! e.mods.isCtrlDown() && ! e.mods.isCommandDown() && ! e.mods.isShiftDown())
+    {
+        refreshRegions();
+        ClipDrag m;
+        const int hit = hitClip (e.getPosition(), m);
+        if (hit >= 0)
+        {
+            const int prevTrack = selClipTrack;
+            selClipTrack = idx; selClipIdx = hit;
+            setWantsKeyboardFocus (true);
+            grabKeyboardFocus();
+            if (prevTrack != idx && onClipsChanged) onClipsChanged (prevTrack);   // quitar la marca del otro canal
+            if (e.mods.isPopupMenu())
+            {
+                dragging = false;
+                repaint();
+                clipMenu (hit, xToSeconds (e.x));
+                return;
+            }
+            clipDrag = m; clipIdx = hit;
+            dragStartX = e.x;
+            repaint();
+            return;
+        }
+        if (selClipTrack == idx) { selClipIdx = -1; repaint(); }
+    }
     dragStartX = e.x;
     // arrastrar sobre el audio/las notas lo mueve; Ctrl+arrastrar (o fuera del audio) selecciona un rango
     {
@@ -379,7 +641,8 @@ void TrackStrip::mouseDown (const juce::MouseEvent& e)
             extent = endBeat * spb;
         }
         const bool onClip = extent > 0.0 && xToSeconds (e.x) <= extent;
-        shifting = e.mods.isShiftDown() || (onClip && ! selectMode && ! e.mods.isCtrlDown() && ! e.mods.isCommandDown());
+        // audio: los clips se arrastran uno a uno (arriba); Shift mueve todo el canal
+        shifting = e.mods.isShiftDown() || (onClip && tr.isInstrument.load() && ! selectMode && ! e.mods.isCtrlDown() && ! e.mods.isCommandDown());
     }
     selecting = false;
     shiftPx = 0;
@@ -389,6 +652,37 @@ void TrackStrip::mouseDrag (const juce::MouseEvent& e)
 {
     if (! dragging)
         return;
+    if (clipDrag != cdNone)
+    {
+        clipDx = e.x - dragStartX;
+        if (std::abs (clipDx) > 2) clipMoved = true;
+        if (clipDrag == cdMove)
+        {
+            // pegar a la rejilla el principio del clip (Alt = libre)
+            const auto& r = regs[(size_t) clipIdx];
+            const double start = (double) r.pos / sr() + (double) clipDx * viewSeconds / (double) juce::jmax (1, waveBounds().getWidth());
+            const double snapped = juce::jmax (0.0, snapSec (start, e.mods.isAltDown()));
+            clipDx = secToX (snapped) - secToX ((double) r.pos / sr());
+            clipOutside = ! getLocalBounds().contains (e.getPosition()) && trackAtScreen && trackAtScreen (e.getScreenPosition()) >= 0
+                          && trackAtScreen (e.getScreenPosition()) != idx;
+        }
+        if (clipMoved)
+        {
+            if (clipDrag != cdMove)
+            {
+                // recorte y fundidos se ven en vivo: se aplican al soltar, aqui solo se dibuja
+                regs = engine.getRegions (idx);
+                auto& r = regs[(size_t) clipIdx];
+                const juce::int64 d = (juce::int64) ((double) clipDx * viewSeconds / (double) juce::jmax (1, waveBounds().getWidth()) * sr());
+                if (clipDrag == cdTrimL) { const auto np = std::clamp<juce::int64> (r.pos + d, std::max<juce::int64> (0, r.pos - r.off), r.pos + r.len - 64); r.off += np - r.pos; r.len -= np - r.pos; r.pos = np; }
+                if (clipDrag == cdTrimR) r.len = std::max<juce::int64> (64, r.len + d);
+                if (clipDrag == cdFadeIn)  r.fadeIn = (int) std::clamp<juce::int64> (r.fadeIn + d, 0, r.len - r.fadeOut);
+                if (clipDrag == cdFadeOut) r.fadeOut = (int) std::clamp<juce::int64> (r.fadeOut - d, 0, r.len - r.fadeIn);
+            }
+            repaint();
+        }
+        return;
+    }
     if (shifting)
     {
         shiftPx = e.x - dragStartX;
@@ -415,6 +709,57 @@ void TrackStrip::mouseUp (const juce::MouseEvent& e)
     if (! dragging)
         return;
     dragging = false;
+    if (clipDrag != cdNone)
+    {
+        const auto mode = clipDrag;
+        clipDrag = cdNone;
+        const int i = clipIdx;
+        clipIdx = -1;
+        if (! clipMoved)
+        {
+            if (onSeek) onSeek (xToSeconds (e.x));
+            repaint();
+            return;
+        }
+        const auto w = waveBounds();
+        const double dSec = (double) clipDx * viewSeconds / (double) juce::jmax (1, w.getWidth());
+        bool ok = false;
+        juce::String msg;
+        if (mode == cdMove)
+        {
+            const auto orig = engine.getRegions (idx);
+            if (i < (int) orig.size())
+            {
+                const juce::int64 np = std::max<juce::int64> (0, orig[(size_t) i].pos + (juce::int64) std::llround (dSec * sr()));
+                const int target = trackAtScreen ? trackAtScreen (e.getScreenPosition()) : idx;
+                if (clipOutside && target >= 0 && target != idx)
+                {
+                    ok = engine.moveRegionToTrack (idx, i, target, np);
+                    msg = ok ? U ("Clip llevado a ") + engine.tracks[(size_t) target].name + "."
+                             : U ("Ese canal no admite audio (es de instrumento).");
+                    if (ok) { selClipTrack = target; selClipIdx = (int) engine.getRegions (target).size() - 1; clipOutside = false; clipsChanged (target); }
+                    else if (onStatus) onStatus (msg);
+                    if (ok && onStatus) onStatus (msg);
+                    clipOutside = false;
+                    repaint();
+                    return;
+                }
+                ok = engine.moveRegion (idx, i, np);
+                if (ok) selClipIdx = (int) engine.getRegions (idx).size() - 1;
+                msg = U ("Clip movido a ") + juce::String ((double) np / sr(), 2) + " s.";
+            }
+        }
+        else if (i >= 0 && i < (int) regs.size())
+        {
+            const auto& r = regs[(size_t) i];          // ya tiene el recorte/fundido del arrastre
+            if (mode == cdTrimL || mode == cdTrimR) { ok = engine.trimRegion (idx, i, r.pos, r.pos + r.len); msg = U ("Clip recortado."); }
+            else { ok = engine.setRegionFades (idx, i, r.fadeIn, r.fadeOut); msg = U ("Fundido: entrada ") + juce::String (r.fadeIn / sr(), 2) + " s, salida " + juce::String (r.fadeOut / sr(), 2) + " s."; }
+        }
+        clipOutside = false;
+        if (ok) { clipsChanged(); if (onStatus) onStatus (msg); }
+        else { regsRev = -1; repaint(); }
+        return;
+    }
 
     if (shifting)
     {
@@ -5015,6 +5360,18 @@ void MainComponent::addStrip (int index)
             setStatus (U ("Audio movido ") + juce::String (secs, 2) + " s en " + engine.tracks[(size_t) t].name + ".");
         }
     };
+    s->onClipsChanged = [this] (int)
+    {
+        for (auto* st : strips) st->repaint();
+        content.repaint();
+    };
+    s->trackAtScreen = [this] (juce::Point<int> sp) -> int
+    {
+        for (int k = 0; k < strips.size(); ++k)
+            if (strips[k]->getScreenBounds().contains (sp)) return k;
+        return -1;
+    };
+    s->onStatus = [this] (const juce::String& m) { setStatus (m); };
     content.addAndMakeVisible (s);
     noFocus (*s);
 }
