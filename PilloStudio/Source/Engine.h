@@ -73,7 +73,8 @@ struct Track
         bool muted = false;
     };
     std::vector<Region> regions;
-    std::atomic<int> rev { 0 };              // sube cada vez que cambia el audio (la interfaz redibuja la onda)
+    std::atomic<int> rev { 0 };
+    std::atomic<int> latency { 0 }, pathLatency { 0 };   // retraso de sus plugins / hasta el master (lo compensa el motor)              // sube cada vez que cambia el audio (la interfaz redibuja la onda)
     struct Snap { juce::AudioBuffer<float> buf; int len = 0; std::vector<Region> regions; bool fromRegions = false; };
     std::vector<Snap> undoStack, redoStack;  // deshacer / rehacer audio (max 5 pasos)
     // Limpieza y compresor del canal

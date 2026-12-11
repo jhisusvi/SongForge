@@ -5077,6 +5077,12 @@ void MainComponent::updateKeyboard()
 void MainComponent::showFxMenu (int track, juce::Component* anchor)
 {
     juce::PopupMenu menu;
+    {
+        const int lat = engine.tracks[(size_t) track].pathLatency.load();
+        if (lat > 0)
+            menu.addSectionHeader (U ("Latencia de plugins: ") + juce::String (1000.0 * lat / juce::jmax (1.0, engine.getSampleRate()), 1)
+                                   + U (" ms (compensada)"));
+    }
     auto types = engine.pluginTypes();
     juce::Array<juce::PluginDescription> fx, insts;
     for (auto& d : types)

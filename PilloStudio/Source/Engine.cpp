@@ -436,6 +436,50 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
                 }
     }
 
+    // compensacion de latencia: cada canal lee su audio (y sus notas) por delante tanto como tarda en llegar al master
+    // (sus plugins + los de los buses por los que pasa), asi todo suena junto y en su sitio
+    juce::int64 pathLat[maxTracks];
+    int ownLat[maxTracks];
+    {
+        const int nAct = activeTracks.load();
+        for (int ti = 0; ti < maxTracks; ++ti)
+        {
+            auto& t = tracks[(size_t) ti];
+            int lt = t.latency.load();
+            {
+                const juce::ScopedTryLock fl (t.fxLock);
+                if (fl.isLocked())
+                {
+                    lt = 0;
+                    for (int si = 0; si < Track::maxInserts; ++si)
+                        if (auto& p = t.inserts[si]; p != nullptr && ! p->isSuspended() && ! t.insertBypass[si].load())
+                            lt += juce::jmax (0, p->getLatencySamples());
+                }
+            }
+            if (t.isInstrument.load())
+            {
+                const juce::ScopedTryLock il (t.instLock);
+                if (il.isLocked() && t.instrument != nullptr) lt += juce::jmax (0, t.instrument->getLatencySamples());
+            }
+            ownLat[ti] = juce::jlimit (0, (int) sampleRate * 2, lt);
+            t.latency = ownLat[ti];
+        }
+        for (int ti = 0; ti < maxTracks; ++ti)
+        {
+            juce::int64 pl = ownLat[ti];
+            int cur = ti;
+            for (int hop = 0; hop < maxTracks; ++hop)
+            {
+                const int nx = tracks[(size_t) cur].outTo.load();
+                if (nx < 0 || nx >= nAct || nx == cur) break;
+                cur = nx;
+                pl += ownLat[cur];
+            }
+            pathLat[ti] = pl;
+            tracks[(size_t) ti].pathLatency = (int) pl;
+        }
+    }
+
     int done = 0;
     while (done < n)
     {
@@ -467,7 +511,7 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
                     {
                         const float* c0 = t.clip.getReadPointer (0);
                         const float* c1 = t.clip.getReadPointer (1);
-                        const juce::int64 base = start + done;
+                        const juce::int64 base = start + done + pathLat[ti];
                         for (int i = 0; i < hub.len.load(); ++i)
                         {
                             const juce::int64 idx = base + i;
@@ -494,10 +538,11 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
                 continue;
 
             const juce::int64 base = start + done;
+            const juce::int64 readAt = base + pathLat[ti];       // por delante: compensa la latencia de su camino
 
             if (t.isInstrument.load())
             {
-                renderInstrument (t, l, r, m, base, running, doPanic && done == 0);
+                renderInstrument (t, l, r, m, readAt, running, doPanic && done == 0);
                 if (ti < builtin::SideChainHub::maxT && m <= builtin::sideChain().buf.getNumSamples())
                 {
                     juce::FloatVectorOperations::copy (builtin::sideChain().buf.getWritePointer (2 * ti), l, m);
@@ -520,7 +565,7 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
                         const float* c1 = t.clip.getReadPointer (1);
                         for (int i = 0; i < m; ++i)
                         {
-                            const juce::int64 idx = base + i;
+                            const juce::int64 idx = readAt + i;
                             const bool inside = idx >= 0 && idx < len;
                             l[i] = inside ? c0[idx] : 0.0f;
                             r[i] = inside ? c1[idx] : 0.0f;
@@ -610,7 +655,8 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
                 const juce::ScopedTryLock al (t.autoLock);
                 if (al.isLocked())
                 {
-                    const double t0 = (double) base / sampleRate, t1 = (double) (base + m) / sampleRate;
+                    const juce::int64 autoAt = readAt - ownLat[ti];   // lo que sale de sus plugins corresponde a este momento
+                    const double t0 = (double) autoAt / sampleRate, t1 = (double) (autoAt + m) / sampleRate;
                     if (t.autoVolOn.load() && ! t.autoVol.empty())
                     {
                         db0 = baseDb + autoValueAt (t.autoVol, t0);
