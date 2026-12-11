@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <map>
 
+static void trimUndo (std::vector<Track::Snap>& st);
+
 Engine::Engine()
 {
     formats.registerBasicFormats();
@@ -289,7 +291,7 @@ void Engine::finishRecording()
         sn.regions = base;
         sn.fromRegions = true;
         t.undoStack.push_back (std::move (sn));
-        while (t.undoStack.size() > 30) t.undoStack.erase (t.undoStack.begin());
+        trimUndo (t.undoStack);
         t.redoStack.clear();
         t.regions = std::move (regs);
         t.clip = std::move (out);
@@ -1368,6 +1370,35 @@ void Engine::renderGuide (float* L, float* R, int n, juce::int64 p, bool running
 
 //==============================================================================
 // Edicion de audio
+// Historial: hasta 100 pasos por canal, sin pasar de ~768 MB de audio guardado (se olvidan los mas viejos)
+static void trimUndo (std::vector<Track::Snap>& st)
+{
+    auto bytes = [&st]
+    {
+        size_t b = 0;
+        for (auto& sn : st) b += (size_t) sn.buf.getNumChannels() * (size_t) sn.buf.getNumSamples() * sizeof (float);
+        return b;
+    };
+    while (st.size() > 100 || (st.size() > 1 && bytes() > (size_t) 768 * 1024 * 1024))
+        st.erase (st.begin());
+}
+
+void Engine::pushUndoRange (Track& t, int a, int b)
+{
+    Track::Snap sn;
+    sn.len = t.length.load();
+    sn.regions = t.regions;
+    sn.rangeAt = a;
+    ++t.rev;
+    t.regions.clear();
+    sn.buf.setSize (2, juce::jmax (1, b - a));
+    for (int ch = 0; ch < 2 && b > a && t.clip.getNumChannels() >= 2; ++ch)
+        sn.buf.copyFrom (ch, 0, t.clip, ch, a, b - a);
+    t.undoStack.push_back (std::move (sn));
+    trimUndo (t.undoStack);
+    t.redoStack.clear();
+}
+
 void Engine::pushUndo (Track& t)
 {
     const int len = t.length.load();
@@ -1380,8 +1411,7 @@ void Engine::pushUndo (Track& t)
     for (int ch = 0; ch < 2 && len > 0 && t.clip.getNumChannels() >= 2; ++ch)
         sn.buf.copyFrom (ch, 0, t.clip, ch, 0, len);
     t.undoStack.push_back (std::move (sn));
-    while (t.undoStack.size() > 5)
-        t.undoStack.erase (t.undoStack.begin());
+    trimUndo (t.undoStack);
     t.redoStack.clear();
 }
 
@@ -1418,7 +1448,7 @@ bool Engine::silenceRange (int ti, juce::int64 from, juce::int64 to)
     const int b = (int) std::clamp<juce::int64> (to, a, len);
     if (b <= a || t.clip.getNumChannels() < 2)
         return false;
-    pushUndo (t);
+    pushUndoRange (t, a, b);
     t.clip.clear (a, b - a);
     return true;
 }
@@ -1508,6 +1538,15 @@ static void restoreSnap (Track& t, const Track::Snap& sn)
 {
     ++t.rev;
     t.regions = sn.regions;
+    if (sn.rangeAt >= 0)
+    {
+        const int n = sn.buf.getNumSamples();
+        if (t.clip.getNumChannels() != 2 || t.clip.getNumSamples() < sn.rangeAt + n)
+            t.clip.setSize (2, sn.rangeAt + n, true, true, false);
+        for (int ch = 0; ch < 2; ++ch) t.clip.copyFrom (ch, sn.rangeAt, sn.buf, ch, 0, n);
+        t.length = sn.len;
+        return;
+    }
     if (sn.fromRegions)
     {
         int len = 0;
@@ -1521,6 +1560,22 @@ static void restoreSnap (Track& t, const Track::Snap& sn)
     for (int ch = 0; ch < 2 && len > 0; ++ch)
         t.clip.copyFrom (ch, 0, sn.buf, ch, 0, len);
     t.length = len;
+}
+
+static Track::Snap currentSnap (const Track& t);
+
+// Estado actual guardado del mismo modo que 'like' (para rehacer lo que se deshace)
+static Track::Snap currentSnapLike (const Track& t, const Track::Snap& like)
+{
+    if (like.rangeAt < 0 || ! t.regions.empty()) return currentSnap (t);
+    Track::Snap sn;
+    sn.len = t.length.load();
+    sn.rangeAt = like.rangeAt;
+    const int n = juce::jmin (like.buf.getNumSamples(), juce::jmax (0, t.clip.getNumSamples() - like.rangeAt));
+    sn.buf.setSize (2, juce::jmax (1, n));
+    for (int ch = 0; ch < 2 && n > 0 && t.clip.getNumChannels() >= 2; ++ch)
+        sn.buf.copyFrom (ch, 0, t.clip, ch, like.rangeAt, n);
+    return sn;
 }
 
 static Track::Snap currentSnap (const Track& t)
@@ -1600,8 +1655,7 @@ bool Engine::commitRegions (int ti, std::vector<Track::Region> regs, bool undo)
     if (undo)
     {
         t.undoStack.push_back (currentSnap (t));
-        while (t.undoStack.size() > 30)
-            t.undoStack.erase (t.undoStack.begin());
+        trimUndo (t.undoStack);
         t.redoStack.clear();
     }
     t.regions = std::move (regs);
@@ -1759,7 +1813,8 @@ bool Engine::undoAudio (int ti)
     const juce::ScopedLock sl (t.lock);
     if (t.undoStack.empty())
         return false;
-    t.redoStack.push_back (currentSnap (t));
+    t.redoStack.push_back (currentSnapLike (t, t.undoStack.back()));
+    trimUndo (t.redoStack);
     restoreSnap (t, t.undoStack.back());
     t.undoStack.pop_back();
     return true;
@@ -1771,7 +1826,8 @@ bool Engine::redoAudio (int ti)
     const juce::ScopedLock sl (t.lock);
     if (t.redoStack.empty())
         return false;
-    t.undoStack.push_back (currentSnap (t));
+    t.undoStack.push_back (currentSnapLike (t, t.redoStack.back()));
+    trimUndo (t.undoStack);
     restoreSnap (t, t.redoStack.back());
     t.redoStack.pop_back();
     return true;
@@ -1860,7 +1916,7 @@ bool Engine::gainRange (int ti, juce::int64 from, juce::int64 to, double db)
     int a, b;
     if (! clampRange (t, from, to, a, b))
         return false;
-    pushUndo (t);
+    pushUndoRange (t, a, b);
     t.clip.applyGain (a, b - a, (float) juce::Decibels::decibelsToGain (db));
     return true;
 }
@@ -1872,7 +1928,7 @@ bool Engine::fadeRange (int ti, juce::int64 from, juce::int64 to, bool fadeIn)
     int a, b;
     if (! clampRange (t, from, to, a, b))
         return false;
-    pushUndo (t);
+    pushUndoRange (t, a, b);
     if (fadeIn) t.clip.applyGainRamp (a, b - a, 0.0f, 1.0f);
     else        t.clip.applyGainRamp (a, b - a, 1.0f, 0.0f);
     return true;
@@ -1885,7 +1941,7 @@ bool Engine::reverseRange (int ti, juce::int64 from, juce::int64 to)
     int a, b;
     if (! clampRange (t, from, to, a, b))
         return false;
-    pushUndo (t);
+    pushUndoRange (t, a, b);
     for (int ch = 0; ch < 2; ++ch)
         std::reverse (t.clip.getWritePointer (ch) + a, t.clip.getWritePointer (ch) + b);
     return true;
@@ -1903,7 +1959,7 @@ bool Engine::normalizeRange (int ti, juce::int64 from, juce::int64 to, double pe
         peak = juce::jmax (peak, t.clip.getMagnitude (ch, a, b - a));
     if (peak < 1.0e-6f)
         return false;
-    pushUndo (t);
+    pushUndoRange (t, a, b);
     t.clip.applyGain (a, b - a, (float) juce::Decibels::decibelsToGain (peakDb) / peak);
     return true;
 }
@@ -2014,7 +2070,7 @@ bool Engine::denoiseRange (int ti, juce::int64 from, juce::int64 to)
         const juce::ScopedLock sl (t.lock);
         if (t.length.load() < b)
             return false;
-        pushUndo (t);
+        pushUndoRange (t, a, a + n);
         for (int ch = 0; ch < 2; ++ch)
             t.clip.copyFrom (ch, a, work, ch, 0, n);
     }
@@ -2150,7 +2206,7 @@ bool Engine::alignToTempo (int ti, juce::int64 from, juce::int64 to, double grid
         const juce::ScopedLock sl (t.lock);
         if (t.length.load() < b)
             return false;
-        pushUndo (t);
+        pushUndoRange (t, a, a + n);
         for (int ch = 0; ch < 2; ++ch)
             t.clip.copyFrom (ch, a, out, ch, 0, n);
     }

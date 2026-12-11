@@ -86,7 +86,8 @@ struct Track
     std::vector<Region> regions;
     std::atomic<int> rev { 0 };
     std::atomic<int> latency { 0 }, pathLatency { 0 };   // retraso de sus plugins / hasta el master (lo compensa el motor)              // sube cada vez que cambia el audio (la interfaz redibuja la onda)
-    struct Snap { juce::AudioBuffer<float> buf; int len = 0; std::vector<Region> regions; bool fromRegions = false; };
+    // Paso de deshacer: el audio entero, solo el tramo tocado (rangeAt >= 0) o solo los clips (fromRegions)
+    struct Snap { juce::AudioBuffer<float> buf; int len = 0; std::vector<Region> regions; bool fromRegions = false; int rangeAt = -1; };
     std::vector<Snap> undoStack, redoStack;  // deshacer / rehacer audio (max 5 pasos)
     // Limpieza y compresor del canal
     std::atomic<bool>  hpfOn { false };      // filtro de graves a 80 Hz
@@ -348,6 +349,7 @@ private:
     double guidePhase = 0.0, guideHz = 0.0;
     float guideEnv = 0.0f;
     static void pushUndo (Track& t);        // con t.lock tomado (une los clips: la edicion es sobre el audio que suena)
+    static void pushUndoRange (Track& t, int a, int b);   // igual, pero guarda solo el tramo [a,b) (cambios sin mover el audio)
     std::vector<Track::Region> ensureRegions (const Track& t) const;   // con el lock puesto
     void renderRegions (const std::vector<Track::Region>& regs, juce::AudioBuffer<float>& out, int& len) const;
     bool readAudio (const juce::File& file, juce::AudioBuffer<float>& dst);
