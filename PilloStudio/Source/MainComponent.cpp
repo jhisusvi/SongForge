@@ -2142,6 +2142,123 @@ namespace
     }
 }
 
+// Envios de un canal: 4 filas con destino, nivel y antes/despues del fader
+class SendsEditor : public juce::Component, private juce::Timer
+{
+public:
+    SendsEditor (Engine& e, int track, std::function<void (int)> newBus) : engine (e), ti (track), onNewBus (std::move (newBus))
+    {
+        title.setText (U ("Env\xc3\xados de ") + engine.tracks[(size_t) ti].name, juce::dontSendNotification);
+        title.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+        addAndMakeVisible (title);
+        hint.setText (U ("Una copia del canal va a otro canal (bus): por ejemplo una reverb compartida."), juce::dontSendNotification);
+        hint.setFont (juce::FontOptions (12.0f));
+        hint.setColour (juce::Label::textColourId, theme::muted);
+        addAndMakeVisible (hint);
+        for (int k = 0; k < Track::maxSends; ++k)
+        {
+            auto* row = rows.add (new Row());
+            row->dest.onChange = [this, k] { apply (k); };
+            row->level.setSliderStyle (juce::Slider::LinearHorizontal);
+            row->level.setRange (-60.0, 6.0, 0.1);
+            row->level.setSkewFactorFromMidPoint (-12.0);
+            row->level.setTextValueSuffix (" dB");
+            row->level.setTextBoxStyle (juce::Slider::TextBoxRight, false, 62, 20);
+            row->level.setDoubleClickReturnValue (true, -12.0);
+            row->level.onValueChange = [this, k] { apply (k); };
+            row->pre.setButtonText (U ("Pre"));
+            row->pre.setTooltip (U ("Pre: env\xc3\xada antes del fader (el volumen del canal no le afecta)"));
+            row->pre.setClickingTogglesState (true);
+            row->pre.onClick = [this, k] { apply (k); };
+            for (auto* c : std::initializer_list<juce::Component*> { &row->dest, &row->level, &row->pre }) addAndMakeVisible (c);
+        }
+        load();
+        setSize (470, 70 + Track::maxSends * 34);
+        startTimerHz (4);
+    }
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (10);
+        title.setBounds (r.removeFromTop (20));
+        hint.setBounds (r.removeFromTop (20));
+        r.removeFromTop (6);
+        for (auto* row : rows)
+        {
+            auto rr = r.removeFromTop (30).reduced (0, 3);
+            row->dest.setBounds (rr.removeFromLeft (170));
+            rr.removeFromLeft (6);
+            row->pre.setBounds (rr.removeFromRight (46));
+            rr.removeFromRight (6);
+            row->level.setBounds (rr);
+        }
+    }
+private:
+    struct Row { juce::ComboBox dest; juce::Slider level; juce::TextButton pre; };
+    Engine& engine;
+    int ti;
+    std::function<void (int)> onNewBus;
+    juce::Label title, hint;
+    juce::OwnedArray<Row> rows;
+    bool loading = false;
+    juce::String sig;
+
+    juce::String signature() const
+    {
+        juce::String x;
+        for (int j = 0; j < engine.getNumTracks(); ++j) x << engine.tracks[(size_t) j].name << "|";
+        for (int k = 0; k < Track::maxSends; ++k) x << engine.tracks[(size_t) ti].sendTo[k].load() << ",";
+        return x;
+    }
+    void timerCallback() override { if (signature() != sig) load(); }
+    void load()
+    {
+        loading = true;
+        sig = signature();
+        auto& t = engine.tracks[(size_t) ti];
+        const int n = engine.getNumTracks();
+        for (int k = 0; k < Track::maxSends; ++k)
+        {
+            auto* row = rows[k];
+            row->dest.clear (juce::dontSendNotification);
+            row->dest.addItem (U ("(sin env\xc3\xado)"), 1);
+            for (int j = 0; j < n; ++j)
+            {
+                if (j == ti) continue;
+                const bool cycle = engine.reaches (j, ti) && t.sendTo[k].load() != j;
+                row->dest.addItem (juce::String (j + 1) + ". " + engine.tracks[(size_t) j].name, 100 + j);
+                row->dest.setItemEnabled (100 + j, ! cycle);
+            }
+            row->dest.addSeparator();
+            row->dest.addItem (U ("+ Nuevo bus de reverb"), 2);
+            const int to = t.sendTo[k].load();
+            row->dest.setSelectedId (to >= 0 && to < n ? 100 + to : 1, juce::dontSendNotification);
+            row->level.setValue (t.sendDb[k].load(), juce::dontSendNotification);
+            row->pre.setToggleState (t.sendPre[k].load(), juce::dontSendNotification);
+            row->level.setEnabled (to >= 0);
+            row->pre.setEnabled (to >= 0);
+        }
+        loading = false;
+    }
+    void apply (int k)
+    {
+        if (loading) return;
+        auto* row = rows[k];
+        const int id = row->dest.getSelectedId();
+        if (id == 2)
+        {
+            row->dest.setSelectedId (1, juce::dontSendNotification);
+            if (onNewBus) onNewBus (k);
+            return;
+        }
+        const int to = id >= 100 ? id - 100 : -1;
+        if (! engine.setSend (ti, k, to, (float) row->level.getValue(), row->pre.getToggleState()))
+            load();
+        row->level.setEnabled (to >= 0);
+        row->pre.setEnabled (to >= 0);
+        sig = signature();
+    }
+};
+
 MixerStrip::MixerStrip (Engine& e, int index) : engine (e), idx (index)
 {
     nameLabel.setFont (juce::Font (juce::FontOptions (15.0f, juce::Font::bold)));
@@ -2226,6 +2343,15 @@ MixerStrip::MixerStrip (Engine& e, int index) : engine (e), idx (index)
         });
     };
 
+    sendBtn.setTooltip (U ("Env\xc3\xados auxiliares: copia de este canal hacia buses (reverb, delay...)"));
+    sendBtn.onClick = [this]
+    {
+        juce::Component::SafePointer<MixerStrip> sp (this);
+        auto ed = std::make_unique<SendsEditor> (engine, idx, [sp] (int slot) { if (sp != nullptr && sp->onNewBus) sp->onNewBus (sp->idx, slot); });
+        juce::CallOutBox::launchAsynchronously (std::move (ed), sendBtn.getScreenBounds(), nullptr);
+    };
+    addAndMakeVisible (sendBtn);
+
     instLabel.setJustificationType (juce::Justification::centred);
     instLabel.setColour (juce::Label::textColourId, theme::muted);
 
@@ -2291,6 +2417,11 @@ void MixerStrip::refresh()
         const auto txt = ok ? juce::String (juce::CharPointer_UTF8 ("\xe2\x86\x92 ")) + engine.tracks[(size_t) rt].name : juce::String (juce::CharPointer_UTF8 ("\xe2\x86\x92 Master"));
         if (routeBtn.getButtonText() != txt) routeBtn.setButtonText (txt);
         routeBtn.setColour (juce::TextButton::buttonColourId, ok ? juce::Colour (0xffb9d3f2) : theme::panelDk);
+        int ns = 0;
+        for (int k = 0; k < Track::maxSends; ++k) if (t.sendTo[k].load() >= 0) ++ns;
+        const auto st = ns == 0 ? U ("Env\xc3\xados") : U ("Env\xc3\xados (") + juce::String (ns) + ")";
+        if (sendBtn.getButtonText() != st) sendBtn.setButtonText (st);
+        sendBtn.setColour (juce::TextButton::buttonColourId, ns > 0 ? juce::Colour (0xffc9e8d4) : theme::panelDk);
     }
 
     const bool inst = t.isInstrument.load();
@@ -2361,6 +2492,7 @@ void MixerStrip::resized()
     muteBtn.setBounds (btns.removeFromLeft (bw).reduced (1, 0));
     soloBtn.setBounds (btns.reduced (1, 0));
     routeBtn.setBounds (r.removeFromTop (26).reduced (1, 2));
+    sendBtn.setBounds (r.removeFromTop (26).reduced (1, 2));
 
     r.removeFromBottom (4);
     auto faderArea = r.reduced (0, 4);
@@ -2500,6 +2632,7 @@ void MixerPanel::rebuild()
         s->onRemoveInsert  = [this] (int t, int sl) { if (onRemoveInsert) onRemoveInsert (t, sl); };
         s->onOpenInstrument = [this] (int t) { if (onOpenInstrument) onOpenInstrument (t); };
         s->onOpenRoll      = [this] (int t) { if (onOpenRoll) onOpenRoll (t); };
+        s->onNewBus        = [this] (int t, int sl) { if (onNewBus) onNewBus (t, sl); };
         content.addAndMakeVisible (s);
     }
     builtCount = n;
@@ -4064,9 +4197,36 @@ void MainComponent::openMixer()
         p->onOpenRoll       = [this] (int t) { openRoll (t); };
         p->onAutoMix        = [this] { startAutoMix (true, true, -14.0, false); };
         p->onTemplates      = [this] (juce::Component* c) { showMixTemplateMenu (c); };
+        p->onNewBus         = [this] (int t, int sl) { createReverbBus (t, sl); };
     }
     mixerWin->setVisible (true);
     mixerWin->toFront (true);
+}
+
+// Crea un canal "Bus Reverb" con Pillo Reverb al 100 % y le envia el canal 'from'
+void MainComponent::createReverbBus (int from, int slot)
+{
+    if (! engine.addTrack())
+    {
+        setStatus (U ("No caben m\xc3\xa1s canales."));
+        return;
+    }
+    const int bus = engine.getNumTracks() - 1;
+    int nBus = 1;
+    for (int j = 0; j < bus; ++j) if (engine.tracks[(size_t) j].name.startsWith ("Bus Reverb")) ++nBus;
+    engine.tracks[(size_t) bus].name = nBus == 1 ? juce::String ("Bus Reverb") : "Bus Reverb " + juce::String (nBus);
+    for (auto& d : builtin::descriptions())
+        if (d.fileOrIdentifier == "pillo:reverb")
+        {
+            if (engine.setInsert (bus, 0, d).isEmpty())
+                if (auto* b = dynamic_cast<builtin::Base*> (engine.getInsert (bus, 0)))
+                    b->setParam ("mix", 100.0f);              // en un bus la reverb va entera: el canal seco sigue sonando aparte
+            break;
+        }
+    engine.setSend (from, slot, bus, -12.0f, false);
+    syncStripCount();
+    if (bus < strips.size()) strips[bus]->syncFromTrack();
+    setStatus (U ("Bus de reverb creado: ") + engine.tracks[(size_t) from].name + U (" le env\xc3\xada a -12 dB. Puedes enviarle m\xc3\xa1s canales."));
 }
 
 void MainComponent::openSongPanel()
@@ -6264,6 +6424,16 @@ void MainComponent::saveMixTemplate()
             o->setProperty ("gainDb", t.gainDb.load()); o->setProperty ("pan", t.pan.load()); o->setProperty ("reverb", t.reverb.load());
             o->setProperty ("mute", t.mute.load()); o->setProperty ("hpf", t.hpfOn.load()); o->setProperty ("comp", t.comp.load());
             o->setProperty ("outTo", t.outTo.load()); o->setProperty ("colour", (juce::int64) t.colour.load());
+            {
+                juce::Array<juce::var> sa;
+                for (int k = 0; k < Track::maxSends; ++k)
+                {
+                    auto* so = new juce::DynamicObject();
+                    so->setProperty ("to", t.sendTo[k].load()); so->setProperty ("db", (double) t.sendDb[k].load()); so->setProperty ("pre", t.sendPre[k].load());
+                    sa.add (juce::var (so));
+                }
+                o->setProperty ("sends", sa);
+            }
             juce::Array<juce::var> fx;
             for (int s = 0; s < Track::maxInserts; ++s)
                 if (auto* p = eng.getInsert (i, s))
@@ -6323,6 +6493,13 @@ void MainComponent::openMixTemplate (const juce::File& f)
         t.hpfOn = (bool) o.getProperty ("hpf", false); t.comp = (float) (double) o.getProperty ("comp", 0.0);
         const int out = (int) o.getProperty ("outTo", -1);
         if (out >= -1 && out < n) engine.setRoute (i, out);
+        if (auto* sa = o.getProperty ("sends", {}).getArray())
+            for (int k = 0; k < Track::maxSends && k < sa->size(); ++k)
+            {
+                const auto& sv = sa->getReference (k);
+                const int to = (int) sv.getProperty ("to", -1);
+                engine.setSend (i, k, to < n ? to : -1, (float) (double) sv.getProperty ("db", -12.0), (bool) sv.getProperty ("pre", false));
+            }
         for (int s = 0; s < Track::maxInserts; ++s) { closeWindowsFor (engine.getInsert (i, s)); engine.removeInsert (i, s); }
         if (auto* fx = o["inserts"].getArray())
             for (auto& fv : *fx)

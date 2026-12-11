@@ -44,6 +44,11 @@ struct Track
     std::atomic<juce::uint32> colour { 0 }; // 0 = color por defecto
     std::atomic<bool>  armed  { false };    // lista para grabar
     std::atomic<int>   outTo  { -1 };       // salida: -1 = master, otro numero = canal al que se envia (ruteo)
+    // Envios auxiliares: una copia de la senal a otro canal (bus), antes o despues del fader
+    static constexpr int maxSends = 4;
+    std::atomic<int>   sendTo[maxSends] { -1, -1, -1, -1 };
+    std::atomic<float> sendDb[maxSends] { -12.0f, -12.0f, -12.0f, -12.0f };
+    std::atomic<bool>  sendPre[maxSends] { false, false, false, false };
     static constexpr int maxInserts = 15;
     std::unique_ptr<juce::AudioPluginInstance> inserts[maxInserts];   // plugins VST3 de efecto
     juce::CriticalSection fxLock;
@@ -221,6 +226,8 @@ public:
     int getNumTracks() const { return activeTracks.load(); }
     bool addTrack();                        // false si ya hay el maximo
     bool setRoute (int from, int to);            // ruteo de salida de un canal (to = -1 master); false si crearia un ciclo
+    bool setSend (int from, int slot, int to, float db, bool pre);   // to = -1 quita el envio; false si crearia un ciclo
+    bool reaches (int from, int to) const;                           // 'from' llega a 'to' por salidas o envios
     int getRoute (int track) const { return (track >= 0 && track < maxTracks) ? tracks[(size_t) track].outTo.load() : -1; }
     bool removeTrack (int trackIndex);      // borra el canal y sube los de abajo; false si es el unico
 

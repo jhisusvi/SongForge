@@ -281,13 +281,14 @@ public:
     std::function<void (int track, juce::Component*)> onAddFx;
     std::function<void (int track, int slot)> onOpenInsert, onRemoveInsert;
     std::function<void (int track)> onOpenInstrument, onOpenRoll;
+    std::function<void (int track, int sendSlot)> onNewBus;          // crear un bus de reverb y enviarle este canal
 
 private:
     Engine& engine;
     int idx;
     juce::Label nameLabel, panLabel, revLabel, instLabel;
     juce::Slider panKnob, revKnob, fader;
-    juce::TextButton armBtn { "R" }, muteBtn { "M" }, soloBtn { "S" }, addFxBtn { "+" }, instBtn, rollBtn { "PR" }, routeBtn;
+    juce::TextButton armBtn { "R" }, muteBtn { "M" }, soloBtn { "S" }, addFxBtn { "+" }, instBtn, rollBtn { "PR" }, routeBtn, sendBtn;
     juce::OwnedArray<juce::TextButton> insertBtns, bypassBtns, removeBtns;
     juce::Array<int> insertSlots;
     juce::String signature;
@@ -333,6 +334,7 @@ public:
     std::function<void (int track)> onOpenInstrument, onOpenRoll;
     std::function<void()> onAutoMix;
     std::function<void (juce::Component*)> onTemplates;
+    std::function<void (int track, int slot)> onNewBus;
 
 private:
     void timerCallback() override;
@@ -710,6 +712,7 @@ private:
     juce::uint32 toolbarColour = 0;          // 0 = colores de siempre (grises)
     void openMixer();
     void pickEffect (int track, juce::Component* anchor);
+    void createReverbBus (int fromTrack, int sendSlot);
     void openInstrumentWindow (int track);
     bool startAutoMix (bool mix, bool master, double target, bool fromChat, const juce::File& reference = {});
     juce::File referenceFile;

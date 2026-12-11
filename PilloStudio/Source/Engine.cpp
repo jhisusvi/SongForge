@@ -244,6 +244,7 @@ bool Engine::removeTrack (int index)
             d.gainDb = 0.0f; d.mute = false; d.reverb = 0.0f; d.solo = false; d.pan = 0.0f;
             d.colour = 0; d.armed = false; d.isInstrument = false;
             d.hpfOn = false; d.comp = 0.0f; d.autoVolOn = false; d.autoPanOn = false; d.outTo = -1;
+            for (int k = 0; k < Track::maxSends; ++k) { d.sendTo[k] = -1; d.sendDb[k] = -12.0f; d.sendPre[k] = false; }
             { const juce::ScopedLock al (d.autoLock); d.autoVol.clear(); d.autoPan.clear(); }
             for (int k = 0; k < Track::maxInserts; ++k)
             {
@@ -280,6 +281,7 @@ bool Engine::removeTrack (int index)
             d.pan = s.pan.load(); d.colour = s.colour.load(); d.armed = s.armed.load(); d.isInstrument = s.isInstrument.load();
             d.hpfOn = s.hpfOn.load(); d.comp = s.comp.load(); d.autoVolOn = s.autoVolOn.load(); d.autoPanOn = s.autoPanOn.load();
             d.outTo = s.outTo.load();
+            for (int k = 0; k < Track::maxSends; ++k) { d.sendTo[k] = s.sendTo[k].load(); d.sendDb[k] = s.sendDb[k].load(); d.sendPre[k] = s.sendPre[k].load(); }
             {
                 const juce::ScopedLock a (d.autoLock);
                 const juce::ScopedLock b (s.autoLock);
@@ -314,6 +316,12 @@ bool Engine::removeTrack (int index)
         const int v = tracks[(size_t) j].outTo.load();
         if (v == index) tracks[(size_t) j].outTo = -1;
         else if (v > index) tracks[(size_t) j].outTo = v - 1;
+        for (int k = 0; k < Track::maxSends; ++k)
+        {
+            const int sv = tracks[(size_t) j].sendTo[k].load();
+            if (sv == index) tracks[(size_t) j].sendTo[k] = -1;
+            else if (sv > index) tracks[(size_t) j].sendTo[k] = sv - 1;
+        }
     }
     activeTracks = n - 1;
     panic = true;
@@ -321,20 +329,53 @@ bool Engine::removeTrack (int index)
     return true;
 }
 
+bool Engine::reaches (int from, int to) const
+{
+    // busqueda por salidas y envios (el grafo no tiene ciclos)
+    const int nAct = activeTracks.load();
+    bool seen[maxTracks] = {};
+    int stack[maxTracks * (Track::maxSends + 1) + 1];
+    int sp = 0;
+    stack[sp++] = from;
+    while (sp > 0)
+    {
+        const int c = stack[--sp];
+        if (c == to) return true;
+        if (c < 0 || c >= nAct || seen[c]) continue;
+        seen[c] = true;
+        auto& t = tracks[(size_t) c];
+        const int o = t.outTo.load();
+        if (o >= 0 && o < nAct && o != c) stack[sp++] = o;
+        for (int k = 0; k < Track::maxSends; ++k)
+        {
+            const int d = t.sendTo[k].load();
+            if (d >= 0 && d < nAct && d != c) stack[sp++] = d;
+        }
+    }
+    return false;
+}
+
 bool Engine::setRoute (int from, int to)
 {
     if (from < 0 || from >= maxTracks) return false;
     if (to < 0) { tracks[(size_t) from].outTo = -1; return true; }
     if (to >= activeTracks.load() || to == from) return false;
-    int cur = to;                               // si siguiendo la cadena desde 'to' se llega a 'from', habria un ciclo
-    for (int hop = 0; hop < maxTracks; ++hop)
-    {
-        if (cur == from) return false;
-        const int nxt = tracks[(size_t) cur].outTo.load();
-        if (nxt < 0 || nxt >= maxTracks) break;
-        cur = nxt;
-    }
+    if (reaches (to, from)) return false;       // si desde 'to' se llega a 'from', habria un ciclo
     tracks[(size_t) from].outTo = to;
+    return true;
+}
+
+bool Engine::setSend (int from, int slot, int to, float db, bool pre)
+{
+    if (from < 0 || from >= maxTracks || slot < 0 || slot >= Track::maxSends) return false;
+    auto& t = tracks[(size_t) from];
+    if (to >= 0)
+    {
+        if (to >= activeTracks.load() || to == from || reaches (to, from)) return false;
+    }
+    t.sendDb[slot] = juce::jlimit (-60.0f, 6.0f, db);
+    t.sendPre[slot] = pre;
+    t.sendTo[slot] = to < 0 ? -1 : to;
     return true;
 }
 
@@ -417,33 +458,50 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
     {
         int level[maxTracks];
         const int nAct = activeTracks.load();
-        for (int ti = 0; ti < maxTracks; ++ti)
+        auto nexts = [&] (int c, int* out) -> int      // destinos de un canal: salida + envios
         {
-            order[ti] = ti;
-            int lv = 0, cur = ti;
-            for (int hop = 0; hop < maxTracks; ++hop)
+            int k = 0;
+            const int o = tracks[(size_t) c].outTo.load();
+            if (o >= 0 && o < nAct && o != c) out[k++] = o;
+            for (int sIdx = 0; sIdx < Track::maxSends; ++sIdx)
             {
-                const int nx = tracks[(size_t) cur].outTo.load();
-                if (nx < 0 || nx >= nAct || nx == cur) break;
-                cur = nx; ++lv;
+                const int d = tracks[(size_t) c].sendTo[sIdx].load();
+                if (d >= 0 && d < nAct && d != c) out[k++] = d;
             }
-            level[ti] = lv;
-            active[ti] = (fs < 0 && ! anySolo);
+            return k;
+        };
+        // nivel = camino mas largo hasta el master: los que mandan se procesan antes que los que reciben
+        for (int ti = 0; ti < maxTracks; ++ti) { level[ti] = -1; order[ti] = ti; active[ti] = (fs < 0 && ! anySolo); }
+        for (int pass = 0; pass <= maxTracks; ++pass)
+        {
+            bool changed = false;
+            for (int ti = 0; ti < maxTracks; ++ti)
+            {
+                int nx[Track::maxSends + 1];
+                const int cnt = ti < nAct ? nexts (ti, nx) : 0;
+                int lv = 0;
+                for (int k = 0; k < cnt; ++k) lv = juce::jmax (lv, juce::jmax (0, level[nx[k]]) + 1);
+                if (lv != level[ti]) { level[ti] = lv; changed = true; }
+            }
+            if (! changed) break;
         }
         std::stable_sort (order, order + maxTracks, [&] (int a, int b) { return level[a] > level[b]; });
-        if (fs >= 0 || anySolo)           // un canal en solo deja sonar tambien los canales a los que envia
+        if (fs >= 0 || anySolo)           // un canal en solo deja sonar tambien los canales a los que manda
+        {
+            int stack[maxTracks * (Track::maxSends + 1) + 1];
+            int sp = 0;
             for (int ti = 0; ti < maxTracks; ++ti)
-                if (fs >= 0 ? ti == fs : tracks[(size_t) ti].solo.load())
-                {
-                    int cur = ti;
-                    for (int hop = 0; hop <= maxTracks; ++hop)
-                    {
-                        active[cur] = true;
-                        const int nx = tracks[(size_t) cur].outTo.load();
-                        if (nx < 0 || nx >= nAct || nx == cur) break;
-                        cur = nx;
-                    }
-                }
+                if (fs >= 0 ? ti == fs : tracks[(size_t) ti].solo.load()) stack[sp++] = ti;
+            while (sp > 0)
+            {
+                const int c = stack[--sp];
+                if (active[c]) continue;
+                active[c] = true;
+                int nx[Track::maxSends + 1];
+                const int cnt = c < nAct ? nexts (c, nx) : 0;
+                for (int k = 0; k < cnt && sp < maxTracks * (Track::maxSends + 1); ++k) if (! active[nx[k]]) stack[sp++] = nx[k];
+            }
+        }
     }
 
     // compensacion de latencia: cada canal lee su audio (y sus notas) por delante tanto como tarda en llegar al master
@@ -657,6 +715,23 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
                 t.compEnv = env;
             }
 
+            // envios antes del fader (solo los corta el mute)
+            auto doSends = [&] (bool pre)
+            {
+                if (t.mute.load()) return;
+                for (int k = 0; k < Track::maxSends; ++k)
+                {
+                    const int d = t.sendTo[k].load();
+                    if (d < 0 || d >= activeTracks.load() || d == ti || t.sendPre[k].load() != pre || ! active[d]) continue;
+                    const float g = juce::Decibels::decibelsToGain (t.sendDb[k].load(), -60.0f);
+                    if (g <= 0.0f) continue;
+                    juce::FloatVectorOperations::addWithMultiply (busBuf.getWritePointer (2 * d), l, g, m);
+                    juce::FloatVectorOperations::addWithMultiply (busBuf.getWritePointer (2 * d + 1), r, g, m);
+                    busUsed[d] = true;
+                }
+            };
+            doSends (true);
+
             const float baseDb = t.gainDb.load();
             const float basePan = t.pan.load();
             float db0 = baseDb, db1 = baseDb, pn0 = basePan, pn1 = basePan;
@@ -692,6 +767,8 @@ void Engine::mixBlock (float* outL, float* outR, int n, juce::int64 start, bool 
                 l[i] *= gain * gl;
                 r[i] *= gain * gr;
             }
+
+            doSends (false);                         // envios despues del fader
 
             const float wet = t.reverb.load();
             if (wet > 0.001f)
@@ -1962,6 +2039,18 @@ bool Engine::saveProject (const juce::File& file)
         o->setProperty ("pan", (double) t.pan.load());
         o->setProperty ("hpf", t.hpfOn.load());
         o->setProperty ("outTo", t.outTo.load());
+        {
+            juce::Array<juce::var> sa;
+            for (int k = 0; k < Track::maxSends; ++k)
+            {
+                auto* so = new juce::DynamicObject();
+                so->setProperty ("to", t.sendTo[k].load());
+                so->setProperty ("db", (double) t.sendDb[k].load());
+                so->setProperty ("pre", t.sendPre[k].load());
+                sa.add (juce::var (so));
+            }
+            o->setProperty ("sends", sa);
+        }
         o->setProperty ("comp", (double) t.comp.load());
         for (int pn = 0; pn < 2; ++pn)
         {
@@ -2110,6 +2199,14 @@ bool Engine::loadProject (const juce::File& file)
             t.transpose = (int) o.getProperty ("transpose", 0);
             t.hpfOn = (bool) o.getProperty ("hpf", false);
             t.outTo = (int) o.getProperty ("outTo", -1);
+            for (int k = 0; k < Track::maxSends; ++k)
+            {
+                const auto* sa = o.getProperty ("sends", {}).getArray();
+                const auto sv = (sa != nullptr && k < sa->size()) ? sa->getReference (k) : juce::var();
+                t.sendTo[k] = sv.isObject() ? (int) sv.getProperty ("to", -1) : -1;
+                t.sendDb[k] = sv.isObject() ? (float) (double) sv.getProperty ("db", -12.0) : -12.0f;
+                t.sendPre[k] = sv.isObject() && (bool) sv.getProperty ("pre", false);
+            }
             t.comp = (float) (double) o.getProperty ("comp", 0.0);
             for (int pn = 0; pn < 2; ++pn)
             {
@@ -2222,6 +2319,7 @@ void Engine::newProject (const std::vector<TemplateTrack>& chans, double newBpm)
         t.armed = false; t.solo = false; t.mute = false;
         t.gainDb = 0.0f; t.reverb = 0.0f; t.pan = 0.0f;
         t.hpfOn = false; t.comp = 0.0f; t.outTo = -1;
+        for (int k = 0; k < Track::maxSends; ++k) { t.sendTo[k] = -1; t.sendDb[k] = -12.0f; t.sendPre[k] = false; }
         setAutomation (i, false, {}, false);
         setAutomation (i, true, {}, false);
         t.name = "Canal " + juce::String (i + 1);
