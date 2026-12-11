@@ -4,7 +4,8 @@
 2) silencio donde la original esta en silencio (puerta suave con la envolvente de la original)
 3) ecualiza hacia el tono de la original (sobre todo graves de mas), con correccion limitada
 4) mismo volumen que la original y limitador suave (sin saturar)
-Uso: python vc_post.py convertida.wav original.wav
+5) (opcional) formante: voz mas juvenil (+) o mas madura (-) sin cambiar la nota
+Uso: python vc_post.py convertida.wav original.wav [formante -50..50]
 """
 import sys
 
@@ -46,6 +47,33 @@ def band_levels(m, sr, edges, mask=None):
     return np.array(out)
 
 
+def formant_shift(y, sr, amount):
+    """Mueve la envolvente espectral (formantes) sin tocar la afinacion. amount -50..50 -> factor 2^(amount/200)."""
+    from scipy.signal import istft, stft
+    alpha = 2.0 ** (amount / 200.0)
+    nper, hop = 2048, 256
+    out = []
+    for c in range(y.shape[1]):
+        f, _, Z = stft(y[:, c], fs=sr, nperseg=nper, noverlap=nper - hop)
+        mag = np.abs(Z) + 1e-9
+        logm = np.log(mag)
+        cep = np.fft.irfft(logm, axis=0)
+        lif = 40
+        cep[lif:-lif] = 0.0
+        env = np.exp(np.fft.rfft(cep, axis=0).real[: mag.shape[0]])
+        bins = np.arange(mag.shape[0], dtype=np.float64)
+        src = bins / alpha
+        newenv = np.empty_like(env)
+        for t in range(env.shape[1]):
+            newenv[:, t] = np.interp(src, bins, env[:, t])
+        ratio = np.clip(newenv / env, 0.05, 20.0)
+        _, x = istft(Z * ratio, fs=sr, nperseg=nper, noverlap=nper - hop)
+        n = y.shape[0]
+        x = x[:n] if len(x) >= n else np.pad(x, (0, n - len(x)))
+        out.append(x)
+    return np.stack(out, axis=1)
+
+
 def main():
     out_path, src_path = sys.argv[1], sys.argv[2]
     y, sr = sf.read(out_path, dtype="float64", always_2d=True)
@@ -85,6 +113,11 @@ def main():
     gains = 10 ** (np.concatenate([[diff[0]], diff, [diff[-1]]]) / 20.0)
     fir = firwin2(2047, freqs / (sr / 2), gains)
     y = np.stack([fftconvolve(y[:, c], fir, mode="same") for c in range(y.shape[1])], axis=1)
+
+    # 5) formante (antes de igualar el volumen)
+    formant = float(sys.argv[3]) if len(sys.argv) > 3 else 0.0
+    if abs(formant) >= 1.0:
+        y = formant_shift(y, sr, formant)
 
     # 4) mismo volumen que la original en las partes con voz y limitador suave
     def rms(m, msk):

@@ -216,6 +216,7 @@ void SongClient::convertVoice (const juce::File& source, const juce::File& refer
         obj->setProperty ("steps", opt.steps);
         obj->setProperty ("f0", opt.f0);
         obj->setProperty ("semitones", opt.semitones);
+        obj->setProperty ("formant", (double) opt.formant);
         obj->setProperty ("checkpoint", opt.checkpoint);
         obj->setProperty ("config", opt.config);
         juce::var reply;

@@ -122,6 +122,14 @@ public:
         guideRef = std::move (b);
     }
     std::atomic<bool> guideRefOn { false }, cantaMuteProject { false };
+    // Escucha previa externa (Voces mixtas): suena aparte del proyecto, con o sin el proyecto debajo
+    struct PreviewRenderer
+    {
+        virtual ~PreviewRenderer() = default;
+        virtual bool exclusive() const = 0;                       // true: silencia el proyecto mientras suena
+        virtual void render (float* L, float* R, int n, double sampleRate) = 0;
+    };
+    void setPreview (PreviewRenderer* r) { const juce::SpinLock::ScopedLockType sl (previewLock); preview = r; }
     // Dictado para Jhivi: copia el microfono (sin grabar en ningun canal) mientras esta activo
     void startDictation() { dictFifo.reset(); dictating = true; }
     void stopDictation()  { dictating = false; }
@@ -141,7 +149,7 @@ public:
     double getLongestSeconds() const;
 
     bool importFile (int trackIndex, const juce::File& file);
-    bool saveTrackWav (int trackIndex, const juce::File& file, double maxSeconds = 0.0);   // audio del canal a WAV 24 bits
+    bool saveTrackWav (int trackIndex, const juce::File& file, double maxSeconds = 0.0, double startSeconds = 0.0);   // audio del canal a WAV 24 bits
 
     // Edicion de audio (muestras). Todas guardan un paso para "deshacer audio".
     bool deleteRange (int trackIndex, juce::int64 from, juce::int64 to);    // borra y cierra el hueco
@@ -267,6 +275,8 @@ private:
     juce::SpinLock guideLock;
     std::vector<GuideNote> guideNotes;
     juce::AudioBuffer<float> guideRef;
+    juce::SpinLock previewLock;
+    PreviewRenderer* preview = nullptr;
     std::vector<float> guideSemis;
     std::atomic<int> auditionPitch { -1 }, auditionLeft { 0 };
     double guidePhase = 0.0, guideHz = 0.0;

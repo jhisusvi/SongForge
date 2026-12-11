@@ -6,6 +6,7 @@
 #include "VoiceLibrary.h"
 #include "Theme.h"
 #include "NativeOwner.h"
+#include "VoiceMixLab.h"
 
 // Modulo de voces (estilo Audimee): biblioteca de voces, entrenar una voz propia y convertir un canal a esa voz.
 class VoiceStudio : public juce::Component, private juce::ListBoxModel, private juce::Timer
@@ -20,7 +21,7 @@ public:
     };
 
     VoiceStudio (Engine& e, SongClient& sc, Hooks h);
-    ~VoiceStudio() override { stopTimer(); }
+    ~VoiceStudio() override;
 
     VoiceLibrary library;
 
@@ -49,7 +50,7 @@ public:
     void openHarmonyDialog();   // armonias con opciones
     void saveChanges();         // guarda los ajustes de la voz activa
 
-    class MixPanel;
+    class MixLabWindow;
     class TtsPanel;
     class HarmPanel;
 
@@ -70,6 +71,10 @@ private:
     juce::TextButton mixBtn { "Voces mixtas..." }, ttsBtn { "Texto a voz..." }, harmBtn { "Armonias..." }, saveBtn { "Guardar voz" };
     std::vector<HarmSetting> harmApply;      // armonias en curso (modo IA)
     void createHarmonies (int track, std::vector<HarmSetting> hs, int mode);   // mode 0 rapido, 1 con la voz activa (IA)
+    std::unique_ptr<juce::DocumentWindow> mixWindow;
+    static bool slotsFromRecipe (const juce::File& f, mixlab::Slot* s);
+    SongClient::VoiceOptions optionsFor (const VoiceModel& v, int semis, float formant);
+    void convertMixRecipe (const juce::File& src, std::array<mixlab::Slot, 4> slots, const juce::String& channelName);
     static bool buildWeightedReference (const juce::Array<juce::File>& files, const std::vector<float>& weights, const juce::File& dest);
     juce::TextButton testBtn { "Probar voz (10 s)" }, exportBtn { "Exportar voz" }, importBtn { "Importar voz" }, addSamplesBtn { "+ Muestras a esta voz" };
     double trainFrac = -1.0;
@@ -107,7 +112,7 @@ class VoiceWindow : public juce::DocumentWindow
 {
 public:
     VoiceWindow() : juce::DocumentWindow ("Modulo de voces", juce::Colour (0xffe8e8e8),
-                                          juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton) {}
+                                          juce::DocumentWindow::allButtons) {}
     void init (VoiceStudio* content)
     {
         setUsingNativeTitleBar (true);

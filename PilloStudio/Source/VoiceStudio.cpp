@@ -3,6 +3,21 @@
 
 static juce::String T (const char* utf8) { return juce::String::fromUTF8 (utf8); }
 
+VoiceStudio::~VoiceStudio()
+{
+    stopTimer();
+    mixWindow = nullptr;
+}
+
+bool VoiceStudio::slotsFromRecipe (const juce::File& f, mixlab::Slot* s)
+{
+    const auto v = juce::JSON::parse (f);
+    auto* arr = v["voices"].getArray();
+    if (arr == nullptr) return false;
+    for (int i = 0; i < 4 && i < arr->size(); ++i) s[i].fromVar (arr->getReference (i));
+    return true;
+}
+
 VoiceStudio::VoiceStudio (Engine& e, SongClient& sc, Hooks h) : engine (e), client (sc), hooks (std::move (h))
 {
     title.setText (T ("M\xc3\xb3" "dulo de voces"), juce::dontSendNotification);
@@ -237,6 +252,22 @@ bool VoiceStudio::convertTrack (int track, double maxSeconds)
         return false;
     }
     auto* v = library.active();
+    if (v->kind == "mix")
+    {
+        // voz mixta guardada: se convierte con cada voz de la receta y se mezclan con sus ajustes
+        mixlab::Slot rs[4];
+        if (! slotsFromRecipe (juce::File (v->sample), rs))
+        {
+            wav.deleteFile();
+            hooks.showProblem (T ("Cambiar voz"), T ("No pude leer la receta de esa voz mixta."));
+            return false;
+        }
+        std::array<mixlab::Slot, 4> arr;
+        for (int i = 0; i < 4; ++i) arr[(size_t) i] = rs[i];
+        log (T ("Convirtiendo \"") + engine.tracks[(size_t) track].name + T ("\" con la voz mixta \"") + v->name + "\"...");
+        convertMixRecipe (wav, arr, (maxSeconds > 0.0 ? juce::String ("Prueba") : engine.tracks[(size_t) track].name.substring (0, 12)) + " - " + v->name.substring (0, 12));
+        return true;
+    }
     const int shift = (int) pitchSlider.getValue();
     std::vector<int> shifts { shift };
     if (harmToggle.getToggleState() && maxSeconds <= 0.0)

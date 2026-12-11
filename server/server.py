@@ -210,6 +210,7 @@ class ConvertRequest(BaseModel):
     steps: int = 30
     f0: bool = True      # True para canto
     semitones: int = 0   # transposicion
+    formant: float = 0.0 # -50..50: voz mas madura (-) o mas juvenil (+)
     checkpoint: str = "" # modelo entrenado (vacio = modelo base)
     config: str = ""
 
@@ -276,7 +277,7 @@ def _convert_impl(req: ConvertRequest):
         raise HTTPException(status_code=500, detail="Fallo el cambio de voz: " + tail)
     # repaso: misma duracion y volumen que la original, sin colas inventadas, sin graves de mas y sin saturar
     try:
-        post = subprocess.run([py, str(Path(__file__).with_name("vc_post.py")), str(wavs[0]), req.source],
+        post = subprocess.run([py, str(Path(__file__).with_name("vc_post.py")), str(wavs[0]), req.source, str(req.formant)],
                               capture_output=True, text=True, encoding="utf-8", errors="replace",
                               creationflags=flags, env=_hf_env(), timeout=900)
         with open(Path.home() / "SongForge" / "convert.log", "a", encoding="utf-8") as log:

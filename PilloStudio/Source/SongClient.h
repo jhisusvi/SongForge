@@ -52,6 +52,7 @@ public:
         int semitones = 0;                   // transposicion
         int steps = 30;                      // calidad (mas pasos = mejor y mas lento)
         bool f0 = true;                      // true para voz cantada
+        float formant = 0.0f;                // -50..50: voz mas madura (-) o mas juvenil (+)
     };
     void convertVoice (const juce::File& source, const juce::File& reference, const VoiceOptions& opt,
                        std::function<void (juce::String)> onStatus,

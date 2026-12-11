@@ -1,5 +1,6 @@
 #include "VoiceStudio.h"
 #include "DspCore.h"
+#include <deque>
 
 // Herramientas del modulo de voces: voces mixtas, texto a voz, armonias y guardar cambios.
 
@@ -175,7 +176,7 @@ void VoiceStudio::createHarmonies (int track, std::vector<HarmSetting> hs, int m
     if (mode == 1)
     {
         auto* v = library.active();
-        if (v == nullptr)
+        if (v == nullptr || v->kind == "mix")
         {
             src.deleteFile();
             hooks.showProblem (T ("Armon\xc3\xad" "as"), T ("Elige una voz en la lista para hacer las armon\xc3\xad" "as con IA."));
@@ -267,127 +268,393 @@ void VoiceStudio::createHarmonies (int track, std::vector<HarmSetting> hs, int m
 }
 
 //==============================================================================
-// VOCES MIXTAS
-class VoiceStudio::MixPanel : public juce::Component
+// VOCES MIXTAS (laboratorio en directo)
+namespace
 {
-public:
-    explicit MixPanel (VoiceStudio& o) : owner (&o)
+    juce::File mixLabDir()
     {
-        styleLabel (head, T ("Elige de 2 a 4 voces y el porcentaje de cada una. Se crea una voz nueva que mezcla sus timbres."));
-        head.setColour (juce::Label::textColourId, theme::muted);
-        addAndMakeVisible (head);
-        for (auto& v : o.library.voices)
-            if (v.kind != "training" && v.sample.isNotEmpty()) ids.add (v.id), names.add (v.name);
-        for (int i = 0; i < 4; ++i)
-        {
-            auto& box = voiceBox[i];
-            box.addItem (T ("(ninguna)"), 1);
-            for (int j = 0; j < ids.size(); ++j) box.addItem (names[j], j + 2);
-            box.setSelectedId (i < 2 && ids.size() > i ? i + 2 : 1, juce::dontSendNotification);
-            styleSlider (pct[i], 0, 100, 1, i < 2 ? 50 : 0, 60);
-            pct[i].setTextValueSuffix (" %");
-            addAndMakeVisible (box);
-            addAndMakeVisible (pct[i]);
-        }
-        styleLabel (nameLabel, T ("Nombre de la voz nueva:"));
-        nameEd.setText (T ("Voz mixta"));
-        createBtn.setButtonText (T ("Crear voz mixta"));
-        closeBtn.setButtonText (T ("Cerrar"));
-        addAndMakeVisible (nameLabel);
-        addAndMakeVisible (nameEd);
-        addAndMakeVisible (createBtn);
-        addAndMakeVisible (closeBtn);
-        createBtn.onClick = [this] { create(); };
-        closeBtn.onClick = [this] { closeParentDialog (this); };
-        styleLabel (note, T ("Funciona con voces de muestra o entrenadas (usa su audio de referencia). Es una mezcla aproximada: pru\xc3\xa9" "bala con 'Probar voz'."), true);
-        note.setFont (juce::FontOptions (12.0f));
-        addAndMakeVisible (note);
+        auto d = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("SongForge").getChildFile ("output").getChildFile ("mezcla_voces");
+        d.createDirectory();
+        return d;
+    }
+    juce::File mixLabState() { return VoiceLibrary::folder().getChildFile ("mezcla_ultima.json"); }
+
+    bool writeWav (const juce::File& f, const juce::AudioBuffer<float>& b, double sr)
+    {
+        f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> w (wav.createWriterFor (new juce::FileOutputStream (f), sr, (unsigned int) b.getNumChannels(), 24, {}, 0));
+        return w != nullptr && w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
     }
 
-    void resized() override
+    juce::var slotsToVar (const mixlab::Slot* s)
     {
-        auto r = getLocalBounds().reduced (16);
-        head.setBounds (r.removeFromTop (40));
-        r.removeFromTop (4);
-        for (int i = 0; i < 4; ++i)
+        juce::Array<juce::var> arr;
+        for (int i = 0; i < 4; ++i) arr.add (s[i].toVar());
+        auto* o = new juce::DynamicObject();
+        o->setProperty ("version", 1);
+        o->setProperty ("voices", arr);
+        return juce::var (o);
+    }
+    bool slotsFromVar (const juce::var& v, mixlab::Slot* s)
+    {
+        auto* arr = v["voices"].getArray();
+        if (arr == nullptr) return false;
+        for (int i = 0; i < 4 && i < arr->size(); ++i) s[i].fromVar (arr->getReference (i));
+        return true;
+    }
+    juce::String mmss (double sec) { const int t = (int) sec; return juce::String (t / 60) + ":" + juce::String (t % 60).paddedLeft ('0', 2); }
+}
+
+SongClient::VoiceOptions VoiceStudio::optionsFor (const VoiceModel& v, int semis, float formant)
+{
+    SongClient::VoiceOptions opt;
+    opt.semitones = semis;
+    opt.steps = (int) qualitySlider.getValue();
+    opt.f0 = v.kind == "trained" ? v.singing : singToggle.getToggleState();
+    opt.formant = formant;
+    if (v.kind == "trained") { opt.checkpoint = v.checkpoint; opt.config = v.config; }
+    return opt;
+}
+
+// Convierte 'src' con cada voz de la mezcla (una tras otra) y crea un canal con el resultado
+void VoiceStudio::convertMixRecipe (const juce::File& src, std::array<mixlab::Slot, 4> slots, const juce::String& channelName)
+{
+    struct Job { juce::File src; std::array<mixlab::Slot, 4> slots; juce::String name; std::array<juce::AudioBuffer<float>, 4> outs; int idx = -1; };
+    auto job = std::make_shared<Job>();
+    job->src = src; job->slots = slots; job->name = channelName;
+    const auto gains = mixlab::shareGains (slots.data());
+    int count = 0;
+    for (int i = 0; i < 4; ++i) if (gains[(size_t) i] > 0.0f && library.find (slots[(size_t) i].voiceId) != nullptr) ++count;
+    if (count == 0)
+    {
+        hooks.showProblem (T ("Voces mixtas"), T ("La mezcla no tiene ninguna voz con porcentaje."));
+        return;
+    }
+    converting = true;
+    juce::Component::SafePointer<VoiceStudio> sp (this);
+    auto step = std::make_shared<std::function<void()>>();
+    *step = [sp, job, step, gains]
+    {
+        if (sp == nullptr) return;
+        while (++job->idx < 4)
+            if (gains[(size_t) job->idx] > 0.0f && sp->library.find (job->slots[(size_t) job->idx].voiceId) != nullptr) break;
+        if (job->idx >= 4)
         {
-            auto row = r.removeFromTop (34);
-            voiceBox[i].setBounds (row.removeFromLeft (230));
-            row.removeFromLeft (10);
-            pct[i].setBounds (row);
-            r.removeFromTop (6);
+            const double sr = sp->engine.getSampleRate();
+            auto mix = mixlab::renderMix (job->outs, job->slots.data(), sr);
+            const auto out = mixLabDir().getChildFile ("mezcla_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
+            sp->converting = false;
+            if (! writeWav (out, mix, sr))
+            {
+                sp->hooks.showProblem (T ("Voces mixtas"), T ("No pude guardar la mezcla."));
+                return;
+            }
+            const int ch = sp->hooks.addChannel ? sp->hooks.addChannel (job->name, out) : -1;
+            if (sp->hooks.syncChannels) sp->hooks.syncChannels();
+            sp->refreshTracks();
+            sp->log (T ("Voz mixta lista: ") + job->name + (ch >= 0 ? T (" (canal nuevo)") : juce::String()));
+            sp->hooks.setStatus (T ("Voz mixta lista en un canal nuevo."));
+            return;
         }
-        r.removeFromTop (6);
-        nameLabel.setBounds (r.removeFromTop (22));
-        nameEd.setBounds (r.removeFromTop (30));
-        r.removeFromTop (8);
-        note.setBounds (r.removeFromTop (34));
-        auto row = r.removeFromBottom (36);
-        closeBtn.setBounds (row.removeFromRight (110));
-        row.removeFromRight (8);
-        createBtn.setBounds (row.removeFromRight (180));
+        const auto& sl = job->slots[(size_t) job->idx];
+        auto* v = sp->library.find (sl.voiceId);
+        const auto opt = sp->optionsFor (*v, sl.semis, sl.formant);
+        const auto vname = v->name;
+        sp->log (T ("Voces mixtas: convirtiendo con \"") + vname + "\"...");
+        sp->hooks.setStatus (T ("Voces mixtas: convirtiendo con ") + vname + "...");
+        sp->client.convertVoice (job->src, juce::File (v->sample), opt,
+            [sp] (juce::String m) { if (sp != nullptr) sp->log (m); },
+            [sp, job, step] (juce::File out, juce::String err)
+            {
+                if (sp == nullptr) return;
+                if (err.isNotEmpty() || ! mixlab::loadMono (out, sp->engine.getSampleRate(), job->outs[(size_t) job->idx]))
+                {
+                    sp->converting = false;
+                    sp->hooks.showProblem (T ("Voces mixtas"), err.isNotEmpty() ? err : T ("No pude leer la voz convertida."));
+                    return;
+                }
+                (*step)();
+            });
+    };
+    (*step)();
+}
+
+class VoiceStudio::MixLabWindow : public juce::DocumentWindow
+{
+public:
+    explicit MixLabWindow (VoiceStudio& o)
+        : juce::DocumentWindow (T ("Voces mixtas"), juce::Colour (0xff111317), juce::DocumentWindow::allButtons), owner (&o)
+    {
+        juce::StringArray names, ids;
+        for (auto& v : o.library.voices)
+            if (v.kind != "training" && v.kind != "mix" && v.sample.isNotEmpty()) ids.add (v.id), names.add (v.name);
+        mixlab::Slot init[4];
+        bool haveInit = false;
+        if (auto st = juce::JSON::parse (mixLabState()); st.isObject()) haveInit = slotsFromVar (st, init);
+        if (! haveInit)
+            for (int i = 0; i < 2 && i < ids.size(); ++i) { init[i].voiceId = ids[i]; init[i].percent = 50; }
+        for (auto& sl : init) if (! ids.contains (sl.voiceId)) sl.voiceId = {};
+        panel = new mixlab::MixLabPanel (names, ids, init);
+        setUsingNativeTitleBar (true);
+        setContentOwned (panel, true);
+        setResizable (true, false);
+        setResizeLimits (1040, 720, 2400, 1600);
+        centreWithSize (1180, 800);
+
+        juce::StringArray tn;
+        for (int t = 0; t < o.engine.getNumTracks(); ++t)
+            if (o.engine.tracks[(size_t) t].length.load() > 0) { trackIdx.add (t); tn.add (o.engine.tracks[(size_t) t].name); }
+        panel->setTracks (tn);
+        o.engine.setPreview (&panel->player);
+
+        panel->onClose = [this] { closeButtonPressed(); };
+        panel->onLoadFile = [this] { loadFile(); };
+        panel->onPickTrack = [this] (int k) { pickTrack (k); };
+        panel->onPrepare = [this] (int i) { prepare (i); };
+        panel->onSaveVoice = [this] { saveVoice(); };
+        panel->onCreateChannel = [this] { createChannel(); };
+        setVisible (true);
+        pillo::attachToOwner (*this);
+    }
+    ~MixLabWindow() override
+    {
+        if (owner != nullptr) owner->engine.setPreview (nullptr);
+        mixLabState().replaceWithText (juce::JSON::toString (slotsToVar (panel->slots)));
+    }
+    void closeButtonPressed() override
+    {
+        panel->player.playing = false;
+        if (owner != nullptr) owner->engine.setPreview (nullptr);
+        juce::Component::SafePointer<VoiceStudio> sp (owner.getComponent());
+        juce::MessageManager::callAsync ([sp] { if (sp != nullptr) sp->mixWindow = nullptr; });
     }
 
 private:
-    void create()
+    juce::Component::SafePointer<VoiceStudio> owner;
+    mixlab::MixLabPanel* panel = nullptr;
+    juce::Array<int> trackIdx;
+    juce::File sampleFile = mixLabDir().getChildFile ("muestra.wav");
+    juce::File fullFile;            // audio completo (archivo) o vacio si es un canal
+    int fullTrack = -1;             // canal de origen
+    bool trimmed = false;           // la muestra es solo un trozo del original
+    std::deque<int> queue;
+    std::unique_ptr<juce::FileChooser> chooser;
+
+    void setSample (const juce::String& label, double fullSeconds)
+    {
+        juce::AudioBuffer<float> mono;
+        if (! mixlab::loadMono (sampleFile, owner->engine.getSampleRate(), mono))
+        {
+            owner->hooks.showProblem (T ("Voces mixtas"), T ("No pude leer la muestra."));
+            return;
+        }
+        juce::Array<float> pk;
+        const int n = mono.getNumSamples(), bins = 600;
+        for (int b = 0; b < bins; ++b)
+        {
+            const int a = n * b / bins, e = juce::jmax (a + 1, n * (b + 1) / bins);
+            pk.add (juce::jmin (1.0f, mono.getMagnitude (0, a, juce::jmin (n, e) - a) * 1.2f));
+        }
+        const double secs = (double) n / owner->engine.getSampleRate();
+        panel->player.playing = false;
+        panel->player.setSource (std::move (mono));
+        for (int i = 0; i < 4; ++i) { panel->player.clearVoice (i); panel->slots[i].state = 0; }
+        queue.clear();
+        panel->view.peaks = pk;
+        panel->view.seconds = secs;
+        trimmed = fullSeconds > secs + 0.5;
+        panel->sampleName = label + T ("  \xc2\xb7  ") + mmss (secs) + (trimmed ? T (" (de ") + mmss (fullSeconds) + ")" : juce::String());
+        panel->refreshCards();
+        panel->view.repaint();
+    }
+
+    void loadFile()
+    {
+        chooser = std::make_unique<juce::FileChooser> (T ("Muestra de la canci\xc3\xb3n (voz)"), juce::File(), "*.wav;*.mp3;*.flac;*.ogg;*.aiff");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles, [this] (const juce::FileChooser& fc)
+        {
+            const auto f = fc.getResult();
+            if (! f.existsAsFile() || owner == nullptr) return;
+            juce::AudioFormatManager fm; fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f));
+            if (r == nullptr) { owner->hooks.showProblem (T ("Voces mixtas"), T ("No pude abrir ese audio.")); return; }
+            const double full = (double) r->lengthInSamples / r->sampleRate;
+            juce::AudioBuffer<float> b ((int) r->numChannels, (int) std::min<long long> ((long long) r->lengthInSamples, (long long) (30.0 * r->sampleRate)));
+            r->read (&b, 0, b.getNumSamples(), 0, true, true);
+            if (! writeWav (sampleFile, b, r->sampleRate)) return;
+            fullFile = f; fullTrack = -1;
+            setSample (f.getFileName(), full);
+        });
+    }
+
+    void pickTrack (int k)
+    {
+        if (owner == nullptr || k < 0 || k >= trackIdx.size()) return;
+        const int t = trackIdx[k];
+        auto& e = owner->engine;
+        const double full = (double) e.tracks[(size_t) t].length.load() / e.getSampleRate();
+        double start = e.getPositionSeconds();
+        if (start + 5.0 > full) start = 0.0;
+        if (! e.saveTrackWav (t, sampleFile, 30.0, start))
+        {
+            owner->hooks.showProblem (T ("Voces mixtas"), T ("No pude leer el audio de ese canal."));
+            return;
+        }
+        fullFile = juce::File(); fullTrack = t;
+        setSample (e.tracks[(size_t) t].name + T (" desde ") + mmss (start), full);
+        if (start > 0.0) trimmed = true;
+    }
+
+    void prepare (int i)
     {
         if (owner == nullptr) return;
-        juce::Array<juce::File> files;
-        std::vector<float> w;
+        if (panel->player.source().getNumSamples() == 0)
+        {
+            owner->hooks.showProblem (T ("Voces mixtas"), T ("Primero carga una muestra de la canci\xc3\xb3n o elige un canal."));
+            return;
+        }
+        if (owner->library.find (panel->slots[i].voiceId) == nullptr)
+        {
+            owner->hooks.showProblem (T ("Voces mixtas"), T ("Elige una voz en esa tarjeta."));
+            return;
+        }
+        if (panel->slots[i].state == 1) return;
+        panel->slots[i].state = 1;
+        panel->slots[i].progress = 0;
+        queue.push_back (i);
+        panel->refreshCards();
+        pump();
+    }
+
+    void pump()
+    {
+        if (owner == nullptr || queue.empty() || owner->converting || owner->client.isBusy()) return;
+        const int i = queue.front();
+        queue.pop_front();
+        const auto sl = panel->slots[i];
+        auto* v = owner->library.find (sl.voiceId);
+        if (v == nullptr) { panel->slots[i].state = 0; pump(); return; }
+        owner->converting = true;
+        juce::Component::SafePointer<MixLabWindow> me (this);
+        juce::Component::SafePointer<VoiceStudio> sp (owner.getComponent());
+        owner->hooks.setStatus (T ("Voces mixtas: preparando ") + v->name + "...");
+        owner->client.convertVoice (sampleFile, juce::File (v->sample), owner->optionsFor (*v, sl.semis, sl.formant),
+            [sp] (juce::String m) { if (sp != nullptr) sp->log (m); },
+            [me, sp, i, sl] (juce::File out, juce::String err)
+            {
+                if (sp != nullptr) sp->converting = false;
+                if (me == nullptr || sp == nullptr) return;
+                juce::AudioBuffer<float> mono;
+                if (err.isNotEmpty() || ! mixlab::loadMono (out, sp->engine.getSampleRate(), mono))
+                {
+                    me->panel->slots[i].state = 0;
+                    me->panel->refreshCards();
+                    sp->hooks.showProblem (T ("Voces mixtas"), err.isNotEmpty() ? err : T ("No pude leer la voz convertida."));
+                }
+                else
+                {
+                    const bool same = me->panel->slots[i].sameConversion (sl);
+                    me->panel->player.setVoice (i, std::move (mono));
+                    me->panel->slots[i].state = same ? 2 : 3;
+                    me->panel->refreshCards();
+                    sp->hooks.setStatus (T ("Voces mixtas: voz preparada."));
+                }
+                me->pump();
+            });
+    }
+
+    bool checkReady()
+    {
+        const auto g = mixlab::shareGains (panel->slots);
+        bool any = false;
         for (int i = 0; i < 4; ++i)
         {
-            const int id = voiceBox[i].getSelectedId();
-            if (id < 2 || pct[i].getValue() <= 0.0) continue;
-            auto* v = owner->library.find (ids[id - 2]);
-            if (v == nullptr) continue;
-            const juce::File f (v->sample);
-            if (! f.existsAsFile()) continue;
-            files.add (f);
-            w.push_back ((float) pct[i].getValue());
+            if (g[(size_t) i] <= 0.0f) continue;
+            any = true;
         }
-        if (files.size() < 2)
-        {
-            owner->hooks.showProblem (T ("Voces mixtas"), T ("Elige al menos 2 voces distintas con un porcentaje mayor que 0."));
-            return;
-        }
-        const auto name = nameEd.getText().trim().isEmpty() ? T ("Voz mixta") : nameEd.getText().trim();
+        if (! any) owner->hooks.showProblem (T ("Voces mixtas"), T ("Dale porcentaje al menos a una voz."));
+        return any;
+    }
+
+    void saveVoice()
+    {
+        if (owner == nullptr || ! checkReady()) return;
+        const auto name = panel->nameEd.getText().trim().isEmpty() ? T ("Voz mixta") : panel->nameEd.getText().trim().substring (0, 30);
         auto& lib = owner->library;
-        const auto id = lib.add (name.substring (0, 30), "sample").id;
-        const auto dest = VoiceLibrary::folder().getChildFile (id).getChildFile ("reference.wav");
-        if (! VoiceStudio::buildWeightedReference (files, w, dest))
-        {
-            lib.remove (id);
-            owner->voiceList.updateContent();
-            owner->hooks.showProblem (T ("Voces mixtas"), T ("No pude leer los audios de esas voces."));
-            return;
-        }
+        const auto id = lib.add (name, "mix").id;
+        const auto dest = VoiceLibrary::folder().getChildFile (id).getChildFile ("receta.json");
+        dest.getParentDirectory().createDirectory();
+        mixlab::Slot keep[4];
+        for (int i = 0; i < 4; ++i) { keep[i] = panel->slots[i]; keep[i].solo = false; }
+        dest.replaceWithText (juce::JSON::toString (slotsToVar (keep)));
         lib.find (id)->sample = dest.getFullPathName();
         lib.activeId = id;
         lib.save();
         owner->voiceList.updateContent();
         owner->voiceList.selectRow (lib.voices.size() - 1);
-        owner->log (T ("Voz mixta creada: ") + name + " (" + juce::String (files.size()) + " voces).");
-        owner->hooks.setStatus (T ("Voz mixta creada: ") + name);
-        closeParentDialog (this);
+        owner->log (T ("Voz mixta guardada: ") + name + T (". Ya puedes usarla con CONVERTIR."));
+        owner->hooks.setStatus (T ("Voz mixta guardada: ") + name);
     }
 
-    juce::Component::SafePointer<VoiceStudio> owner;
-    juce::StringArray ids, names;
-    juce::Label head, nameLabel, note;
-    juce::ComboBox voiceBox[4];
-    juce::Slider pct[4];
-    juce::TextEditor nameEd;
-    juce::TextButton createBtn, closeBtn;
+    void createChannel()
+    {
+        if (owner == nullptr || ! checkReady()) return;
+        const auto name = panel->nameEd.getText().trim().isEmpty() ? T ("Voz mixta") : panel->nameEd.getText().trim().substring (0, 24);
+        const auto g = mixlab::shareGains (panel->slots);
+        bool allReady = true;
+        for (int i = 0; i < 4; ++i)
+            if (g[(size_t) i] > 0.0f && (panel->slots[i].state != 2 || panel->player.voice (i).getNumSamples() == 0)) allReady = false;
+        if (! trimmed && allReady)
+        {
+            // la muestra es todo el audio: se mezcla ya, sin volver a convertir
+            std::array<juce::AudioBuffer<float>, 4> outs;
+            for (int i = 0; i < 4; ++i) if (g[(size_t) i] > 0.0f) outs[(size_t) i].makeCopyOf (panel->player.voice (i));
+            const double sr = owner->engine.getSampleRate();
+            auto mix = mixlab::renderMix (outs, panel->slots, sr);
+            const auto out = mixLabDir().getChildFile ("mezcla_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
+            if (writeWav (out, mix, sr) && owner->hooks.addChannel)
+            {
+                owner->hooks.addChannel (name, out);
+                if (owner->hooks.syncChannels) owner->hooks.syncChannels();
+                owner->hooks.setStatus (T ("Voz mixta lista en un canal nuevo."));
+            }
+            return;
+        }
+        if (owner->converting || owner->client.isBusy())
+        {
+            owner->hooks.showProblem (T ("Voces mixtas"), T ("Hay otra tarea de voz en curso. Espera a que termine."));
+            return;
+        }
+        juce::File src = fullFile;
+        if (fullTrack >= 0)
+        {
+            src = mixLabDir().getChildFile ("completo_" + juce::String (juce::Time::currentTimeMillis()) + ".wav");
+            if (! owner->engine.saveTrackWav (fullTrack, src))
+            {
+                owner->hooks.showProblem (T ("Voces mixtas"), T ("No pude leer el audio del canal."));
+                return;
+            }
+        }
+        if (! src.existsAsFile()) src = sampleFile;
+        std::array<mixlab::Slot, 4> sl;
+        for (int i = 0; i < 4; ++i) sl[(size_t) i] = panel->slots[i];
+        owner->hooks.setStatus (T ("Voces mixtas: convirtiendo la canci\xc3\xb3n completa con cada voz..."));
+        owner->convertMixRecipe (src, sl, name);
+    }
 };
 
 void VoiceStudio::openMixDialog()
 {
-    if (library.voices.size() < 2)
+    int usable = 0;
+    for (auto& v : library.voices) if (v.kind != "training" && v.kind != "mix" && v.sample.isNotEmpty()) ++usable;
+    if (usable == 0)
     {
-        hooks.showProblem (T ("Voces mixtas"), T ("Necesitas al menos 2 voces en la lista (crea voces con una muestra)."));
+        hooks.showProblem (T ("Voces mixtas"), T ("Necesitas al menos una voz en la lista (crea voces con una muestra o entr\xc3\xa9nala)."));
         return;
     }
-    showDialog (T ("Voces mixtas"), new MixPanel (*this), 560, 400);
+    if (mixWindow != nullptr) { mixWindow->toFront (true); return; }
+    mixWindow = std::make_unique<MixLabWindow> (*this);
 }
 
 //==============================================================================
@@ -414,7 +681,7 @@ public:
         addAndMakeVisible (sysBox);
         targetBox.addItem (T ("(sin cambiar: voz de Windows)"), 1);
         for (auto& v : o.library.voices)
-            if (v.kind != "training") { ids.add (v.id); targetBox.addItem (v.name, ids.size() + 1); }
+            if (v.kind != "training" && v.kind != "mix") { ids.add (v.id); targetBox.addItem (v.name, ids.size() + 1); }
         targetBox.setSelectedId (o.library.active() != nullptr && ids.indexOf (o.library.activeId) >= 0 ? ids.indexOf (o.library.activeId) + 2 : 1,
                                  juce::dontSendNotification);
         addAndMakeVisible (targetBox);

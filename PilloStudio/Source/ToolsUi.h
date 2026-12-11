@@ -206,7 +206,7 @@ class AutomationWindow : public juce::DocumentWindow
 public:
     AutomationWindow (Engine& e, int trackIndex, const juce::String& title, std::function<void (AutomationWindow*)> onCloseFn)
         : juce::DocumentWindow (juce::String::fromUTF8 ("Automatizaci\xc3\xb3n - ") + title, juce::Colour (0xffe8e8e8),
-                                juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton),
+                                juce::DocumentWindow::allButtons),
           track (trackIndex), onClose (std::move (onCloseFn))
     {
         setUsingNativeTitleBar (true);

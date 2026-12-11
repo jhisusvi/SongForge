@@ -909,6 +909,18 @@ void Engine::audioDeviceIOCallbackWithContext (const float* const* in, int numIn
     }
     if (numOut >= 2 && out[0] != nullptr && out[1] != nullptr)
         renderGuide (out[0], out[1], numSamples, p, running);
+    {
+        const juce::SpinLock::ScopedLockType sl (previewLock);
+        if (preview != nullptr)
+        {
+            if (preview->exclusive())
+            {
+                juce::FloatVectorOperations::clear (out[0], numSamples);
+                juce::FloatVectorOperations::clear (out[1], numSamples);
+            }
+            preview->render (out[0], out[1], numSamples, sampleRate);
+        }
+    }
     if (! running)
         return;
     if (metronome.load())
@@ -1557,11 +1569,13 @@ std::vector<AutoPoint> Engine::getAutomation (int ti, bool pan, bool& enabled)
 
 //==============================================================================
 // Proyectos
-bool Engine::saveTrackWav (int ti, const juce::File& file, double maxSeconds)
+bool Engine::saveTrackWav (int ti, const juce::File& file, double maxSeconds, double startSeconds)
 {
     auto& t = tracks[(size_t) ti];
     const juce::ScopedLock sl (t.lock);
-    int len = t.length.load();
+    const int total = t.length.load();
+    const int start = juce::jlimit (0, juce::jmax (0, total - 1), (int) (startSeconds * sampleRate));
+    int len = total - start;
     if (maxSeconds > 0.0)
         len = juce::jmin (len, (int) (maxSeconds * sampleRate));
     if (len <= 0 || t.clip.getNumChannels() < 2)
@@ -1572,7 +1586,7 @@ bool Engine::saveTrackWav (int ti, const juce::File& file, double maxSeconds)
         wav.createWriterFor (new juce::FileOutputStream (file), sampleRate, 2, 24, {}, 0));
     if (w == nullptr)
         return false;
-    return w->writeFromAudioSampleBuffer (t.clip, 0, len);
+    return w->writeFromAudioSampleBuffer (t.clip, start, len);
 }
 
 bool Engine::saveProject (const juce::File& file)

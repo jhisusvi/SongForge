@@ -9,6 +9,7 @@
 #include "ToolsUi.h"
 #include "DspTools.h"
 #include "Updater.h"
+#include "BuiltIn.h"
 
 // Una fila de pista: nombre, armar (R), silenciar (M), importar (+), volumen, reverb y forma de onda.
 // Raton sobre la onda: clic = mover el cursor, arrastrar = seleccionar tramo, Shift+arrastrar = mover el audio.
@@ -80,24 +81,61 @@ private:
 class PluginWindow : public juce::DocumentWindow
 {
 public:
+    // Contenedor que agranda o achica la placa de un plugin de Pillo para llenar la ventana (sin deformarla)
+    class ScaledHolder : public juce::Component
+    {
+    public:
+        explicit ScaledHolder (juce::AudioProcessorEditor* e) : ed (e), baseW (juce::jmax (1, e->getWidth())), baseH (juce::jmax (1, e->getHeight()))
+        {
+            addAndMakeVisible (ed.get());
+            setSize (baseW, baseH);
+        }
+        ~ScaledHolder() override { ed = nullptr; }
+        void paint (juce::Graphics& g) override { g.fillAll (juce::Colour (0xff101216)); }
+        void resized() override
+        {
+            const float sc = juce::jmin ((float) getWidth() / (float) baseW, (float) getHeight() / (float) baseH);
+            const float ox = ((float) getWidth() - baseW * sc) * 0.5f, oy = ((float) getHeight() - baseH * sc) * 0.5f;
+            ed->setBounds (0, 0, baseW, baseH);
+            ed->setTransform (juce::AffineTransform::scale (sc).translated (ox, oy));
+        }
+        std::unique_ptr<juce::AudioProcessorEditor> ed;
+        const int baseW, baseH;
+    };
+
     PluginWindow (juce::AudioPluginInstance& p, const juce::String& title, std::function<void (PluginWindow*)> onCloseFn)
-        : juce::DocumentWindow (title, juce::Colour (0xffe8e8e8), juce::DocumentWindow::closeButton),
+        : juce::DocumentWindow (title, juce::Colour (0xffe8e8e8), juce::DocumentWindow::allButtons),
           plugin (&p), onClose (std::move (onCloseFn))
     {
         juce::AudioProcessorEditor* ed = p.hasEditor() ? p.createEditorIfNeeded() : nullptr;
         if (ed == nullptr)
             ed = new juce::GenericAudioProcessorEditor (p);
         setUsingNativeTitleBar (true);
-        setContentOwned (ed, true);
-        setResizable (ed->isResizable(), false);
+        const bool pillo = p.getPluginDescription().pluginFormatName == builtin::formatName();
+        if (pillo && ! ed->isResizable())
+        {
+            // Placas de Pillo: se pueden maximizar y estirar; la placa se escala sin deformarse
+            holder = new ScaledHolder (ed);
+            setContentOwned (holder, true);
+            setResizable (true, false);
+            setResizeLimits (holder->baseW / 2, holder->baseH / 2, holder->baseW * 3, holder->baseH * 3);
+        }
+        else
+        {
+            setContentOwned (ed, true);
+            setResizable (ed->isResizable(), false);
+            if (! ed->isResizable())
+                setTitleBarButtonsRequired (juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton, false);
+        }
         centreWithSize (getWidth(), getHeight());
         setVisible (true);
         pillo::attachToOwner (*this);
     }
-    ~PluginWindow() override { clearContentComponent(); }
+    ~PluginWindow() override { clearContentComponent(); }   // borra el editor (o el contenedor con el editor)
     void closeButtonPressed() override { if (onClose) onClose (this); }
     juce::AudioPluginInstance* plugin;
 private:
+    ScaledHolder* holder = nullptr;
     std::function<void (PluginWindow*)> onClose;
 };
 
@@ -288,7 +326,7 @@ private:
 class MixerWindow : public juce::DocumentWindow
 {
 public:
-    MixerWindow() : juce::DocumentWindow ("Mixer", juce::Colour (0xffe8e8e8), juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton) {}
+    MixerWindow() : juce::DocumentWindow ("Mixer", juce::Colour (0xffe8e8e8), juce::DocumentWindow::allButtons) {}
     void init (Engine& e)
     {
         panel = new MixerPanel (e);
@@ -371,7 +409,7 @@ class PianoRollWindow : public juce::DocumentWindow
 {
 public:
     PianoRollWindow (Engine& e, int trackIndex, const juce::String& title, const juce::Image& icon, std::function<void (PianoRollWindow*)> onCloseFn)
-        : juce::DocumentWindow (title, juce::Colour (0xffe8e8e8), juce::DocumentWindow::closeButton | juce::DocumentWindow::minimiseButton),
+        : juce::DocumentWindow (title, juce::Colour (0xffe8e8e8), juce::DocumentWindow::allButtons),
           track (trackIndex), onClose (std::move (onCloseFn))
     {
         setUsingNativeTitleBar (false);
@@ -433,7 +471,7 @@ private:
 class SongWindow : public juce::DocumentWindow
 {
 public:
-    SongWindow() : juce::DocumentWindow (juce::String::fromUTF8 ("Generar canci\xc3\xb3n con IA"), juce::Colour (0xff101014), juce::DocumentWindow::closeButton)
+    SongWindow() : juce::DocumentWindow (juce::String::fromUTF8 ("Generar canci\xc3\xb3n con IA"), juce::Colour (0xff101014), juce::DocumentWindow::allButtons)
     {
         panel = new SongPanel();
         setUsingNativeTitleBar (true);
